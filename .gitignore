@@ -1,0 +1,16 @@
+/build/
+/out/
+/build-*/
+cmake-build-*/
+*.o
+*.obj
+*.a
+*.so
+*.so.*
+*.dylib
+compile_commands.json
+.cache/
+.vs/
+.vscode/
+*.user
+CMakeUserPresets.json
