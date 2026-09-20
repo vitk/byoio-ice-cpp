@@ -112,9 +112,18 @@ TurnClientCmd make_cmd(TurnClientCmd::Kind kind, TransportAddress peer = {},
 }
 
 bool same_bytes(ByteSpan a, ByteSpan b) {
-    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin());
+    return a.size() == b.size() &&
+           std::equal(a.begin(), a.end(), b.begin());
 }
 
+// Build a TurnAttr holding a shared STUN AttrValue (delegation).  Two-step
+// construction avoids nested-variant brace-init ambiguity.
+TurnAttr shared_attr(std::uint16_t type, AttrValue v) {
+    TurnAttr a;
+    a.type = type;
+    a.value = TurnAttrValue(std::in_place_type<AttrValue>, std::move(v));
+    return a;
+}
 // Build a canned Allocate success response with the given transaction id.
 Bytes make_alloc_success(TxnId txn, TransportAddress relayed, TransportAddress srflx,
                          std::uint32_t lifetime) {
@@ -123,7 +132,7 @@ Bytes make_alloc_success(TxnId txn, TransportAddress relayed, TransportAddress s
     m.cls = MsgClass::Success;
     m.txn_id = txn;
     m.attrs.push_back({kAttrXorRelayedAddress, TurnAttrValue{XorRelayedAddress{relayed}}});
-    m.attrs.push_back({kAttrXorMappedAddress, TurnAttrValue{AttrValue{XorMappedAddr{srflx}}}});
+    m.attrs.push_back(shared_attr(kAttrXorMappedAddress, AttrValue{XorMappedAddr{srflx}}));
     m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{lifetime}}});
     return stt::turn::encode(m);
 }
@@ -135,12 +144,12 @@ Bytes make_error(TxnId txn, std::uint16_t method, std::uint16_t code, std::strin
     m.method = method;
     m.cls = MsgClass::Error;
     m.txn_id = txn;
-    m.attrs.push_back({kAttrErrorCode, TurnAttrValue{AttrValue{ErrorCode{code, reason}}}});
+    m.attrs.push_back(shared_attr(kAttrErrorCode, AttrValue{ErrorCode{code, reason}}));
     if (!realm.empty()) {
-        m.attrs.push_back({kAttrRealm, TurnAttrValue{AttrValue{TextAttr{realm}}}});
+        m.attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{realm}}));
     }
     if (!nonce.empty()) {
-        m.attrs.push_back({kAttrNonce, TurnAttrValue{AttrValue{TextAttr{nonce}}}});
+        m.attrs.push_back(shared_attr(kAttrNonce, AttrValue{TextAttr{nonce}}));
     }
     return stt::turn::encode(m);
 }
@@ -250,9 +259,9 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         m.cls = MsgClass::Error;
         m.txn_id = txn;
         m.attrs.push_back(
-            {kAttrErrorCode, TurnAttrValue{AttrValue{ErrorCode{300, "Try Alternate"}}}});
+            shared_attr(kAttrErrorCode, AttrValue{ErrorCode{300, "Try Alternate"}}));
         m.attrs.push_back(
-            {stt::stun::kAttrAlternateServer, TurnAttrValue{AttrValue{MappedAddr{alt}}}});
+            shared_attr(stt::stun::kAttrAlternateServer, AttrValue{MappedAddr{alt}}));
         h.deliver(stt::turn::encode(m));
 
         const auto ev = h.poll_event();
