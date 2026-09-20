@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <variant>
@@ -53,6 +54,22 @@ struct TransportAddress {
     }
 
     bool operator==(const TransportAddress&) const = default;
+    // Strong ordering so TransportAddress can be a std::map key (permissions are keyed
+    // by peer address).  spaceship generates ==, !=, <, <=, >, >= automatically.
+    friend std::strong_ordering operator<=>(const TransportAddress& a,
+                                            const TransportAddress& b) noexcept {
+        if (auto c = static_cast<int>(a.family) <=> static_cast<int>(b.family); c != 0) return c;
+        if (a.family == Family::IPv4) {
+            const auto& x = std::get<Ipv4>(a.ip).octets;
+            const auto& y = std::get<Ipv4>(b.ip).octets;
+            if (auto c = x <=> y; c != 0) return c;
+        } else {
+            const auto& x = std::get<Ipv6>(a.ip).octets;
+            const auto& y = std::get<Ipv6>(b.ip).octets;
+            if (auto c = x <=> y; c != 0) return c;
+        }
+        return a.port <=> b.port;
+    }
 };
 
 // MAPPED-ADDRESS family byte values (RFC 8489 §14.1).

@@ -19,8 +19,8 @@ so it reuses the STUN message codec rather than duplicating it.
 - **M0** core + crypto interface — done
 - **M1** STUN codec + auth (RFC 8489) — done
 - **M2.5** TURN message structures + codec (RFC 8656) — done
+- **M3** TURN client state machine (RFC 8656) — done
 - M2 STUN client + server state machines
-- M3 TURN client state machine
 - M4 TURN server (+ RFC 6062 TCP allocations)
 - M5 hardening / fuzz / packaging
 
@@ -61,7 +61,10 @@ protocol layers includes OS socket headers — all I/O is an adapter concern.
   LIFETIME, XOR-PEER-ADDRESS, DATA, XOR-RELAYED-ADDRESS,
   REQUESTED-ADDRESS-FAMILY, EVEN-PORT, REQUESTED-TRANSPORT, DONT-FRAGMENT,
   RESERVATION-TOKEN, CONNECTION-ID, ADDITIONAL-ADDRESS-FAMILY, ADDRESS-ERROR-CODE,
-  ICMP) and ChannelData framing; reuses the STUN header/TLV codec.
+  ICMP), ChannelData framing, and the sans-IO TurnClient state machine
+  (Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data with
+  long-term auth retry, permission/channel/allocation refresh timers);
+  reuses the STUN header/TLV codec.
 - `src/openssl_crypto.cpp` — OpenSSL 3.0 backend: HMAC-SHA1/SHA256 and
   SHA-256/MD5 via libcrypto, plus in-house CRC-32 (poly 0xEDB88320).
 - `tests/` — doctest unit tests (doctest is vendored under `third_party/`).
@@ -84,7 +87,7 @@ Options: `-DSTT_WARNINGS_AS_ERRORS=ON` (default), `-DSTT_BUILD_TESTS=ON`,
 - M0 core + crypto interface — done
 - M1 STUN codec + auth — done
 - M2.5 TURN message structures + codec — done
-- M2 STUN client + server
-- M3 TURN client state machine
+- M3 TURN client state machine — done
+- M2 STUN client + server state machines
 - M4 TURN server (+ RFC 6062 TCP allocations)
 - M5 hardening / fuzz / packaging
