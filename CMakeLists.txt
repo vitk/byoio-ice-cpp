@@ -39,6 +39,15 @@ target_include_directories(stt_crypto INTERFACE
 target_link_libraries(stt_crypto INTERFACE stt::core)
 target_compile_features(stt_crypto INTERFACE cxx_std_20)
 
+# ---- stt::stun (header-only: STUN codec + auth, RFC 8489) ----
+add_library(stt_stun INTERFACE)
+add_library(stt::stun ALIAS stt_stun)
+target_include_directories(stt_stun INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>)
+target_link_libraries(stt_stun INTERFACE stt::core stt::crypto)
+target_compile_features(stt_stun INTERFACE cxx_std_20)
+
 # ---- OpenSSL crypto backend ----
 if(STT_CRYPTO STREQUAL "openssl")
     find_package(OpenSSL REQUIRED)

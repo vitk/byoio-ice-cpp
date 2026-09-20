@@ -98,6 +98,12 @@ public:
     using error_type = E;
 
     result(T v) : ok_(true), val_(std::move(v)) {}
+    // Converting constructor: accepts anything implicitly convertible to T
+    // (e.g. a variant alternative being returned into result<Variant, E>).
+    template <class U, std::enable_if_t<std::is_convertible_v<U&&, T> &&
+                                            !std::is_same_v<std::remove_cvref_t<U>, T>,
+                                        int> = 0>
+    result(U&& v) : ok_(true), val_(std::forward<U>(v)) {}
     result(unexpect_t, E e) : ok_(false), err_(std::move(e)) {}
     result(unexpected<E> u) : ok_(false), err_(std::move(u).error()) {}
     result(E e) : ok_(false), err_(std::move(e)) {}

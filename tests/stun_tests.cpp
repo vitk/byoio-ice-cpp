@@ -1,0 +1,397 @@
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "doctest.h"
+#include "stt/core/bytes.hpp"
+#include "stt/crypto/openssl_crypto.hpp"
+#include "stt/stun/attr.hpp"
+#include "stt/stun/auth.hpp"
+#include "stt/stun/codec.hpp"
+#include "stt/stun/integrity.hpp"
+#include "stt/stun/message.hpp"
+
+using namespace stt::core;
+using namespace stt::stun;
+using stt::crypto::OpenSSLCrypto;
+
+namespace {
+
+int hexval(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return 0;
+}
+Bytes from_hex(std::string_view h) {
+    Bytes out;
+    out.reserve(h.size() / 2);
+    for (std::size_t i = 0; i + 1 < h.size(); i += 2) {
+        out.push_back(std::byte{static_cast<std::uint8_t>((hexval(h[i]) << 4) | hexval(h[i + 1]))});
+    }
+    return out;
+}
+std::string to_hex(ByteSpan b) {
+    static const char* kD = "0123456789abcdef";
+    std::string s;
+    s.resize(b.size() * 2);
+    const auto* u = as_u8(b.data());
+    for (std::size_t i = 0; i < b.size(); ++i) {
+        s[2 * i] = kD[u[i] >> 4];
+        s[2 * i + 1] = kD[u[i] & 0x0F];
+    }
+    return s;
+}
+std::string text_of(const Attr& a) {
+    return std::get<TextAttr>(a.value).s;
+}
+bool same_message(const StunMessage& a, const StunMessage& b) {
+    if (a.method != b.method || a.cls != b.cls || a.txn_id != b.txn_id) return false;
+    if (a.attrs.size() != b.attrs.size()) return false;
+    for (std::size_t i = 0; i < a.attrs.size(); ++i) {
+        if (!(a.attrs[i] == b.attrs[i])) return false;
+    }
+    return true;
+}
+
+// RFC 5769 §2.1 Sample Request (short-term creds, MESSAGE-INTEGRITY + FINGERPRINT).
+const std::string_view kVecSampleRequest =
+    "000100582112a442b7e7a701bc34d686fa87dfae"
+    "802200105354554e207465737420636c69656e74"
+    "002400046e0001ff"
+    "80290008932ff9b151263b36"
+    "000600096576746a3a68367659202020"
+    "000800149aeaa70cbfd8cb56781ef2b5b2d3f249c1b571a2"
+    "80280004e57a3bcf";
+
+// RFC 5769 §2.4 Sample Request with Long-Term Authentication (no FINGERPRINT).
+const std::string_view kVecLongTerm =
+    "000100602112a44278ad3433c6ad72c029da412e"
+    "00060012e3839ee38388e383aae38383e382afe382b90000"
+    "0015001c662f2f3439396b39353464364f4c33346f4c39465354767936347341"
+    "0014000b6578616d706c652e6f726700"
+    "00080014f67024656dd64a3e02b8e0712e85c9a28ca89666";
+
+// RFC 8489 Appendix B.1 — corrected per verified erratum EID 6268.  The original
+// vector had a wrong message-length field (0x9c = total incl header, should be
+// body excl header per §5) and was missing the required PASSWORD-ALGORITHM attr.
+// The erratum fixes the length to 0x90, inserts PASSWORD-ALGORITHM (SHA-256),
+// and recalculates MESSAGE-INTEGRITY-SHA256.
+const std::string_view kVec8489B1 =
+    "000100902112a44278ad3433c6ad72c029da412e"
+    "001e00204a3cf38fef6992bda952c6780417da0f24819415569e60b205c46e41407f1704"
+    "001500296f624d61744a6f733241414143662f2f3439396b39353464364f4c33346f4c394653547679363473410000"
+    "00"
+    "0014000b6578616d706c652e6f726700"
+    "001d000400020000"
+    "001c0020b5c7bf005b6c52a21c51c5e892f81924136296cb927c43149309278cc6518e65";
+
+// UTF-8 for "マトリックス" (U+30DE U+30C8 U+30EA U+30C3 U+30AF U+30B9).
+const std::string_view kUsername =
+    "\xe3\x83\x9e\xe3\x83\x88\xe3\x83\xaa\xe3\x83\x83\xe3\x82\xaf\xe3\x82\xb9";
+const std::string_view kNonceB1 = "obMatJos2AAACf//499k954d6OL34oL9FSTvy64sA";
+
+}  // namespace
+
+TEST_SUITE("message type encoding (RFC 8489 App. A)") {
+    TEST_CASE("encode/decode round-trip across classes and methods") {
+        CHECK(encode_type(kMethodBinding, MsgClass::Request) == 0x0001);
+        CHECK(encode_type(kMethodBinding, MsgClass::Success) == 0x0101);
+        CHECK(encode_type(kMethodBinding, MsgClass::Indication) == 0x0011);
+        CHECK(encode_type(kMethodBinding, MsgClass::Error) == 0x0111);
+        CHECK(encode_type(kMethodAllocate, MsgClass::Request) == 0x0003);
+        CHECK(encode_type(kMethodChannelBind, MsgClass::Request) == 0x0009);
+        for (uint16_t m = 0; m <= 0xFFF; ++m) {
+            for (int c = 0; c < 4; ++c) {
+                const auto t = encode_type(m, static_cast<MsgClass>(c));
+                CHECK(decode_method(t) == m);
+                CHECK(decode_class(t) == static_cast<MsgClass>(c));
+            }
+        }
+    }
+}
+
+TEST_SUITE("RFC 5769 conformance vectors") {
+    TEST_CASE("§2.1 sample request decodes and verifies (short-term)") {
+        OpenSSLCrypto crypto;
+        const auto buf = from_hex(kVecSampleRequest);
+        REQUIRE(buf.size() == 108);
+        REQUIRE(is_stun(to_span(buf)));
+        auto r = decode(to_span(buf));
+        REQUIRE(r);
+        const auto& m = r.value();
+        CHECK(m.method == kMethodBinding);
+        CHECK(m.cls == MsgClass::Request);
+        CHECK(m.attrs.size() == 6);
+        CHECK(m.attrs[0].type == kAttrSoftware);
+        CHECK(text_of(m.attrs[0]) == "STUN test client");
+        CHECK(m.attrs[3].type == kAttrUsername);
+        CHECK(text_of(m.attrs[3]) == "evtj:h6vY");
+        // Short-term key = password bytes.
+        const auto key = short_term_key("VOkJxbRl1RmTxUk/WvJxBt");
+        auto vi = verify_message_integrity(to_span(buf), to_span(key), crypto);
+        REQUIRE(vi);
+        CHECK(*vi);
+        auto vf = verify_fingerprint(to_span(buf), crypto);
+        REQUIRE(vf);
+        CHECK(*vf);
+        // Semantic round-trip (padding may differ, so compare decoded form).
+        const auto re = encode(m);
+        auto r2 = decode(to_span(re));
+        REQUIRE(r2);
+        CHECK(same_message(m, r2.value()));
+    }
+
+    TEST_CASE("§2.2 IPv4 response: XOR-MAPPED-ADDRESS 192.0.2.1:32853") {
+        OpenSSLCrypto crypto;
+        const auto buf = from_hex(
+            "0101003c2112a442b7e7a701bc34d686fa87dfae"
+            "8022000b7465737420766563746f7220"
+            "00200008"
+            "0001a147e112a643"
+            "000800142b91f599fd9e90c38c7489f92af9ba53f06be7d7"
+            "80280004c07d4c96");
+        REQUIRE(buf.size() == 80);
+        auto r = decode(to_span(buf));
+        REQUIRE(r);
+        const auto& m = r.value();
+        CHECK(m.cls == MsgClass::Success);
+        const auto& xma = std::get<XorMappedAddr>(m.attrs[1].value);
+        CHECK(xma.addr.family == Family::IPv4);
+        CHECK(xma.addr.port == 32853);
+        CHECK(std::get<Ipv4>(xma.addr.ip).octets == std::array<std::uint8_t, 4>{192, 0, 2, 1});
+        const auto key = short_term_key("VOkJxbRl1RmTxUk/WvJxBt");
+        CHECK(*verify_message_integrity(to_span(buf), to_span(key), crypto));
+        CHECK(*verify_fingerprint(to_span(buf), crypto));
+        const auto re = encode(m);
+        CHECK(same_message(m, *decode(to_span(re))));
+    }
+
+    TEST_CASE("§2.3 IPv6 response: XOR-MAPPED-ADDRESS v6") {
+        OpenSSLCrypto crypto;
+        const auto buf = from_hex(
+            "010100482112a442b7e7a701bc34d686fa87dfae"
+            "8022000b7465737420766563746f7220"
+            "00200014"
+            "0002a1470113a9faa5d3f179bc25f4b5bed2b9d9"
+            "00080014a382954e4be67bf11784c97c8292c275bfe3ed41"
+            "80280004c8fb0b4c");
+        REQUIRE(buf.size() == 92);
+        auto r = decode(to_span(buf));
+        REQUIRE(r);
+        const auto& m = r.value();
+        const auto& xma = std::get<XorMappedAddr>(m.attrs[1].value);
+        CHECK(xma.addr.family == Family::IPv6);
+        CHECK(xma.addr.port == 32853);
+        const std::array<std::uint8_t, 16> expected{0x20, 0x01, 0x0d, 0xb8, 0x12, 0x34, 0x56, 0x78,
+                                                    0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77};
+        CHECK(std::get<Ipv6>(xma.addr.ip).octets == expected);
+        const auto key = short_term_key("VOkJxbRl1RmTxUk/WvJxBt");
+        CHECK(*verify_message_integrity(to_span(buf), to_span(key), crypto));
+        CHECK(*verify_fingerprint(to_span(buf), crypto));
+    }
+
+    TEST_CASE("§2.4 long-term auth: ha1=MD5(user:realm:pw) verifies") {
+        OpenSSLCrypto crypto;
+        const auto buf = from_hex(kVecLongTerm);
+        REQUIRE(buf.size() == 116);
+        auto r = decode(to_span(buf));
+        REQUIRE(r);
+        const auto& m = r.value();
+        CHECK(m.method == kMethodBinding);
+        CHECK(text_of(m.attrs[0]) ==
+              "\xe3\x83\x9e\xe3\x83\x88\xe3\x83\xaa\xe3\x83\x83\xe3\x82\xaf\xe3\x82\xb9");
+        CHECK(text_of(m.attrs[2]) == "example.org");
+        CHECK(text_of(m.attrs[1]) == "f//499k954d6OL34oL9FSTvy64sA");
+        const auto key = long_term_key_md5(
+            "\xe3\x83\x9e\xe3\x83\x88\xe3\x83\xaa\xe3\x83\x83\xe3\x82\xaf\xe3\x82\xb9",
+            "example.org", "TheMatrIX", crypto);
+        CHECK(*verify_message_integrity(to_span(buf), to_span(key), crypto));
+        // No FINGERPRINT in this vector.
+        CHECK(!verify_fingerprint(to_span(buf), crypto).has_value());
+    }
+
+    TEST_CASE("§2.4 reconstructed from scratch is byte-exact") {
+        OpenSSLCrypto crypto;
+        StunMessage msg;
+        msg.method = kMethodBinding;
+        msg.cls = MsgClass::Request;
+        const std::uint8_t txn[] = {0x78, 0xad, 0x34, 0x33, 0xc6, 0xad,
+                                    0x72, 0xc0, 0x29, 0xda, 0x41, 0x2e};
+        std::copy_n(as_byte(txn), 12, msg.txn_id.begin());
+        msg.attrs.push_back(Attr{
+            kAttrUsername,
+            TextAttr{"\xe3\x83\x9e\xe3\x83\x88\xe3\x83\xaa\xe3\x83\x83\xe3\x82\xaf\xe3\x82\xb9"}});
+        msg.attrs.push_back(Attr{kAttrNonce, TextAttr{"f//499k954d6OL34oL9FSTvy64sA"}});
+        msg.attrs.push_back(Attr{kAttrRealm, TextAttr{"example.org"}});
+        Bytes out = encode(msg);
+        const auto key = long_term_key_md5(
+            "\xe3\x83\x9e\xe3\x83\x88\xe3\x83\xaa\xe3\x83\x83\xe3\x82\xaf\xe3\x82\xb9",
+            "example.org", "TheMatrIX", crypto);
+        REQUIRE(add_message_integrity(out, to_span(key), crypto));
+        const auto expected = from_hex(kVecLongTerm);
+        CHECK(to_hex(to_span(out)) == to_hex(to_span(expected)));
+    }
+}
+
+TEST_SUITE("RFC 8489 Appendix B.1 (erratum-corrected)") {
+    TEST_CASE("corrected vector decodes and verifies") {
+        OpenSSLCrypto crypto;
+        const auto buf = from_hex(kVec8489B1);
+        REQUIRE(buf.size() == 164);
+        REQUIRE(is_stun(to_span(buf)));
+        auto r = decode(to_span(buf));
+        REQUIRE(r);
+        const auto& m = r.value();
+        CHECK(m.method == kMethodBinding);
+        CHECK(m.cls == MsgClass::Request);
+        REQUIRE(m.attrs.size() == 5);
+        CHECK(m.attrs[0].type == kAttrUserhash);
+        CHECK(std::get<Userhash>(m.attrs[0].value).h == userhash(kUsername, "example.org", crypto));
+        CHECK(m.attrs[1].type == kAttrNonce);
+        CHECK(text_of(m.attrs[1]) == kNonceB1);
+        CHECK(m.attrs[2].type == kAttrRealm);
+        CHECK(text_of(m.attrs[2]) == "example.org");
+        CHECK(m.attrs[3].type == kAttrPasswordAlgorithm);
+        CHECK(std::get<PwdAlgorithm>(m.attrs[3].value).algorithm == kPwdAlgSha256);
+        CHECK(m.attrs[4].type == kAttrMessageIntegritySha256);
+        const auto key = long_term_key_sha256(kUsername, "example.org", "TheMatrIX", crypto);
+        CHECK(*verify_message_integrity_sha256(to_span(buf), to_span(key), crypto));
+    }
+
+    TEST_CASE("reconstructed from scratch is byte-exact") {
+        OpenSSLCrypto crypto;
+        StunMessage msg;
+        msg.method = kMethodBinding;
+        msg.cls = MsgClass::Request;
+        const std::uint8_t txn[] = {0x78, 0xad, 0x34, 0x33, 0xc6, 0xad,
+                                    0x72, 0xc0, 0x29, 0xda, 0x41, 0x2e};
+        std::copy_n(as_byte(txn), 12, msg.txn_id.begin());
+        const auto uh = userhash(kUsername, "example.org", crypto);
+        msg.attrs.push_back(Attr{kAttrUserhash, Userhash{uh}});
+        msg.attrs.push_back(Attr{kAttrNonce, TextAttr{std::string{kNonceB1}}});
+        msg.attrs.push_back(Attr{kAttrRealm, TextAttr{"example.org"}});
+        msg.attrs.push_back(Attr{kAttrPasswordAlgorithm, PwdAlgorithm{kPwdAlgSha256}});
+        Bytes out = encode(msg);
+        const auto key = long_term_key_sha256(kUsername, "example.org", "TheMatrIX", crypto);
+        REQUIRE(add_message_integrity_sha256(out, to_span(key), crypto, 32));
+        const auto expected = from_hex(kVec8489B1);
+        CHECK(to_hex(to_span(out)) == to_hex(to_span(expected)));
+    }
+}
+
+TEST_SUITE("MESSAGE-INTEGRITY-SHA256 and USERHASH (RFC 8489)") {
+    TEST_CASE("self-consistent round-trip") {
+        OpenSSLCrypto crypto;
+        StunMessage msg;
+        msg.method = kMethodBinding;
+        msg.cls = MsgClass::Request;
+        for (std::size_t i = 0; i < 12; ++i)
+            msg.txn_id[i] = std::byte{static_cast<std::uint8_t>(0x40 + i)};
+        const auto uh = userhash("alice", "example.org", crypto);
+        msg.attrs.push_back(Attr{kAttrUserhash, Userhash{uh}});
+        msg.attrs.push_back(Attr{kAttrRealm, TextAttr{"example.org"}});
+        msg.attrs.push_back(Attr{kAttrNonce, TextAttr{"abc123nonce"}});
+        Bytes out = encode(msg);
+        const auto key = long_term_key_sha256("alice", "example.org", "secret", crypto);
+        REQUIRE(add_message_integrity_sha256(out, to_span(key), crypto, 32));
+        // Verify decodes and integrity checks out.
+        auto r = decode(to_span(out));
+        REQUIRE(r);
+        CHECK(*verify_message_integrity_sha256(to_span(out), to_span(key), crypto));
+        // USERHASH matches an independent recomputation.
+        const auto uh2 = userhash("alice", "example.org", crypto);
+        const auto& decoded_uh = std::get<Userhash>(r.value().attrs[0].value);
+        CHECK(decoded_uh.h == uh2);
+    }
+}
+
+TEST_SUITE("RFC 7983 demux") {
+    TEST_CASE("classify first byte") {
+        CHECK(classify(0x00) == DemuxType::Stun);
+        CHECK(classify(0x01) == DemuxType::Stun);
+        CHECK(classify(0x03) == DemuxType::Stun);
+        CHECK(classify(0x10) == DemuxType::Zrtp);
+        CHECK(classify(0x13) == DemuxType::Zrtp);
+        CHECK(classify(0x14) == DemuxType::Dtls);
+        CHECK(classify(0x16) == DemuxType::Dtls);
+        CHECK(classify(0x3F) == DemuxType::Dtls);
+        CHECK(classify(0x40) == DemuxType::ChannelData);
+        CHECK(classify(0x4F) == DemuxType::ChannelData);
+        CHECK(classify(0x50) == DemuxType::Unknown);
+        CHECK(classify(0x80) == DemuxType::Srtp);
+        CHECK(classify(0xBF) == DemuxType::Srtp);
+        CHECK(classify(0xC0) == DemuxType::Unknown);
+        CHECK(classify(0xFF) == DemuxType::Unknown);
+    }
+}
+
+TEST_SUITE("decode error paths") {
+    TEST_CASE("short buffer, bad magic, odd length") {
+        CHECK(!decode(ByteSpan{}).has_value());
+        CHECK(
+            !decode(ByteSpan{as_byte(reinterpret_cast<const std::uint8_t*>("x")), 1}).has_value());
+        auto badmagic = from_hex("00010008deadbeef00000000000000000000000000000000");
+        CHECK(!decode(to_span(badmagic)).has_value());
+        auto oddlen = from_hex("000100032112a442000000000000000000000000");
+        auto od = decode(to_span(oddlen));
+        CHECK(!od.has_value());
+    }
+}
+
+TEST_SUITE("attribute round-trips") {
+    TEST_CASE("ERROR-CODE") {
+        StunMessage m;
+        m.method = kMethodBinding;
+        m.attrs.push_back(Attr{kAttrErrorCode, ErrorCode{401, "Unauthorized"}});
+        const auto b = encode(m);
+        auto r = decode(to_span(b));
+        REQUIRE(r);
+        const auto& e = std::get<ErrorCode>(r.value().attrs[0].value);
+        CHECK(e.code == 401);
+        CHECK(e.reason == "Unauthorized");
+    }
+    TEST_CASE("MAPPED-ADDRESS and ALTERNATE-SERVER") {
+        StunMessage m;
+        m.method = kMethodBinding;
+        m.attrs.push_back(
+            Attr{kAttrMappedAddress, MappedAddr{TransportAddress::ipv4({198, 51, 100, 7}, 3478)}});
+        m.attrs.push_back(
+            Attr{kAttrAlternateServer, MappedAddr{TransportAddress::ipv4({203, 0, 113, 1}, 3478)}});
+        const auto b = encode(m);
+        auto r = decode(to_span(b));
+        REQUIRE(r);
+        CHECK(std::get<MappedAddr>(r.value().attrs[0].value).addr ==
+              TransportAddress::ipv4({198, 51, 100, 7}, 3478));
+        CHECK(std::get<MappedAddr>(r.value().attrs[1].value).addr ==
+              TransportAddress::ipv4({203, 0, 113, 1}, 3478));
+    }
+    TEST_CASE("UNKNOWN-ATTRIBUTES and PASSWORD-ALGORITHMS and raw passthrough") {
+        StunMessage m;
+        m.method = kMethodBinding;
+        m.attrs.push_back(Attr{kAttrUnknownAttributes, UnknownAttrs{{0x8000, 0x8001}}});
+        m.attrs.push_back(Attr{
+            kAttrPasswordAlgorithms,
+            PwdAlgorithms{{{kPwdAlgMd5, {}}, {kPwdAlgSha256, Bytes{std::byte{1}, std::byte{2}}}}}});
+        m.attrs.push_back(
+            Attr{0xC057, RawAttr{Bytes{std::byte{0xAA}, std::byte{0xBB}, std::byte{0xCC}}}});
+        const auto b = encode(m);
+        auto r = decode(to_span(b));
+        REQUIRE(r);
+        const auto& ua = std::get<UnknownAttrs>(r.value().attrs[0].value);
+        CHECK(ua.types == std::vector<std::uint16_t>{0x8000, 0x8001});
+        const auto& pa = std::get<PwdAlgorithms>(r.value().attrs[1].value);
+        REQUIRE(pa.algs.size() == 2);
+        CHECK(pa.algs[0].algorithm == kPwdAlgMd5);
+        CHECK(pa.algs[1].algorithm == kPwdAlgSha256);
+        CHECK(pa.algs[1].parameters == Bytes{std::byte{1}, std::byte{2}});
+        CHECK(r.value().attrs[2].type == 0xC057);
+        CHECK(std::get<RawAttr>(r.value().attrs[2].value).value ==
+              Bytes{std::byte{0xAA}, std::byte{0xBB}, std::byte{0xCC}});
+    }
+}
