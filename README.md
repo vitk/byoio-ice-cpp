@@ -3,6 +3,17 @@
 A sans-IO implementation of STUN (RFC 8489) and TURN (RFC 8656) in modern C++20,
 built on the sans-IO protocol pattern from [webrtc-rs/sansio](https://github.com/webrtc-rs/sansio).
 
+## Project overview
+
+STUN and TURN are the NAT-traversal tools underpinning WebRTC ICE. This project
+reimplements them in C++ as pure, I/O-free state machines so the same protocol
+logic is fully unit-testable without sockets and runnable under sync, async,
+or embedded I/O backends. The design layers a small sans-IO core under each
+protocol: a `Protocol` concept (push bytes/events in, poll bytes/events out), a
+pluggable `CryptoProvider` for the HMAC/CRC primitives the RFCs require, and
+then STUN and TURN codecs and state machines on top. TURN is a STUN extension,
+so it reuses the STUN message codec rather than duplicating it.
+
 ## Status
 
 - **M0** core + crypto interface — done
@@ -18,6 +29,22 @@ Protocol logic is a pure state machine: push bytes/events in, poll
 bytes/events out — no sockets, threads, or async runtime. The
 `stt::core::Protocol` concept mirrors sansio's `Protocol<Rin, Win, Ein>` trait;
 I/O is provided by a separate, swappable adapter.
+
+## Namespaces
+
+All code lives under the `stt::` root namespace — short for **STUN/TURN**, kept
+terse so call sites read as `stt::stun::decode(...)` rather than
+`stunturn::stun::decode(...)`. The namespaces mirror the dependency layers:
+
+| Namespace | Role |
+| --- | --- |
+| `stt::core` | Sans-IO primitives: `Protocol` concept, `result`/`Error`, byte spans, bounds-checked `Cursor`/`Writer`, big-endian codec, `TransportAddress`, `Clock` |
+| `stt::crypto` | `CryptoProvider` concept (HMAC-SHA1/SHA256, SHA-256, MD5, CRC-32); `NullCrypto` for tests, `OpenSSLCrypto` default backend |
+| `stt::stun` | STUN (RFC 8489): message/attribute codec, message-type encoding, MESSAGE-INTEGRITY / -SHA256 / FINGERPRINT, short- and long-term auth key derivation, RFC 7983 demux |
+| `stt::turn` | TURN (RFC 8656): allocation/permission/channel state machines built on `stt::stun` |
+
+Dependencies flow `core` ← `crypto` ← `stun` ← `turn`; nothing in core or the
+protocol layers includes OS socket headers — all I/O is an adapter concern.
 
 ## Layout
 
