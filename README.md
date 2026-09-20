@@ -20,7 +20,7 @@ so it reuses the STUN message codec rather than duplicating it.
 - **M1** STUN codec + auth (RFC 8489) — done
 - **M2.5** TURN message structures + codec (RFC 8656) — done
 - **M3** TURN client state machine (RFC 8656) — done
-- **M2** STUN client + server state machines — done
+- **M2** STUN client + server state machines + blocking-UDP transport adapter & examples — done
 - **M4** TURN server state machine (RFC 8656) — done
 - M5 hardening / fuzz / packaging
 
@@ -66,6 +66,8 @@ flowchart LR
 
 Dependencies flow `core` ← `crypto` ← `stun` ← `turn`; nothing in core or the
 protocol layers includes OS socket headers — all I/O is an adapter concern.
+`stt::transport` is a header-only blocking-UDP adapter that depends on the
+protocol layers but nothing depends on it.
 
 ## Namespaces
 
@@ -79,6 +81,7 @@ terse so call sites read as `stt::stun::decode(...)` rather than
 | `stt::crypto` | `CryptoProvider` concept (HMAC-SHA1/SHA256, SHA-256, MD5, CRC-32); `NullCrypto` for tests, `OpenSSLCrypto` default backend |
 | `stt::stun` | STUN (RFC 8489): message/attribute codec, message-type encoding, MESSAGE-INTEGRITY / -SHA256 / FINGERPRINT, short- and long-term auth key derivation, RFC 7983 demux |
 | `stt::turn` | TURN (RFC 8656): message + attribute codec, ChannelData framing, and the sans-IO `TurnClient` and `TurnServer` state machines (Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data; server enforces 401/437/440/441/442/443/486/508 and allocation/permission/channel expiry) |
+| `stt::transport` | Blocking-UDP I/O adapter (examples/integration only): `UdpSocket`, `TransportAddress`↔`sockaddr`, `getaddrinfo` resolve, and `run_blocking_client`/`run_blocking_server` loop drivers that run a sans-IO machine over a real socket with retransmission timers via `poll_timeout` + `poll(2)` |
 
 ## Supported RFCs
 
@@ -115,6 +118,10 @@ terse so call sites read as `stt::stun::decode(...)` rather than
 - `tests/` — doctest unit + integration tests (doctest is vendored under
   `third_party/`).
 - `fuzz/` — libFuzzer targets (M5).
+- `examples/` — blocking-UDP STUN binding client + server + a loopback
+  integration test (`stun_loopback_test`), all driven by `stt::transport`.
+- `include/stt/transport/` — `blocking_udp.hpp`: the blocking-UDP adapter
+  (`UdpSocket`, address conversions, `run_blocking_client`/`run_blocking_server`).
 
 ## Build
 
@@ -127,8 +134,22 @@ ctest --test-dir build --output-on-failure
 ```
 
 Options: `-DSTT_WARNINGS_AS_ERRORS=ON` (default), `-DSTT_BUILD_TESTS=ON`,
+`-DSTT_BUILD_EXAMPLES=ON` (blocking-UDP STUN client/server + loopback test),
 `-DSTT_CRYPTO=openssl` (default; `none` disables the OpenSSL backend),
 `-DSTT_BUILD_FUZZ=OFF`.
+
+Build and run everything (unit tests + loopback integration):
+```sh
+cmake -S . -B build -DSTT_BUILD_EXAMPLES=ON
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+Run the STUN server and query it from the client over loopback:
+```sh
+./build/examples/stun_server 3478 &
+./build/examples/stun_binding_client 127.0.0.1 3478   # -> srflx = 127.0.0.1:<port>
+```
 
 Supported toolchains: GCC 13+, Clang 17+, MSVC 2022 17.6+.
 
@@ -156,6 +177,11 @@ and run with no sockets under a fake clock:
   CreatePermission/ChannelBind, Send indication → SendToPeer, ChannelData,
   peer Data indication / ChannelData relay, retransmission idempotency,
   401/441 long-term auth, and allocation/permission expiry.
+- **Loopback integration**: `stun_loopback_test` runs the blocking-UDP STUN
+  server in a thread and a Binding client in the main thread over real
+  loopback UDP with OpenSSL crypto, asserting the server-reflexive address
+  matches the client's local address. Registered with ctest under
+  `-DSTT_BUILD_EXAMPLES=ON`.
 - **Crypto vectors**: HMAC-SHA1 (RFC 2202), HMAC-SHA256 (RFC 4231), SHA-256,
   MD5, CRC-32 (`0xCBF43926`) verified against OpenSSL.
 
@@ -208,7 +234,7 @@ tc.handle_write({.kind = stt::turn::TurnClientCmd::Kind::Allocate});
 - M1 STUN codec + auth — done
 - M2.5 TURN message structures + codec — done
 - M3 TURN client state machine — done
-- **M2** STUN client + server state machines — done
+- **M2** STUN client + server state machines + blocking-UDP transport adapter & examples — done
 - **M4** TURN server state machine (RFC 8656) — done
 - M5 hardening / fuzz / packaging
 

@@ -1,0 +1,19 @@
+# Examples / integration demo for the blocking-UDP transport adapter.
+# Built only when -DSTT_BUILD_EXAMPLES=ON.  The transport header is header-only
+# (it lives under include/stt/transport and is covered by stt::core's include
+# path), so these targets just link the protocol layers + the OpenSSL backend.
+
+add_executable(stun_binding_client stun_binding_client.cpp)
+target_link_libraries(stun_binding_client PRIVATE stt::stun stt::crypto::openssl)
+target_compile_features(stun_binding_client PRIVATE cxx_std_20)
+
+add_executable(stun_server stun_server.cpp)
+target_link_libraries(stun_server PRIVATE stt::stun stt::crypto::openssl)
+target_compile_features(stun_server PRIVATE cxx_std_20)
+
+# Loopback integration test: STUN client <-> server over real loopback UDP.
+add_executable(stun_loopback_test stun_loopback_test.cpp)
+target_link_libraries(stun_loopback_test PRIVATE stt::stun stt::crypto::openssl)
+target_compile_features(stun_loopback_test PRIVATE cxx_std_20)
+target_link_libraries(stun_loopback_test PRIVATE Threads::Threads)
+add_test(NAME stun_loopback_test COMMAND stun_loopback_test)
