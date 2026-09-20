@@ -20,7 +20,7 @@ so it reuses the STUN message codec rather than duplicating it.
 - **M1** STUN codec + auth (RFC 8489) — done
 - **M2.5** TURN message structures + codec (RFC 8656) — done
 - **M3** TURN client state machine (RFC 8656) — done
-- M2 STUN client + server state machines
+- **M2** STUN client + server state machines — done
 - M4 TURN server (+ RFC 6062 TCP allocations)
 - M5 hardening / fuzz / packaging
 
@@ -201,7 +201,7 @@ tc.handle_write({.kind = stt::turn::TurnClientCmd::Kind::Allocate});
 - M1 STUN codec + auth — done
 - M2.5 TURN message structures + codec — done
 - M3 TURN client state machine — done
-- M2 STUN client + server state machines
+- **M2** STUN client + server state machines — done
 - M4 TURN server (+ RFC 6062 TCP allocations)
 - M5 hardening / fuzz / packaging
 
