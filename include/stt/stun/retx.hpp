@@ -1,14 +1,17 @@
-// stt::turn — retransmission policy and state for sans-IO request transactions.
+// stt::stun — retransmission policy and state for sans-IO request transactions.
 //
-// TURN requests are sent over UDP and retransmitted with exponential backoff until a
-// response is received or the transaction gives up.  RFC 8656 §7.1 inherits the
-// STUN UDP sending rules (RFC 8489 §7.2.1): RTO = 500ms, Rm = 16 retransmissions,
-// each interval doubled.  The policy is parameterizable so Allocate, ICE connectivity
-// checks, and other usages can each supply their own timing.
+// STUN requests sent over UDP are retransmitted with exponential backoff until a
+// response is received or the transaction gives up.  RFC 8489 §7.2.1: RTO = 500ms,
+// Rm = 16 retransmissions, each interval doubled.  The policy is parameterizable so
+// Binding, ICE connectivity checks, TURN Allocate, and other usages can each
+// supply their own timing.
 //
 // RetxState is driven by the caller's clock: arm() at transaction start, on_timeout(now)
-// fires a retransmit and advances the next deadline, poll_timeout() yields the next
-// deadline so the adapter can schedule a single timer for the whole machine.
+// fires a retransmit and advances the next deadline, poll_timeout() yields the
+// next deadline so the adapter can schedule a single timer for the whole machine.
+//
+// Lives in stt::stun (not stt::turn) because STUN is the lower layer and TURN
+// reuses it — dependency direction core ← crypto ← stun ← turn.
 #pragma once
 
 #include <chrono>
@@ -16,13 +19,13 @@
 #include <cstdint>
 #include <optional>
 
-namespace stt::turn {
+namespace stt::stun {
 
 using Clock = std::chrono::steady_clock;
 using TimePoint = Clock::time_point;
 using Duration = Clock::duration;
 
-// Retransmission policy.  Defaults follow RFC 8489 §7.2.1 / RFC 8656 §7.1.
+// Retransmission policy.  Defaults follow RFC 8489 §7.2.1.
 struct RetxPolicy {
     Duration rto{std::chrono::milliseconds(500)};
     std::size_t max_retrans{16};
@@ -32,7 +35,6 @@ struct RetxPolicy {
     std::optional<Duration> max_total_time{};
 
     [[nodiscard]] constexpr Duration interval(std::size_t retrans_count) const noexcept {
-        // Interval before retransmission #retrans_count (0-based): rto * factor^count.
         auto mul = 1.0;
         for (std::size_t i = 0; i < retrans_count; ++i) mul *= backoff_factor;
         const auto ms = std::chrono::duration_cast<Duration>(
@@ -41,7 +43,6 @@ struct RetxPolicy {
     }
 
     [[nodiscard]] constexpr Duration total_until(std::size_t retrans_count) const noexcept {
-        // Cumulative time through retransmission #retrans_count (inclusive).
         Duration sum{};
         for (std::size_t i = 0; i <= retrans_count; ++i) sum += interval(i);
         return sum;
@@ -50,14 +51,13 @@ struct RetxPolicy {
 
 inline constexpr RetxPolicy kDefaultRetxPolicy{};
 
-// Tracks one transaction's retransmission schedule.  All time math is done by the
-// caller via `now` so the state is fully deterministic under a fake clock.
+// Tracks one transaction's retransmission schedule.  All time math is done by
+// the caller via `now` so the state is fully deterministic under a fake clock.
 class RetxState {
 public:
     RetxState() = default;
     explicit RetxState(RetxPolicy p) noexcept : policy_(p) {}
 
-    // (Re)arm for a transaction starting at `start`.
     void arm(TimePoint start) noexcept {
         start_ = start;
         next_ = start + policy_.rto;
@@ -65,14 +65,11 @@ public:
         given_up_ = false;
     }
 
-    // Called from handle_timeout(now).  Returns true if a retransmit should be emitted
-    // now (and the next deadline is advanced), false if not due.  After give-up,
-    // next_deadline() is nullopt and given_up() is true.
     bool on_timeout(TimePoint now) noexcept {
         if (!next_ || given_up_) return false;
         if (now < *next_) return false;
         ++count_;
-        if (exceeded(now)) {
+        if (limit_reached(now)) {
             given_up_ = true;
             next_.reset();
             return false;
@@ -81,9 +78,7 @@ public:
         return true;
     }
 
-    // Next deadline to surface via poll_timeout(), or nullopt if inactive/given up.
     [[nodiscard]] std::optional<TimePoint> next_deadline() const noexcept { return next_; }
-
     [[nodiscard]] bool given_up() const noexcept { return given_up_; }
     [[nodiscard]] bool active() const noexcept { return next_.has_value(); }
 
@@ -93,7 +88,7 @@ public:
     }
 
 private:
-    [[nodiscard]] bool exceeded(TimePoint now) const noexcept {
+    [[nodiscard]] bool limit_reached(TimePoint now) const noexcept {
         if (policy_.max_total_time) {
             return now - start_ >= *policy_.max_total_time;
         }
@@ -107,4 +102,4 @@ private:
     bool given_up_ = false;
 };
 
-}  // namespace stt::turn
+}  // namespace stt::stun
