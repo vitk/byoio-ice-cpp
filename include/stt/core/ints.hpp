@@ -38,4 +38,13 @@ inline constexpr void store_be32(uint8_t* p, uint32_t v) noexcept {
     p[3] = static_cast<uint8_t>(v);
 }
 
+inline constexpr uint64_t load_be64(const uint8_t* p) noexcept {
+    return (static_cast<uint64_t>(load_be32(p)) << 32) | static_cast<uint64_t>(load_be32(p + 4));
+}
+
+inline constexpr void store_be64(uint8_t* p, uint64_t v) noexcept {
+    store_be32(p, static_cast<uint32_t>(v >> 32));
+    store_be32(p + 4, static_cast<uint32_t>(v));
+}
+
 }  // namespace stt::core
