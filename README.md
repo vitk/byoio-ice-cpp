@@ -21,7 +21,7 @@ so it reuses the STUN message codec rather than duplicating it.
 - **M2.5** TURN message structures + codec (RFC 8656) — done
 - **M3** TURN client state machine (RFC 8656) — done
 - **M2** STUN client + server state machines — done
-- M4 TURN server (+ RFC 6062 TCP allocations)
+- **M4** TURN server state machine (RFC 8656) — done
 - M5 hardening / fuzz / packaging
 
 ## Sans-IO
@@ -52,7 +52,7 @@ flowchart LR
   end
   subgraph "protocol layers"
     STUN["stt::stun<br/>RFC 8489<br/>codec + auth + demux"]
-    TURN["stt::turn<br/>RFC 8656<br/>codec + TurnClient"]
+    TURN["stt::turn<br/>RFC 8656<br/>codec + TurnClient + TurnServer"]
   end
   CORE --> CRYPTO
   CRYPTO --> STUN
@@ -78,14 +78,14 @@ terse so call sites read as `stt::stun::decode(...)` rather than
 | `stt::core` | Sans-IO primitives: `Protocol` concept, `result`/`Error`, byte spans, bounds-checked `Cursor`/`Writer`, big-endian codec, `TransportAddress`, `Clock` |
 | `stt::crypto` | `CryptoProvider` concept (HMAC-SHA1/SHA256, SHA-256, MD5, CRC-32); `NullCrypto` for tests, `OpenSSLCrypto` default backend |
 | `stt::stun` | STUN (RFC 8489): message/attribute codec, message-type encoding, MESSAGE-INTEGRITY / -SHA256 / FINGERPRINT, short- and long-term auth key derivation, RFC 7983 demux |
-| `stt::turn` | TURN (RFC 8656): message + attribute codec, ChannelData framing, and the sans-IO `TurnClient` state machine (Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data) |
+| `stt::turn` | TURN (RFC 8656): message + attribute codec, ChannelData framing, and the sans-IO `TurnClient` and `TurnServer` state machines (Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data; server enforces 401/437/440/441/442/443/486/508 and allocation/permission/channel expiry) |
 
 ## Supported RFCs
 
 | RFC | Title | Coverage |
 | --- | --- | --- |
 | 8489 | Session Traversal Utilities for NAT (STUN) | M1 — full codec + auth (short- and long-term, MESSAGE-INTEGRITY/SHA256, USERHASH, PASSWORD-ALGORITHMS, FINGERPRINT) |
-| 8656 | Traversal Using Relays around NAT (TURN) | M2.5 codec + M3 client (Allocate/Refresh/Permissions/Channels/Send/Data) |
+| 8656 | Traversal Using Relays around NAT (TURN) | M2.5 codec + M3 client + M4 server (Allocate/Refresh/Permissions/Channels/Send/Data; 401/437/440/441/442/443/486/508; allocation/permission/channel expiry) |
 | 7983 | Multiplexing Scheme Updates for SRTP/DTLS | demux `classify(first byte)` — STUN vs ChannelData vs DTLS/SRTP/ZRTP |
 | 5769 | STUN Test Vectors | M1 conformance (RFC 5769 vectors decoded + verified byte-exact) |
 | 6062 | TURN TCP allocations | parsed by the codec; client/server flow is M4 |
@@ -149,6 +149,13 @@ and run with no sockets under a fake clock:
   timeout, Refresh+Delete, CreatePermission success+440, ChannelBind,
   Send/Data, ChannelData send+receive, and the permission/channel/
   allocation refresh/expiry timers.
+- **TURN server integration**: `TurnServerAgent` is driven with canned client
+  messages, a fake relay adapter (records `ServerAction`s, replays
+  `TurnServerEvent`s), and a fake clock — Allocate success with
+  XOR-RELAYED-ADDRESS + deferred relay bind, 437/440/441/442/443/486/508,
+  CreatePermission/ChannelBind, Send indication → SendToPeer, ChannelData,
+  peer Data indication / ChannelData relay, retransmission idempotency,
+  401/441 long-term auth, and allocation/permission expiry.
 - **Crypto vectors**: HMAC-SHA1 (RFC 2202), HMAC-SHA256 (RFC 4231), SHA-256,
   MD5, CRC-32 (`0xCBF43926`) verified against OpenSSL.
 
@@ -202,7 +209,7 @@ tc.handle_write({.kind = stt::turn::TurnClientCmd::Kind::Allocate});
 - M2.5 TURN message structures + codec — done
 - M3 TURN client state machine — done
 - **M2** STUN client + server state machines — done
-- M4 TURN server (+ RFC 6062 TCP allocations)
+- **M4** TURN server state machine (RFC 8656) — done
 - M5 hardening / fuzz / packaging
 
 ## License

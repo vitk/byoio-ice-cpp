@@ -1,0 +1,821 @@
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "doctest.h"
+#include "stt/core/bytes.hpp"
+#include "stt/core/transport_address.hpp"
+#include "stt/stun/attr.hpp"
+#include "stt/stun/codec.hpp"
+#include "stt/stun/integrity.hpp"
+#include "stt/stun/message.hpp"
+#include "stt/turn/attr.hpp"
+#include "stt/turn/codec.hpp"
+#include "stt/turn/server.hpp"
+
+using namespace stt::core;
+using namespace stt::stun;
+using namespace stt::turn;
+
+namespace {
+
+int hexval(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return 0;
+}
+Bytes from_hex(std::string_view h) {
+    Bytes out;
+    out.reserve(h.size() / 2);
+    for (std::size_t i = 0; i + 1 < h.size(); i += 2) {
+        out.push_back(std::byte{static_cast<std::uint8_t>((hexval(h[i]) << 4) | hexval(h[i + 1]))});
+    }
+    return out;
+}
+
+// Deterministic crypto stub: HMAC/MD5/SHA256 return zeros.  This lets us build
+// integrity-protected requests with a known key and have the server verify them
+// (zeros == zeros) without depending on real OpenSSL in the state-machine tests.
+class StubCrypto {
+public:
+    std::array<std::byte, 20> hmac_sha1(ByteSpan, ByteSpan) const noexcept { return {}; }
+    std::array<std::byte, 32> hmac_sha256(ByteSpan, ByteSpan) const noexcept { return {}; }
+    std::array<std::byte, 32> sha256(ByteSpan) const noexcept { return {}; }
+    std::array<std::byte, 16> md5(ByteSpan) const noexcept { return {}; }
+    std::uint32_t crc32(ByteSpan) const noexcept { return 0; }
+};
+static_assert(stt::crypto::CryptoProvider<StubCrypto>);
+
+using Server = TurnServerAgent<StubCrypto>;
+static_assert(stt::core::Protocol<Server, TurnServerDatagram, std::monostate, TurnServerEvent>);
+
+// Test access to the injectable clock.
+struct TestAccess {
+    static void set_now(TimePoint t) { Server::now() = t; }
+};
+
+const TransportAddress client = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+const TransportAddress client2 = TransportAddress::ipv4({192, 0, 2, 2}, 32854);
+const TransportAddress relayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
+const TransportAddress peer = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
+const TransportAddress peer6 =
+    TransportAddress::ipv6({0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01}, 4000);
+
+// Build a TurnAttr holding a shared STUN AttrValue (delegation).  Two-step
+// construction avoids nested-variant brace-init ambiguity.
+TurnAttr shared_attr(std::uint16_t type, AttrValue v) {
+    TurnAttr a;
+    a.type = type;
+    a.value = TurnAttrValue(std::in_place_type<AttrValue>, std::move(v));
+    return a;
+}
+
+// ---- canned client requests ----
+
+Bytes make_allocate(TxnId txn, std::uint8_t proto = kProtoUdp,
+                    std::optional<std::uint8_t> family = std::nullopt) {
+    TurnMessage m;
+    m.method = kMethodAllocate;
+    m.cls = MsgClass::Request;
+    m.txn_id = txn;
+    m.attrs.push_back({kAttrRequestedTransport, TurnAttrValue{RequestedTransport{proto}}});
+    if (family) {
+        m.attrs.push_back(
+            {kAttrRequestedAddressFamily, TurnAttrValue{RequestedAddressFamily{*family}}});
+    }
+    return stt::turn::encode(m);
+}
+
+Bytes make_refresh(TxnId txn, std::uint32_t lifetime) {
+    TurnMessage m;
+    m.method = kMethodRefresh;
+    m.cls = MsgClass::Request;
+    m.txn_id = txn;
+    m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{lifetime}}});
+    return stt::turn::encode(m);
+}
+
+Bytes make_create_permission(TxnId txn, TransportAddress p) {
+    TurnMessage m;
+    m.method = kMethodCreatePermission;
+    m.cls = MsgClass::Request;
+    m.txn_id = txn;
+    m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{p}}});
+    return stt::turn::encode(m);
+}
+
+Bytes make_channel_bind(TxnId txn, std::uint16_t channel, TransportAddress p) {
+    TurnMessage m;
+    m.method = kMethodChannelBind;
+    m.cls = MsgClass::Request;
+    m.txn_id = txn;
+    m.attrs.push_back({kAttrChannelNumber, TurnAttrValue{ChannelNumber{channel}}});
+    m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{p}}});
+    return stt::turn::encode(m);
+}
+
+Bytes make_send_indication(TxnId txn, TransportAddress p, Bytes data) {
+    TurnMessage m;
+    m.method = kMethodSend;
+    m.cls = MsgClass::Indication;
+    m.txn_id = txn;
+    m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{p}}});
+    m.attrs.push_back({kAttrData, TurnAttrValue{Data{data}}});
+    return stt::turn::encode(m);
+}
+
+Bytes make_channel_data_msg(std::uint16_t channel, Bytes data) {
+    ChannelData cd;
+    cd.channel = channel;
+    cd.data = std::move(data);
+    return stt::turn::encode_channel_data(cd);
+}
+
+// An integrity-protected Allocate (long-term creds).  `key` is the ha1 the
+// server's policy will return for this username; with StubCrypto the HMAC is
+// all zeros, so verification succeeds iff the policy returns the same key.
+Bytes make_authed_allocate(TxnId txn, std::string username, std::string realm, std::string nonce,
+                           ByteSpan key, const StubCrypto& crypto) {
+    TurnMessage m;
+    m.method = kMethodAllocate;
+    m.cls = MsgClass::Request;
+    m.txn_id = txn;
+    m.attrs.push_back({kAttrRequestedTransport, TurnAttrValue{RequestedTransport{kProtoUdp}}});
+    m.attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{std::move(username)}}));
+    m.attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{std::move(realm)}}));
+    m.attrs.push_back(shared_attr(kAttrNonce, AttrValue{TextAttr{std::move(nonce)}}));
+    Bytes enc = stt::turn::encode(m);
+    (void)add_message_integrity(enc, key, crypto);
+    return enc;
+}
+
+// ---- response inspection ----
+
+TurnMessage decode_resp(ByteSpan b) {
+    auto r = stt::turn::decode(b);
+    REQUIRE(r);
+    return r.value();
+}
+
+std::optional<std::uint16_t> error_code_of(const TurnMessage& m) {
+    for (const auto& a : m.attrs) {
+        if (a.type == kAttrErrorCode) {
+            if (const auto* sv = std::get_if<AttrValue>(&a.value)) {
+                if (const auto* e = std::get_if<ErrorCode>(sv)) return e->code;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<TransportAddress> xor_relayed_of(const TurnMessage& m) {
+    for (const auto& a : m.attrs) {
+        if (a.type == kAttrXorRelayedAddress) {
+            if (const auto* v = std::get_if<XorRelayedAddress>(&a.value)) return v->addr;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<TransportAddress> xor_mapped_of(const TurnMessage& m) {
+    for (const auto& a : m.attrs) {
+        if (a.type == kAttrXorMappedAddress) {
+            if (const auto* sv = std::get_if<AttrValue>(&a.value)) {
+                if (const auto* x = std::get_if<XorMappedAddr>(sv)) return x->addr;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::uint32_t> lifetime_of(const TurnMessage& m) {
+    for (const auto& a : m.attrs) {
+        if (a.type == kAttrLifetime) {
+            if (const auto* v = std::get_if<Lifetime>(&a.value)) return v->seconds;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<TransportAddress> xor_peer_of(const TurnMessage& m) {
+    for (const auto& a : m.attrs) {
+        if (a.type == kAttrXorPeerAddress) {
+            if (const auto* v = std::get_if<XorPeerAddress>(&a.value)) return v->addr;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<Bytes> data_of(const TurnMessage& m) {
+    for (const auto& a : m.attrs) {
+        if (a.type == kAttrData) {
+            if (const auto* v = std::get_if<Data>(&a.value)) return v->data;
+        }
+    }
+    return std::nullopt;
+}
+
+const ServerAction* find_action(const std::vector<ServerAction>& v, ServerAction::Kind k) {
+    for (const auto& a : v) {
+        if (a.kind == k) return &a;
+    }
+    return nullptr;
+}
+
+// ---- harness ----
+
+struct Harness {
+    Server agent;
+    std::vector<ServerAction> actions;
+
+    void deliver(TransportAddress from, Bytes bytes) {
+        (void)agent.handle_read({from, std::move(bytes)});
+        drain_actions();
+    }
+
+    void drain_actions() {
+        while (auto a = agent.poll_read()) actions.push_back(*a);
+    }
+
+    TurnServerOutbound drain_one() {
+        auto o = agent.poll_write();
+        REQUIRE(o.has_value());
+        return *o;
+    }
+
+    std::optional<TurnServerOutbound> try_write() { return agent.poll_write(); }
+
+    void relay_bound(TransportAddress c, TransportAddress r) {
+        TurnServerEvent ev{};
+        ev.kind = TurnServerEvent::Kind::RelaySocketBound;
+        ev.client = c;
+        ev.relayed = r;
+        (void)agent.handle_event(ev);
+        drain_actions();
+    }
+
+    void relay_error(TransportAddress c) {
+        TurnServerEvent ev{};
+        ev.kind = TurnServerEvent::Kind::RelaySocketError;
+        ev.client = c;
+        (void)agent.handle_event(ev);
+        drain_actions();
+    }
+
+    void peer_datagram(TransportAddress r, TransportAddress p, Bytes data) {
+        TurnServerEvent ev{};
+        ev.kind = TurnServerEvent::Kind::PeerDatagram;
+        ev.relayed = r;
+        ev.peer = p;
+        ev.data = std::move(data);
+        (void)agent.handle_event(ev);
+    }
+
+    void advance(Duration d) {
+        Server::now() += d;
+        (void)agent.handle_timeout(Server::now());
+        drain_actions();
+    }
+};
+
+// Complete an allocation for `c` on `r`, draining the AllocateRelaySocket action.
+void complete_allocate(Harness& h, TransportAddress c, TransportAddress r) {
+    TxnId txn{};
+    txn[0] = std::byte{0x01};
+    h.deliver(c, make_allocate(txn));
+    REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) != nullptr);
+    h.relay_bound(c, r);
+    (void)h.drain_one();  // Allocate success response
+    h.actions.clear();
+}
+
+}  // namespace
+
+TEST_SUITE("TurnServerAgent: Allocate") {
+    TEST_CASE("Allocate success: relayed address + AllocateRelaySocket action") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        TxnId txn{};
+        txn[0] = std::byte{0xA1};
+        h.deliver(client, make_allocate(txn));
+
+        const auto* a = find_action(h.actions, ServerAction::Kind::AllocateRelaySocket);
+        REQUIRE(a != nullptr);
+        CHECK(a->client == client);
+        CHECK(a->family == kFamilyIpv4);
+
+        // No response yet: the relay socket bind is pending.
+        CHECK(!h.try_write().has_value());
+
+        h.relay_bound(client, relayed);
+        const auto out = h.drain_one();
+        CHECK(out.to == client);
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(resp.method == kMethodAllocate);
+        CHECK(resp.cls == MsgClass::Success);
+        CHECK(resp.txn_id == txn);
+        CHECK(xor_relayed_of(resp) == relayed);
+        CHECK(xor_mapped_of(resp) == client);  // srflx = client's 5-tuple addr
+        CHECK(lifetime_of(resp) == 600);
+    }
+
+    TEST_CASE("Allocate 437 Allocation Mismatch on a second 5-tuple allocate") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        TxnId txn{};
+        txn[0] = std::byte{0xA2};
+        h.deliver(client, make_allocate(txn));
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(resp.cls == MsgClass::Error);
+        CHECK(error_code_of(resp) == 437);
+    }
+
+    TEST_CASE("Allocate 440 Address Family Not Supported (IPv6 requested)") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        TxnId txn{};
+        txn[0] = std::byte{0xA3};
+        h.deliver(client, make_allocate(txn, kProtoUdp, kFamilyIpv6));
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(resp.cls == MsgClass::Error);
+        CHECK(error_code_of(resp) == 440);
+        CHECK(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) == nullptr);
+    }
+
+    TEST_CASE("Allocate 442 Unsupported Transport Protocol (TCP requested)") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        TxnId txn{};
+        txn[0] = std::byte{0xA4};
+        h.deliver(client, make_allocate(txn, /*proto=*/6));  // 6 = TCP
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(resp.cls == MsgClass::Error);
+        CHECK(error_code_of(resp) == 442);
+    }
+
+    TEST_CASE("Allocate 486 Allocation Quota Reached") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        h.agent.set_allocation_quota(1);
+        complete_allocate(h, client, relayed);
+
+        TxnId txn{};
+        txn[0] = std::byte{0xA5};
+        h.deliver(client2, make_allocate(txn));
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(resp.cls == MsgClass::Error);
+        CHECK(error_code_of(resp) == 486);
+    }
+
+    TEST_CASE("Allocate 508 Insufficient Capacity on relay bind error") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        TxnId txn{};
+        txn[0] = std::byte{0xA6};
+        h.deliver(client, make_allocate(txn));
+        REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) != nullptr);
+
+        h.relay_error(client);
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(resp.cls == MsgClass::Error);
+        CHECK(error_code_of(resp) == 508);
+    }
+
+    TEST_CASE("Allocate with IPv6 family succeeds when supported") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        h.agent.set_supports_ipv6(true);
+        TxnId txn{};
+        txn[0] = std::byte{0xA7};
+        h.deliver(client, make_allocate(txn, kProtoUdp, kFamilyIpv6));
+        const auto* a = find_action(h.actions, ServerAction::Kind::AllocateRelaySocket);
+        REQUIRE(a != nullptr);
+        CHECK(a->family == kFamilyIpv6);
+    }
+}
+
+TEST_SUITE("TurnServerAgent: CreatePermission") {
+    TEST_CASE("CreatePermission success installs permission + InstallPermission action") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        TxnId txn{};
+        txn[0] = std::byte{0xC1};
+        h.deliver(client, make_create_permission(txn, peer));
+        const auto* a = find_action(h.actions, ServerAction::Kind::InstallPermission);
+        REQUIRE(a != nullptr);
+        CHECK(a->client == client);
+        CHECK(a->relayed == relayed);
+        CHECK(a->peer == peer);
+
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(resp.method == kMethodCreatePermission);
+        CHECK(resp.cls == MsgClass::Success);
+    }
+
+    TEST_CASE("CreatePermission 437 without an allocation") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        TxnId txn{};
+        txn[0] = std::byte{0xC2};
+        h.deliver(client, make_create_permission(txn, peer));
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(error_code_of(resp) == 437);
+    }
+
+    TEST_CASE("CreatePermission 443 Peer Address Family Mismatch (IPv6 peer, IPv4 relay)") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);  // relayed is IPv4
+
+        TxnId txn{};
+        txn[0] = std::byte{0xC3};
+        h.deliver(client, make_create_permission(txn, peer6));
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(error_code_of(resp) == 443);
+    }
+}
+
+TEST_SUITE("TurnServerAgent: ChannelBind") {
+    TEST_CASE("ChannelBind success binds channel + BindChannel action") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        TxnId txn{};
+        txn[0] = std::byte{0xB1};
+        h.deliver(client, make_channel_bind(txn, 0x4100, peer));
+        const auto* a = find_action(h.actions, ServerAction::Kind::BindChannel);
+        REQUIRE(a != nullptr);
+        CHECK(a->channel == 0x4100);
+        CHECK(a->peer == peer);
+
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(resp.method == kMethodChannelBind);
+        CHECK(resp.cls == MsgClass::Success);
+    }
+
+    TEST_CASE("ChannelBind 400 on out-of-range channel number") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        TxnId txn{};
+        txn[0] = std::byte{0xB2};
+        h.deliver(client, make_channel_bind(txn, 0x3000, peer));  // < 0x4000
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(error_code_of(resp) == 400);
+    }
+
+    TEST_CASE("ChannelBind 437 without an allocation") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        TxnId txn{};
+        txn[0] = std::byte{0xB3};
+        h.deliver(client, make_channel_bind(txn, 0x4100, peer));
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(error_code_of(resp) == 437);
+    }
+}
+
+TEST_SUITE("TurnServerAgent: client -> peer data") {
+    TEST_CASE("Send indication with a permission emits SendToPeer") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        // Install a permission first (RFC 8656 §11.1).
+        TxnId cp{};
+        cp[0] = std::byte{0xC1};
+        h.deliver(client, make_create_permission(cp, peer));
+        (void)h.drain_one();
+        h.actions.clear();
+
+        TxnId txn{};
+        txn[0] = std::byte{0x51};
+        h.deliver(client, make_send_indication(txn, peer, from_hex("deadbeef")));
+        const auto* a = find_action(h.actions, ServerAction::Kind::SendToPeer);
+        REQUIRE(a != nullptr);
+        CHECK(a->peer == peer);
+        CHECK(a->data == from_hex("deadbeef"));
+        // Indications get no response.
+        CHECK(!h.try_write().has_value());
+    }
+
+    TEST_CASE("Send indication without a permission is silently discarded") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        TxnId txn{};
+        txn[0] = std::byte{0x52};
+        h.deliver(client, make_send_indication(txn, peer, from_hex("deadbeef")));
+        CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);
+        CHECK(!h.try_write().has_value());
+    }
+
+    TEST_CASE("ChannelData from client maps channel to peer and emits SendToPeer") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        TxnId cb{};
+        cb[0] = std::byte{0xB1};
+        h.deliver(client, make_channel_bind(cb, 0x4100, peer));
+        (void)h.drain_one();
+        h.actions.clear();
+
+        h.deliver(client, make_channel_data_msg(0x4100, from_hex("cafebabe")));
+        const auto* a = find_action(h.actions, ServerAction::Kind::SendToPeer);
+        REQUIRE(a != nullptr);
+        CHECK(a->peer == peer);
+        CHECK(a->data == from_hex("cafebabe"));
+    }
+
+    TEST_CASE("ChannelData on an unbound channel is silently discarded") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        h.deliver(client, make_channel_data_msg(0x4FFF, from_hex("0102")));
+        CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);
+    }
+}
+
+TEST_SUITE("TurnServerAgent: peer -> client data") {
+    TEST_CASE("Peer datagram with a permission is forwarded as a Data indication") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        TxnId cp{};
+        cp[0] = std::byte{0xC1};
+        h.deliver(client, make_create_permission(cp, peer));
+        (void)h.drain_one();
+
+        h.peer_datagram(relayed, peer, from_hex("5254504f52545f"));
+        const auto out = h.drain_one();
+        CHECK(out.to == client);
+        const auto ind = decode_resp(to_span(out.bytes));
+        CHECK(ind.method == kMethodData);
+        CHECK(ind.cls == MsgClass::Indication);
+        CHECK(xor_peer_of(ind) == peer);
+        CHECK(data_of(ind) == from_hex("5254504f52545f"));
+    }
+
+    TEST_CASE("Peer datagram with a bound channel is forwarded as ChannelData") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        TxnId cb{};
+        cb[0] = std::byte{0xB1};
+        h.deliver(client, make_channel_bind(cb, 0x4100, peer));
+        (void)h.drain_one();
+
+        h.peer_datagram(relayed, peer, from_hex("cafebabe"));
+        const auto out = h.drain_one();
+        CHECK(stt::turn::is_channel_data(to_span(out.bytes)));
+        auto cd = stt::turn::decode_channel_data(to_span(out.bytes));
+        REQUIRE(cd);
+        CHECK(cd.value().channel == 0x4100);
+        CHECK(cd.value().data == from_hex("cafebabe"));
+    }
+
+    TEST_CASE("Peer datagram without a permission/channel is silently dropped") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        h.peer_datagram(relayed, peer, from_hex("deadbeef"));
+        CHECK(!h.try_write().has_value());
+    }
+}
+
+TEST_SUITE("TurnServerAgent: Refresh and timers") {
+    TEST_CASE("Refresh updates lifetime and emits RefreshAllocation") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        TxnId txn{};
+        txn[0] = std::byte{0x52};
+        h.deliver(client, make_refresh(txn, 1200));
+        const auto* a = find_action(h.actions, ServerAction::Kind::RefreshAllocation);
+        REQUIRE(a != nullptr);
+        CHECK(a->lifetime == 1200);
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(resp.cls == MsgClass::Success);
+        CHECK(lifetime_of(resp) == 1200);
+    }
+
+    TEST_CASE("Refresh with LIFETIME=0 deletes the allocation and frees the relay socket") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        TxnId txn{};
+        txn[0] = std::byte{0x53};
+        h.deliver(client, make_refresh(txn, 0));
+        CHECK(find_action(h.actions, ServerAction::Kind::FreeRelaySocket) != nullptr);
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(resp.cls == MsgClass::Success);
+        CHECK(lifetime_of(resp) == 0);
+
+        // The allocation is gone: a new Allocate on the same 5-tuple is allowed again.
+        h.actions.clear();
+        TxnId txn2{};
+        txn2[0] = std::byte{0x54};
+        h.deliver(client, make_allocate(txn2));
+        CHECK(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) != nullptr);
+    }
+
+    TEST_CASE("Refresh 437 without an allocation") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        TxnId txn{};
+        txn[0] = std::byte{0x55};
+        h.deliver(client, make_refresh(txn, 600));
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(error_code_of(resp) == 437);
+    }
+
+    TEST_CASE("Allocation expiry emits AllocationExpired then FreeRelaySocket") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        h.agent.set_default_lifetime(10);
+        complete_allocate(h, client, relayed);
+        h.actions.clear();
+
+        h.advance(std::chrono::seconds(10));
+        CHECK(find_action(h.actions, ServerAction::Kind::AllocationExpired) != nullptr);
+        CHECK(find_action(h.actions, ServerAction::Kind::FreeRelaySocket) != nullptr);
+    }
+
+    TEST_CASE("Permission expiry emits RemovePermission (allocation still alive)") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);  // allocation lifetime 600s
+
+        TxnId cp{};
+        cp[0] = std::byte{0xC1};
+        h.deliver(client, make_create_permission(cp, peer));
+        (void)h.drain_one();
+        h.actions.clear();
+
+        // Permissions live 300s; the allocation lives 600s.
+        h.advance(std::chrono::seconds(300));
+        const auto* a = find_action(h.actions, ServerAction::Kind::RemovePermission);
+        REQUIRE(a != nullptr);
+        CHECK(a->peer == peer);
+        CHECK(find_action(h.actions, ServerAction::Kind::FreeRelaySocket) == nullptr);
+    }
+}
+
+TEST_SUITE("TurnServerAgent: retransmission idempotency") {
+    TEST_CASE("A completed Allocate retransmit re-sends the cached response") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        TxnId txn{};
+        txn[0] = std::byte{0xA1};
+        h.deliver(client, make_allocate(txn));
+        h.relay_bound(client, relayed);
+        const auto out1 = h.drain_one();
+        h.actions.clear();  // drop the original AllocateRelaySocket action
+
+        // Retransmit the exact same request: server re-sends the cached response.
+        h.deliver(client, make_allocate(txn));
+        const auto out2 = h.drain_one();
+        CHECK(out2.to == client);
+        CHECK(out2.bytes == out1.bytes);
+        // No new relay action for a retransmission.
+        CHECK(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) == nullptr);
+    }
+
+    TEST_CASE("A deferred Allocate retransmit is suppressed (no second action)") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        TxnId txn{};
+        txn[0] = std::byte{0xA2};
+        h.deliver(client, make_allocate(txn));
+        REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) != nullptr);
+        CHECK(!h.try_write().has_value());  // no response yet
+        h.actions.clear();                  // drop the original AllocateRelaySocket action
+
+        // Retransmit while the relay bind is still pending: suppressed.
+        h.deliver(client, make_allocate(txn));
+        CHECK(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) == nullptr);
+        CHECK(!h.try_write().has_value());
+
+        // The eventual bind completes the original transaction.
+        h.relay_bound(client, relayed);
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(resp.cls == MsgClass::Success);
+        CHECK(resp.txn_id == txn);
+    }
+}
+
+TEST_SUITE("TurnServerAgent: authentication") {
+    // Stub credential policy: returns a fixed key for "alice", nullopt otherwise.
+    class StubCreds : public CredentialPolicy {
+    public:
+        [[nodiscard]] std::optional<Bytes> long_term_key(
+            std::string_view username, std::string_view /*realm*/) const override {
+            if (username == "alice") {
+                return Bytes(16, std::byte{0x01});
+            }
+            return std::nullopt;
+        }
+    };
+
+    TEST_CASE("Unauthenticated Allocate is challenged with 401 + REALM + NONCE") {
+        TestAccess::set_now(TimePoint{});
+        StubCreds creds;
+        Harness h;
+        h.agent = Server{&creds};
+
+        TxnId txn{};
+        txn[0] = std::byte{0xA1};
+        h.deliver(client, make_allocate(txn));  // no MESSAGE-INTEGRITY
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(resp.cls == MsgClass::Error);
+        CHECK(error_code_of(resp) == 401);
+        // The challenge carries REALM + NONCE.
+        bool has_realm = false;
+        bool has_nonce = false;
+        for (const auto& a : resp.attrs) {
+            if (a.type == kAttrRealm) has_realm = true;
+            if (a.type == kAttrNonce) has_nonce = true;
+        }
+        CHECK(has_realm);
+        CHECK(has_nonce);
+    }
+
+    TEST_CASE("Authenticated Allocate with an unknown user is rejected with 441") {
+        TestAccess::set_now(TimePoint{});
+        StubCreds creds;
+        Harness h;
+        h.agent = Server{&creds};
+
+        Bytes key = Bytes(16, std::byte{0x01});
+        TxnId txn{};
+        txn[0] = std::byte{0xA2};
+        h.deliver(client, make_authed_allocate(txn, "baduser", "example.org", "nonce-abc",
+                                               to_span(key), StubCrypto{}));
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(resp.cls == MsgClass::Error);
+        CHECK(error_code_of(resp) == 441);
+    }
+
+    TEST_CASE("Authenticated Allocate with a known user proceeds to AllocateRelaySocket") {
+        TestAccess::set_now(TimePoint{});
+        StubCreds creds;
+        Harness h;
+        h.agent = Server{&creds};
+
+        Bytes key = Bytes(16, std::byte{0x01});  // matches StubCreds' key for "alice"
+        TxnId txn{};
+        txn[0] = std::byte{0xA3};
+        h.deliver(client, make_authed_allocate(txn, "alice", "example.org", "nonce-abc",
+                                               to_span(key), StubCrypto{}));
+        REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) != nullptr);
+
+        // The deferred success response is integrity-protected.
+        h.relay_bound(client, relayed);
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(resp.cls == MsgClass::Success);
+        CHECK(xor_relayed_of(resp) == relayed);
+        bool has_integrity = false;
+        for (const auto& a : resp.attrs) {
+            if (a.type == kAttrMessageIntegrity) has_integrity = true;
+        }
+        CHECK(has_integrity);
+    }
+}
