@@ -32,6 +32,10 @@ inline constexpr std::uint16_t kMethodSend = 0x006;
 inline constexpr std::uint16_t kMethodData = 0x007;
 inline constexpr std::uint16_t kMethodCreatePermission = 0x008;
 inline constexpr std::uint16_t kMethodChannelBind = 0x009;
+// RFC 6062 (TURN TCP allocations) — parsed by the codec but not exercised until M4.
+inline constexpr std::uint16_t kMethodConnect = 0x00A;
+inline constexpr std::uint16_t kMethodConnectionBind = 0x00B;
+inline constexpr std::uint16_t kMethodConnectionAttempt = 0x00C;
 
 inline constexpr std::uint16_t encode_type(std::uint16_t method, MsgClass cls) noexcept {
     const std::uint16_t c = static_cast<std::uint16_t>(cls);

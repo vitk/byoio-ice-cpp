@@ -48,6 +48,15 @@ target_include_directories(stt_stun INTERFACE
 target_link_libraries(stt_stun INTERFACE stt::core stt::crypto)
 target_compile_features(stt_stun INTERFACE cxx_std_20)
 
+# ---- stt::turn (header-only: TURN codec, RFC 8656) ----
+add_library(stt_turn INTERFACE)
+add_library(stt::turn ALIAS stt_turn)
+target_include_directories(stt_turn INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>)
+target_link_libraries(stt_turn INTERFACE stt::stun)
+target_compile_features(stt_turn INTERFACE cxx_std_20)
+
 # ---- OpenSSL crypto backend ----
 if(STT_CRYPTO STREQUAL "openssl")
     find_package(OpenSSL REQUIRED)

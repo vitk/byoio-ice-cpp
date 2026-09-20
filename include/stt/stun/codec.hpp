@@ -7,6 +7,10 @@
 // fingerprint attributes are written with their stored values (round-trip path).
 // To build a freshly authenticated message, encode the non-security attributes,
 // then call the add_message_integrity*/add_fingerprint helpers in integrity.hpp.
+//
+// decode_header() and for_each_attr() are exposed so stt::turn::decode can reuse
+// the STUN header parse + TLV iteration without duplicating them (TURN messages
+// are STUN-formatted).
 #pragma once
 
 #include <cstddef>
@@ -52,7 +56,16 @@ inline bool is_stun(ByteSpan buf) noexcept {
     return stt::core::load_be32(stt::core::as_u8(buf.data()) + 4) == kMagicCookie;
 }
 
-inline result<StunMessage, Error> decode(ByteSpan buf) {
+// Parsed STUN header (shared by STUN and TURN, since TURN messages are STUN-formatted).
+struct DecodedHeader {
+    std::uint16_t method;
+    MsgClass cls;
+    TxnId txn_id;
+    std::uint16_t body_len;
+};
+
+// Validate and parse the 20-byte STUN header.  Reusable by stt::turn::decode.
+inline result<DecodedHeader, Error> decode_header(ByteSpan buf) {
     if (buf.size() < kStunHeaderLen) {
         return Error{ErrorCategory::Buffer, 0, "message shorter than 20 bytes"};
     }
@@ -71,14 +84,20 @@ inline result<StunMessage, Error> decode(ByteSpan buf) {
     if (body_end > buf.size()) {
         return Error{ErrorCategory::Parse, 0, "message length exceeds buffer"};
     }
-
-    StunMessage msg;
+    DecodedHeader h;
     const std::uint16_t type = stt::core::load_be16(p);
-    msg.method = decode_method(type);
-    msg.cls = decode_class(type);
-    std::copy_n(buf.begin() + 8, stt::core::kTxnIdLen, msg.txn_id.begin());
+    h.method = decode_method(type);
+    h.cls = decode_class(type);
+    std::copy_n(buf.begin() + 8, stt::core::kTxnIdLen, h.txn_id.begin());
+    h.body_len = body_len;
+    return h;
+}
 
-    Cursor c{buf.subspan(kStunHeaderLen, body_len)};
+// Iterate the attribute TLVs in a message body, invoking on_attr(type, value, txn) for
+// each.  Reusable by stt::turn::decode so TURN does not duplicate the loop logic.
+template <class F>
+inline result<void, Error> for_each_attr(ByteSpan body, const TxnId& txn, F&& on_attr) {
+    Cursor c{body};
     while (!c.empty()) {
         auto atype = c.read_be16();
         if (!atype) return atype.error();
@@ -89,11 +108,27 @@ inline result<StunMessage, Error> decode(ByteSpan buf) {
         if (!val) return val.error();
         auto skip = c.skip(padded - static_cast<std::size_t>(alen.value()));
         if (!skip) return skip.error();
-
-        auto av = decode_attr_value(atype.value(), val.value(), msg.txn_id);
-        if (!av) return av.error();
-        msg.attrs.push_back(Attr{atype.value(), std::move(av.value())});
+        if (auto r = on_attr(atype.value(), val.value(), txn); !r) return r.error();
     }
+    return {};
+}
+
+inline result<StunMessage, Error> decode(ByteSpan buf) {
+    auto h = decode_header(buf);
+    if (!h) return h.error();
+    StunMessage msg;
+    msg.method = h.value().method;
+    msg.cls = h.value().cls;
+    msg.txn_id = h.value().txn_id;
+    auto r = for_each_attr(
+        buf.subspan(kStunHeaderLen, h.value().body_len), msg.txn_id,
+        [&](std::uint16_t type, ByteSpan val, const TxnId& txn) -> result<void, Error> {
+            auto av = decode_attr_value(type, val, txn);
+            if (!av) return av.error();
+            msg.attrs.push_back(Attr{type, std::move(av.value())});
+            return {};
+        });
+    if (!r) return r.error();
     return msg;
 }
 

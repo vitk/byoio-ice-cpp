@@ -1,0 +1,411 @@
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "doctest.h"
+#include "stt/core/bytes.hpp"
+#include "stt/stun/attr.hpp"
+#include "stt/stun/codec.hpp"
+#include "stt/stun/message.hpp"
+#include "stt/turn/attr.hpp"
+#include "stt/turn/codec.hpp"
+
+using namespace stt::core;
+using namespace stt::stun;
+using namespace stt::turn;
+
+namespace {
+
+int hexval(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return 0;
+}
+Bytes from_hex(std::string_view h) {
+    Bytes out;
+    out.reserve(h.size() / 2);
+    for (std::size_t i = 0; i + 1 < h.size(); i += 2) {
+        out.push_back(std::byte{static_cast<std::uint8_t>((hexval(h[i]) << 4) | hexval(h[i + 1]))});
+    }
+    return out;
+}
+std::string to_hex(ByteSpan b) {
+    static const char* kD = "0123456789abcdef";
+    std::string s;
+    s.resize(b.size() * 2);
+    const auto* u = as_u8(b.data());
+    for (std::size_t i = 0; i < b.size(); ++i) {
+        s[2 * i] = kD[u[i] >> 4];
+        s[2 * i + 1] = kD[u[i] & 0x0F];
+    }
+    return s;
+}
+
+// Helpers to build TurnAttr values concisely.
+TurnAttr turn_attr(std::uint16_t type, TurnAttrValue v) {
+    return TurnAttr{type, std::move(v)};
+}
+TurnAttr shared_text(std::uint16_t type, std::string s) {
+    AttrValue av{TextAttr{std::move(s)}};
+    return TurnAttr{type, TurnAttrValue{std::move(av)}};
+}
+template <class T>
+TurnAttr shared(std::uint16_t type, T v) {
+    AttrValue av{std::move(v)};
+    return TurnAttr{type, TurnAttrValue{std::move(av)}};
+}
+
+bool same_turn(const TurnMessage& a, const TurnMessage& b) {
+    if (a.method != b.method || a.cls != b.cls || a.txn_id != b.txn_id) return false;
+    if (a.attrs.size() != b.attrs.size()) return false;
+    for (std::size_t i = 0; i < a.attrs.size(); ++i) {
+        if (!(a.attrs[i] == b.attrs[i])) return false;
+    }
+    return true;
+}
+
+// Encode a message, decode it, and assert the round-trip matches `m`.
+void round_trip(const TurnMessage& m) {
+    const auto bytes = stt::turn::encode(m);
+    auto r = stt::turn::decode(to_span(bytes));
+    REQUIRE(r);
+    CHECK(same_turn(m, r.value()));
+}
+
+// A fixed transaction id used across tests.
+const TxnId kTxn = [] {
+    TxnId t{};
+    const std::uint8_t seed[12] = {0x78, 0xad, 0x34, 0x33, 0xc6, 0xad,
+                                   0x72, 0xc0, 0x29, 0xda, 0x41, 0x2e};
+    std::copy_n(as_byte(seed), 12, t.begin());
+    return t;
+}();
+
+}  // namespace
+
+TEST_SUITE("TURN attribute round-trips") {
+    TEST_CASE("CHANNEL-NUMBER") {
+        for (auto ch : {kChannelMin, std::uint16_t{0x4123}, kChannelMax}) {
+            TurnMessage m;
+            m.method = kMethodChannelBind;
+            m.txn_id = kTxn;
+            m.attrs.push_back(turn_attr(kAttrChannelNumber, ChannelNumber{ch}));
+            round_trip(m);
+            const auto r = stt::turn::decode(to_span(stt::turn::encode(m)));
+            CHECK(std::get<ChannelNumber>(r.value().attrs[0].value).channel == ch);
+        }
+    }
+    TEST_CASE("LIFETIME") {
+        TurnMessage m;
+        m.method = kMethodRefresh;
+        m.txn_id = kTxn;
+        m.attrs.push_back(turn_attr(kAttrLifetime, Lifetime{3600}));
+        round_trip(m);
+    }
+    TEST_CASE("XOR-PEER-ADDRESS v4 and v6") {
+        TurnMessage m;
+        m.method = kMethodCreatePermission;
+        m.txn_id = kTxn;
+        m.attrs.push_back(turn_attr(
+            kAttrXorPeerAddress, XorPeerAddress{TransportAddress::ipv4({203, 0, 113, 77}, 49152)}));
+        round_trip(m);
+
+        TurnMessage m6;
+        m6.method = kMethodCreatePermission;
+        m6.txn_id = kTxn;
+        std::array<std::uint8_t, 16> oct{};
+        for (int i = 0; i < 16; ++i) oct[i] = static_cast<std::uint8_t>(0x20 + i);
+        m6.attrs.push_back(
+            turn_attr(kAttrXorPeerAddress, XorPeerAddress{TransportAddress::ipv6(oct, 32853)}));
+        round_trip(m6);
+    }
+    TEST_CASE("DATA") {
+        TurnMessage m;
+        m.method = kMethodData;
+        m.cls = MsgClass::Indication;
+        m.txn_id = kTxn;
+        m.attrs.push_back(turn_attr(kAttrData, Data{from_hex("deadbeefcafebabe")}));
+        round_trip(m);
+    }
+    TEST_CASE("XOR-RELAYED-ADDRESS v4 and v6") {
+        TurnMessage m;
+        m.method = kMethodAllocate;
+        m.cls = MsgClass::Success;
+        m.txn_id = kTxn;
+        m.attrs.push_back(
+            turn_attr(kAttrXorRelayedAddress,
+                      XorRelayedAddress{TransportAddress::ipv4({198, 51, 100, 1}, 50000)}));
+        round_trip(m);
+
+        TurnMessage m6;
+        m6.method = kMethodAllocate;
+        m6.cls = MsgClass::Success;
+        m6.txn_id = kTxn;
+        std::array<std::uint8_t, 16> oct{};
+        for (int i = 0; i < 16; ++i) oct[i] = static_cast<std::uint8_t>(0x20 + i);
+        m6.attrs.push_back(turn_attr(kAttrXorRelayedAddress,
+                                     XorRelayedAddress{TransportAddress::ipv6(oct, 50000)}));
+        round_trip(m6);
+    }
+    TEST_CASE("REQUESTED-ADDRESS-FAMILY and ADDITIONAL-ADDRESS-FAMILY") {
+        TurnMessage m;
+        m.method = kMethodAllocate;
+        m.txn_id = kTxn;
+        m.attrs.push_back(
+            turn_attr(kAttrRequestedAddressFamily, RequestedAddressFamily{kFamilyIpv4}));
+        m.attrs.push_back(
+            turn_attr(kAttrAdditionalAddressFamily, AdditionalAddressFamily{kFamilyIpv6}));
+        const auto r = stt::turn::decode(to_span(stt::turn::encode(m)));
+        REQUIRE(r);
+        CHECK(same_turn(m, r.value()));
+        CHECK(std::get<RequestedAddressFamily>(r.value().attrs[0].value).family == kFamilyIpv4);
+        CHECK(std::get<AdditionalAddressFamily>(r.value().attrs[1].value).family == kFamilyIpv6);
+    }
+    TEST_CASE("EVEN-PORT R=0 and R=1") {
+        for (bool r : {false, true}) {
+            TurnMessage m;
+            m.method = kMethodAllocate;
+            m.txn_id = kTxn;
+            m.attrs.push_back(turn_attr(kAttrEvenPort, EvenPort{r}));
+            const auto rd = stt::turn::decode(to_span(stt::turn::encode(m)));
+            REQUIRE(rd);
+            CHECK(same_turn(m, rd.value()));
+            CHECK(std::get<EvenPort>(rd.value().attrs[0].value).reserve == r);
+        }
+    }
+    TEST_CASE("REQUESTED-TRANSPORT UDP") {
+        TurnMessage m;
+        m.method = kMethodAllocate;
+        m.txn_id = kTxn;
+        m.attrs.push_back(turn_attr(kAttrRequestedTransport, RequestedTransport{kProtoUdp}));
+        const auto r = stt::turn::decode(to_span(stt::turn::encode(m)));
+        REQUIRE(r);
+        CHECK(std::get<RequestedTransport>(r.value().attrs[0].value).protocol == kProtoUdp);
+    }
+    TEST_CASE("DONT-FRAGMENT presence flag") {
+        TurnMessage m;
+        m.method = kMethodSend;
+        m.cls = MsgClass::Indication;
+        m.txn_id = kTxn;
+        m.attrs.push_back(turn_attr(kAttrDontFragment, DontFragment{}));
+        const auto r = stt::turn::decode(to_span(stt::turn::encode(m)));
+        REQUIRE(r);
+        CHECK(r.value().attrs[0].type == kAttrDontFragment);
+        CHECK(std::holds_alternative<DontFragment>(r.value().attrs[0].value));
+    }
+    TEST_CASE("RESERVATION-TOKEN") {
+        TurnMessage m;
+        m.method = kMethodAllocate;
+        m.cls = MsgClass::Success;
+        m.txn_id = kTxn;
+        m.attrs.push_back(
+            turn_attr(kAttrReservationToken, ReservationToken{0x0123456789ABCDEFULL}));
+        const auto r = stt::turn::decode(to_span(stt::turn::encode(m)));
+        REQUIRE(r);
+        CHECK(std::get<ReservationToken>(r.value().attrs[0].value).token == 0x0123456789ABCDEFULL);
+    }
+    TEST_CASE("CONNECTION-ID") {
+        TurnMessage m;
+        m.method = kMethodConnect;
+        m.txn_id = kTxn;
+        m.attrs.push_back(turn_attr(kAttrConnectionId, ConnectionId{0xCAFEBABE}));
+        const auto r = stt::turn::decode(to_span(stt::turn::encode(m)));
+        REQUIRE(r);
+        CHECK(std::get<ConnectionId>(r.value().attrs[0].value).id == 0xCAFEBABE);
+    }
+    TEST_CASE("ADDRESS-ERROR-CODE") {
+        TurnMessage m;
+        m.method = kMethodAllocate;
+        m.cls = MsgClass::Error;
+        m.txn_id = kTxn;
+        m.attrs.push_back(turn_attr(kAttrAddressErrorCode,
+                                    AddressErrorCode{kFamilyIpv4, kErrAddressFamilyNotSupported,
+                                                     "Address Family not Supported"}));
+        const auto r = stt::turn::decode(to_span(stt::turn::encode(m)));
+        REQUIRE(r);
+        const auto& a = std::get<AddressErrorCode>(r.value().attrs[0].value);
+        CHECK(a.family == kFamilyIpv4);
+        CHECK(a.code == kErrAddressFamilyNotSupported);
+        CHECK(a.reason == "Address Family not Supported");
+    }
+    TEST_CASE("ICMP") {
+        TurnMessage m;
+        m.method = kMethodData;
+        m.cls = MsgClass::Indication;
+        m.txn_id = kTxn;
+        m.attrs.push_back(turn_attr(kAttrIcmp, Icmp{3, 4, from_hex("000005dc")}));  // MTU=1500
+        const auto r = stt::turn::decode(to_span(stt::turn::encode(m)));
+        REQUIRE(r);
+        const auto& a = std::get<Icmp>(r.value().attrs[0].value);
+        CHECK(a.type == 3);
+        CHECK(a.code == 4);
+        CHECK(a.data == from_hex("000005dc"));
+    }
+}
+
+TEST_SUITE("TURN message round-trips") {
+    TEST_CASE("Allocate request + success response") {
+        TurnMessage req;
+        req.method = kMethodAllocate;
+        req.txn_id = kTxn;
+        req.attrs.push_back(turn_attr(kAttrRequestedTransport, RequestedTransport{kProtoUdp}));
+        req.attrs.push_back(shared_text(kAttrUsername, "evtj:h6vY"));
+        round_trip(req);
+
+        TurnMessage resp;
+        resp.method = kMethodAllocate;
+        resp.cls = MsgClass::Success;
+        resp.txn_id = kTxn;
+        resp.attrs.push_back(
+            turn_attr(kAttrXorRelayedAddress,
+                      XorRelayedAddress{TransportAddress::ipv4({198, 51, 100, 2}, 60000)}));
+        resp.attrs.push_back(shared(kAttrXorMappedAddress,
+                                    XorMappedAddr{TransportAddress::ipv4({192, 0, 2, 1}, 32853)}));
+        resp.attrs.push_back(turn_attr(kAttrLifetime, Lifetime{600}));
+        round_trip(resp);
+    }
+    TEST_CASE("Refresh request + success response") {
+        TurnMessage req;
+        req.method = kMethodRefresh;
+        req.txn_id = kTxn;
+        req.attrs.push_back(turn_attr(kAttrLifetime, Lifetime{1800}));
+        round_trip(req);
+
+        TurnMessage resp;
+        resp.method = kMethodRefresh;
+        resp.cls = MsgClass::Success;
+        resp.txn_id = kTxn;
+        resp.attrs.push_back(turn_attr(kAttrLifetime, Lifetime{1800}));
+        round_trip(resp);
+    }
+    TEST_CASE("CreatePermission request") {
+        TurnMessage m;
+        m.method = kMethodCreatePermission;
+        m.txn_id = kTxn;
+        m.attrs.push_back(turn_attr(
+            kAttrXorPeerAddress, XorPeerAddress{TransportAddress::ipv4({203, 0, 113, 5}, 4000)}));
+        round_trip(m);
+    }
+    TEST_CASE("Send indication with DATA + DONT-FRAGMENT") {
+        TurnMessage m;
+        m.method = kMethodSend;
+        m.cls = MsgClass::Indication;
+        m.txn_id = kTxn;
+        m.attrs.push_back(turn_attr(
+            kAttrXorPeerAddress, XorPeerAddress{TransportAddress::ipv4({203, 0, 113, 9}, 9000)}));
+        m.attrs.push_back(turn_attr(kAttrData, Data{from_hex("5254504f52545f")}));
+        m.attrs.push_back(turn_attr(kAttrDontFragment, DontFragment{}));
+        round_trip(m);
+    }
+    TEST_CASE("ChannelBind request") {
+        TurnMessage m;
+        m.method = kMethodChannelBind;
+        m.txn_id = kTxn;
+        m.attrs.push_back(turn_attr(kAttrChannelNumber, ChannelNumber{0x4100}));
+        m.attrs.push_back(turn_attr(
+            kAttrXorPeerAddress, XorPeerAddress{TransportAddress::ipv4({203, 0, 113, 50}, 5000)}));
+        round_trip(m);
+    }
+    TEST_CASE("shared STUN attrs in a TURN message (USERNAME/REALM/NONCE)") {
+        TurnMessage m;
+        m.method = kMethodAllocate;
+        m.txn_id = kTxn;
+        m.attrs.push_back(shared_text(kAttrUsername, "alice"));
+        m.attrs.push_back(shared_text(kAttrRealm, "example.org"));
+        m.attrs.push_back(shared_text(kAttrNonce, "obMatJos2AAACf//499k954d6OL34oL9FSTvy64sA"));
+        const auto r = stt::turn::decode(to_span(stt::turn::encode(m)));
+        REQUIRE(r);
+        CHECK(same_turn(m, r.value()));
+        const auto& a0 = r.value().attrs[0];
+        CHECK(a0.type == kAttrUsername);
+        const auto* sv = std::get_if<AttrValue>(&a0.value);
+        REQUIRE(sv);
+        CHECK(std::get_if<TextAttr>(sv) != nullptr);
+        CHECK(std::get<TextAttr>(*sv).s == "alice");
+    }
+}
+
+TEST_SUITE("TURN and STUN codec layering") {
+    TEST_CASE("stun::decode sees TURN-specific attrs as RawAttr") {
+        TurnMessage m;
+        m.method = kMethodAllocate;
+        m.txn_id = kTxn;
+        m.attrs.push_back(turn_attr(kAttrChannelNumber, ChannelNumber{0x4100}));
+        m.attrs.push_back(turn_attr(kAttrLifetime, Lifetime{3600}));
+        const auto bytes = stt::turn::encode(m);
+        auto sr = stt::stun::decode(to_span(bytes));
+        REQUIRE(sr);
+        CHECK(sr.value().method == kMethodAllocate);
+        CHECK(sr.value().attrs.size() == 2);
+        CHECK(sr.value().attrs[0].type == kAttrChannelNumber);
+        CHECK(std::holds_alternative<RawAttr>(sr.value().attrs[0].value));
+        CHECK(sr.value().attrs[1].type == kAttrLifetime);
+        CHECK(std::holds_alternative<RawAttr>(sr.value().attrs[1].value));
+        auto tr = stt::turn::decode(to_span(bytes));
+        REQUIRE(tr);
+        CHECK(std::holds_alternative<ChannelNumber>(tr.value().attrs[0].value));
+        CHECK(std::holds_alternative<Lifetime>(tr.value().attrs[1].value));
+    }
+}
+
+TEST_SUITE("ChannelData message") {
+    TEST_CASE("round-trip with and without padding") {
+        for (std::size_t len :
+             {std::size_t{0}, std::size_t{1}, std::size_t{4}, std::size_t{5}, std::size_t{100}}) {
+            ChannelData cd;
+            cd.channel = 0x4321;
+            cd.data.assign(len, std::byte{0xAB});
+            const auto bytes = encode_channel_data(cd);
+            CHECK(bytes.size() == 4u + ((len + 3u) & ~std::size_t{3u}));
+            CHECK(is_channel_data(to_span(bytes)));
+            const auto r = decode_channel_data(to_span(bytes));
+            REQUIRE(r);
+            CHECK(r.value().channel == cd.channel);
+            CHECK(r.value().data == cd.data);
+        }
+    }
+    TEST_CASE("framing fields are big-endian and length is unpadded") {
+        ChannelData cd;
+        cd.channel = 0x4077;
+        cd.data = from_hex("01020304");  // 4 bytes -> no padding
+        CHECK(to_hex(to_span(encode_channel_data(cd))) == "4077000401020304");
+        ChannelData cd2;
+        cd2.channel = 0x40FF;
+        cd2.data = from_hex("010203");  // 3 bytes -> 1 byte padding
+        CHECK(to_hex(to_span(encode_channel_data(cd2))) == "40ff000301020300");
+    }
+    TEST_CASE("error paths") {
+        CHECK(!decode_channel_data(ByteSpan{}).has_value());
+        CHECK(
+            !decode_channel_data(ByteSpan{as_byte(reinterpret_cast<const std::uint8_t*>("xx")), 3})
+                 .has_value());
+        Bytes bad = from_hex("3fff00040001020304");  // channel out of range
+        CHECK(!decode_channel_data(to_span(bad)).has_value());
+        Bytes shortbuf = from_hex("400000080102");  // length exceeds buffer
+        CHECK(!decode_channel_data(to_span(shortbuf)).has_value());
+    }
+}
+
+TEST_SUITE("RFC 7983 demux with TURN") {
+    TEST_CASE("classify first byte across TURN and STUN") {
+        CHECK(stt::stun::classify(0x00) == stt::stun::DemuxType::Stun);
+        CHECK(stt::stun::classify(0x01) == stt::stun::DemuxType::Stun);
+        CHECK(stt::stun::classify(0x40) == stt::stun::DemuxType::ChannelData);
+        CHECK(stt::stun::classify(0x4F) == stt::stun::DemuxType::ChannelData);
+        CHECK(stt::stun::classify(0x14) == stt::stun::DemuxType::Dtls);
+        CHECK(stt::stun::classify(0x80) == stt::stun::DemuxType::Srtp);
+    }
+}
+
+TEST_SUITE("TURN decode error paths") {
+    TEST_CASE("short buffer and bad magic") {
+        CHECK(!stt::turn::decode(ByteSpan{}).has_value());
+        auto badmagic = from_hex("0003000cdeadbeef000000000000000000000000000000000000");
+        CHECK(!stt::turn::decode(to_span(badmagic)).has_value());
+    }
+}

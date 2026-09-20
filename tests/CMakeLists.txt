@@ -18,3 +18,8 @@ add_executable(stt_stun_tests stun_tests.cpp)
 target_link_libraries(stt_stun_tests PRIVATE stt::stun stt::crypto::openssl stt_doctest)
 target_compile_features(stt_stun_tests PRIVATE cxx_std_20)
 add_test(NAME stt_stun_tests COMMAND stt_stun_tests)
+
+add_executable(stt_turn_tests turn_tests.cpp)
+target_link_libraries(stt_turn_tests PRIVATE stt::turn stt::crypto::openssl stt_doctest)
+target_compile_features(stt_turn_tests PRIVATE cxx_std_20)
+add_test(NAME stt_turn_tests COMMAND stt_turn_tests)
