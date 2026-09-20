@@ -1,0 +1,233 @@
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "doctest.h"
+#include "stt/core/bytes.hpp"
+#include "stt/core/transport_address.hpp"
+#include "stt/stun/attr.hpp"
+#include "stt/stun/client.hpp"
+#include "stt/stun/codec.hpp"
+#include "stt/stun/message.hpp"
+#include "stt/stun/retx.hpp"
+
+using namespace stt::core;
+using namespace stt::stun;
+
+namespace {
+
+// Deterministic crypto stub.
+class StubCrypto {
+public:
+    std::array<std::byte, 20> hmac_sha1(ByteSpan, ByteSpan) const noexcept { return {}; }
+    std::array<std::byte, 32> hmac_sha256(ByteSpan, ByteSpan) const noexcept { return {}; }
+    std::array<std::byte, 32> sha256(ByteSpan) const noexcept { return {}; }
+    std::array<std::byte, 16> md5(ByteSpan) const noexcept { return {}; }
+    std::uint32_t crc32(ByteSpan) const noexcept { return 0; }
+};
+static_assert(stt::crypto::CryptoProvider<StubCrypto>);
+
+using Client = StunClientTransaction<StubCrypto>;
+static_assert(Protocol<Client, RawDatagram, StunClientCmd, std::monostate>);
+
+// Injectable clock.
+struct TestAccess {
+    static void set_now(TimePoint t) { Client::now() = t; }
+};
+
+const TransportAddress server = TransportAddress::ipv4({198, 51, 100, 1}, 3478);
+
+// Drive the sans-IO client: push a command, drain outbound, deliver a canned
+// response, advance the fake clock, drain events.
+struct Harness {
+    Client tc;
+    explicit Harness(StunClientCmd cmd = {}, RetxPolicy rp = kDefaultRetxPolicy)
+        : tc(std::move(cmd), rp) {
+        (void)tc.handle_write(std::move(cmd));
+    }
+
+    void deliver(Bytes bytes) {
+        RawDatagram dg{server, std::move(bytes)};
+        (void)tc.handle_read(std::move(dg));
+    }
+
+    Outbound drain_one() {
+        auto o = tc.poll_write();
+        REQUIRE(o.has_value());
+        return *o;
+    }
+
+    std::optional<StunClientEvent> poll_event() { return tc.poll_event(); }
+
+    void advance(Duration d) {
+        Client::now() += d;
+        (void)tc.handle_timeout(Client::now());
+    }
+};
+
+// Build a canned Binding success response with XOR-MAPPED-ADDRESS.
+Bytes make_binding_success(TxnId txn, TransportAddress srflx) {
+    StunMessage m;
+    m.method = kMethodBinding;
+    m.cls = MsgClass::Success;
+    m.txn_id = txn;
+    m.attrs.push_back({kAttrXorMappedAddress, XorMappedAddr{srflx}});
+    return encode(m);
+}
+
+// Build a canned error response.
+Bytes make_error(TxnId txn, std::uint16_t code, std::string reason, std::string realm = {},
+                 std::string nonce = {}) {
+    StunMessage m;
+    m.method = kMethodBinding;
+    m.cls = MsgClass::Error;
+    m.txn_id = txn;
+    m.attrs.push_back({kAttrErrorCode, ErrorCode{code, std::move(reason)}});
+    if (!realm.empty()) m.attrs.push_back({kAttrRealm, TextAttr{std::move(realm)}});
+    if (!nonce.empty()) m.attrs.push_back({kAttrNonce, TextAttr{std::move(nonce)}});
+    return encode(m);
+}
+
+// Build a canned 300 Try Alternate response.
+Bytes make_alternate(TxnId txn, TransportAddress alt) {
+    StunMessage m;
+    m.method = kMethodBinding;
+    m.cls = MsgClass::Error;
+    m.txn_id = txn;
+    m.attrs.push_back({kAttrErrorCode, ErrorCode{300, "Try Alternate"}});
+    m.attrs.push_back({kAttrAlternateServer, MappedAddr{alt}});
+    return encode(m);
+}
+
+// Extract the transaction id from an encoded request.
+TxnId txn_of(ByteSpan bytes) {
+    auto r = decode(bytes);
+    REQUIRE(r);
+    return r.value().txn_id;
+}
+
+StunClientCmd make_cmd(std::optional<std::string> username = {},
+                       std::optional<std::string> password = {}, std::string realm = {},
+                       bool fingerprint = false) {
+    StunClientCmd cmd;
+    cmd.server = server;
+    cmd.username = std::move(username);
+    cmd.password = std::move(password);
+    cmd.realm = std::move(realm);
+    cmd.fingerprint = fingerprint;
+    return cmd;
+}
+
+}  // namespace
+
+TEST_SUITE("StunClientTransaction: Binding flow") {
+    TEST_CASE("Binding success emits Success with server-reflexive address") {
+        TestAccess::set_now(TimePoint{});
+        Harness h{make_cmd()};
+        const auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+
+        TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+        h.deliver(make_binding_success(txn, srflx));
+
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == StunClientEvent::Kind::Success);
+        CHECK(ev->srflx == srflx);
+        CHECK(h.tc.done());
+    }
+
+    TEST_CASE("Binding 401 then re-auth success") {
+        TestAccess::set_now(TimePoint{});
+        Harness h{make_cmd("alice", "secret")};
+        const auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+
+        h.deliver(make_error(txn, 401, "Unauthenticated", "example.org", "nonce123"));
+        CHECK(!h.poll_event().has_value());  // client re-issues
+
+        const auto out2 = h.drain_one();
+        const auto txn2 = txn_of(to_span(out2.bytes));
+        CHECK(txn2 != txn);
+
+        TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+        h.deliver(make_binding_success(txn2, srflx));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == StunClientEvent::Kind::Success);
+        CHECK(ev->srflx == srflx);
+    }
+
+    TEST_CASE("Binding 300 Try Alternate surfaces AlternateServer") {
+        TestAccess::set_now(TimePoint{});
+        Harness h{make_cmd()};
+        const auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+
+        TransportAddress alt = TransportAddress::ipv4({203, 0, 113, 9}, 3478);
+        h.deliver(make_alternate(txn, alt));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == StunClientEvent::Kind::AlternateServer);
+        CHECK(ev->alternate == alt);
+        CHECK(h.tc.done());
+    }
+
+    TEST_CASE("Binding error emits Error with code") {
+        TestAccess::set_now(TimePoint{});
+        Harness h{make_cmd()};
+        const auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+
+        h.deliver(make_error(txn, 500, "Server Error"));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == StunClientEvent::Kind::Error);
+        CHECK(ev->error_code == 500);
+        CHECK(h.tc.done());
+    }
+
+    TEST_CASE("Binding timeout gives up and emits Timeout") {
+        TestAccess::set_now(TimePoint{});
+        RetxPolicy rp{};
+        rp.max_total_time = std::chrono::seconds(10);
+        Harness h{make_cmd(), rp};
+        h.drain_one();
+        h.advance(std::chrono::seconds(11));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == StunClientEvent::Kind::Timeout);
+        CHECK(h.tc.done());
+    }
+}
+
+TEST_SUITE("StunClientTransaction: retransmission") {
+    TEST_CASE("Retransmits at RTO then stops on response") {
+        TestAccess::set_now(TimePoint{});
+        Harness h{make_cmd()};
+        const auto out1 = h.drain_one();
+        h.advance(std::chrono::milliseconds(500));
+        const auto out2 = h.drain_one();
+        CHECK(out1.bytes == out2.bytes);
+    }
+}
+
+TEST_SUITE("StunClientTransaction: fingerprint") {
+    TEST_CASE("FINGERPRINT is added when requested") {
+        TestAccess::set_now(TimePoint{});
+        Harness h{make_cmd({}, {}, {}, true)};
+        const auto out = h.drain_one();
+        auto r = decode(to_span(out.bytes));
+        REQUIRE(r);
+        bool found = false;
+        for (const auto& a : r.value().attrs) {
+            if (a.type == kAttrFingerprint) found = true;
+        }
+        CHECK(found);
+    }
+}

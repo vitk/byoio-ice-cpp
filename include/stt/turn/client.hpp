@@ -47,9 +47,9 @@
 #include "stt/stun/codec.hpp"
 #include "stt/stun/integrity.hpp"
 #include "stt/stun/message.hpp"
+#include "stt/stun/retx.hpp"
 #include "stt/turn/attr.hpp"
 #include "stt/turn/codec.hpp"
-#include "stt/stun/retx.hpp"
 
 namespace stt::turn {
 
@@ -62,25 +62,22 @@ using stt::core::to_span;
 using stt::core::TransportAddress;
 using stt::stun::add_message_integrity;
 using stt::stun::AttrValue;
-using stt::stun::TextAttr;
-using stt::stun::MappedAddr;
-using stt::stun::XorMappedAddr;
-using stt::stun::kAttrErrorCode;
 using stt::stun::kAttrAlternateServer;
-using stt::stun::kAttrXorMappedAddress;
+using stt::stun::kAttrErrorCode;
 using stt::stun::kAttrUsername;
+using stt::stun::kAttrXorMappedAddress;
+using stt::stun::MappedAddr;
+using stt::stun::TextAttr;
+using stt::stun::XorMappedAddr;
 // Retransmission primitives (relocated to stt::stun so both layers share them).
 using stt::stun::Clock;
-using stt::stun::TimePoint;
 using stt::stun::Duration;
-using stt::stun::RetxPolicy;
-using stt::stun::RetxState;
-using stt::stun::kDefaultRetxPolicy;
 using stt::stun::kAttrMessageIntegrity;
 using stt::stun::kAttrNonce;
 using stt::stun::kAttrRealm;
 using stt::stun::kAttrUsername;
 using stt::stun::kAttrXorMappedAddress;
+using stt::stun::kDefaultRetxPolicy;
 using stt::stun::kMethodAllocate;
 using stt::stun::kMethodBinding;
 using stt::stun::kMethodChannelBind;
@@ -89,7 +86,10 @@ using stt::stun::kMethodData;
 using stt::stun::kMethodRefresh;
 using stt::stun::kMethodSend;
 using stt::stun::MsgClass;
+using stt::stun::RetxPolicy;
+using stt::stun::RetxState;
 using stt::stun::TextAttr;
+using stt::stun::TimePoint;
 using stt::stun::TxnId;
 
 // ---- Types pushed in by the adapter / application ----
@@ -181,7 +181,7 @@ public:
         std::string nonce;  // current nonce from the server
     };
 
-TurnClient(TransportAddress server, Credentials creds,
+    TurnClient(TransportAddress server, Credentials creds,
                stt::stun::RetxPolicy retx = stt::stun::kDefaultRetxPolicy)
         : server_(server), creds_(std::move(creds)), retx_(retx) {}
     result<void, Error> handle_read(RawDatagram dg) {

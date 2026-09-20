@@ -1,0 +1,237 @@
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "doctest.h"
+#include "stt/core/bytes.hpp"
+#include "stt/core/transport_address.hpp"
+#include "stt/stun/attr.hpp"
+#include "stt/stun/codec.hpp"
+#include "stt/stun/message.hpp"
+#include "stt/stun/retx.hpp"
+#include "stt/stun/server.hpp"
+
+using namespace stt::core;
+using namespace stt::stun;
+
+namespace {
+
+int hexval(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return 0;
+}
+Bytes from_hex(std::string_view h) {
+    Bytes out;
+    out.reserve(h.size() / 2);
+    for (std::size_t i = 0; i + 1 < h.size(); i += 2) {
+        out.push_back(std::byte{static_cast<std::uint8_t>((hexval(h[i]) << 4) | hexval(h[i + 1]))});
+    }
+    return out;
+}
+
+// Deterministic crypto stub.
+class StubCrypto {
+public:
+    std::array<std::byte, 20> hmac_sha1(ByteSpan, ByteSpan) const noexcept { return {}; }
+    std::array<std::byte, 32> hmac_sha256(ByteSpan, ByteSpan) const noexcept { return {}; }
+    std::array<std::byte, 32> sha256(ByteSpan) const noexcept { return {}; }
+    std::array<std::byte, 16> md5(ByteSpan) const noexcept { return {}; }
+    std::uint32_t crc32(ByteSpan) const noexcept { return 0; }
+};
+static_assert(stt::crypto::CryptoProvider<StubCrypto>);
+
+using Server = StunServerAgent<StubCrypto>;
+
+// Injectable clock.
+struct TestAccess {
+    static void set_now(TimePoint t) { Server::now() = t; }
+};
+
+const TransportAddress client = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+
+// Drive the sans-IO server: deliver a canned request, drain responses,
+// advance the fake clock for cache expiry.
+struct Harness {
+    Server agent;
+    Harness() : agent() {}
+
+    void deliver(TransportAddress from, Bytes bytes) {
+        ServerDatagram dg{from, std::move(bytes)};
+        (void)agent.handle_read(std::move(dg));
+    }
+
+    std::optional<ServerOutbound> drain_one() {
+        auto o = agent.poll_write();
+        REQUIRE(o.has_value());
+        return *o;
+    }
+
+    void advance(Duration d) {
+        Server::now() += d;
+        (void)agent.handle_timeout(Server::now());
+    }
+};
+
+// Build a canned Binding request with the given transaction id.
+Bytes make_binding_request(TxnId txn) {
+    StunMessage m;
+    m.method = kMethodBinding;
+    m.cls = MsgClass::Request;
+    m.txn_id = txn;
+    return encode(m);
+}
+
+// Build a canned Binding request with an unknown comprehension-required attr.
+Bytes make_binding_request_unknown_attr(TxnId txn, std::uint16_t attr_type) {
+    StunMessage m;
+    m.method = kMethodBinding;
+    m.cls = MsgClass::Request;
+    m.txn_id = txn;
+    Bytes val{std::byte{0x01}};
+    RawAttr ra{std::move(val)};
+    m.attrs.push_back({attr_type, std::move(ra)});
+    return encode(m);
+}
+
+// Decode an outbound response to verify its shape.
+[[maybe_unused]] StunMessage decode_response(ByteSpan bytes) {
+    auto r = decode(bytes);
+    REQUIRE(r);
+    return r.value();
+}
+
+}  // namespace
+
+TEST_SUITE("StunServerAgent: Binding") {
+    TEST_CASE("Binding request -> success response with XOR-MAPPED-ADDRESS") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        TxnId txn{};
+        txn[0] = std::byte{0xAB};
+        h.deliver(client, make_binding_request(txn));
+
+        const auto out = h.drain_one();
+        CHECK(out->to == client);
+        const auto resp = decode_response(to_span(out->bytes));
+        CHECK(resp.method == kMethodBinding);
+        CHECK(resp.cls == MsgClass::Success);
+        CHECK(resp.txn_id == txn);
+        bool found = false;
+        for (const auto& a : resp.attrs) {
+            if (a.type == kAttrXorMappedAddress) {
+                if (const auto* x = std::get_if<XorMappedAddr>(&a.value)) {
+                    found = true;
+                    CHECK(x->addr == client);
+                }
+            }
+        }
+        CHECK(found);
+    }
+
+    TEST_CASE("Retransmitted request gets the cached response") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        TxnId txn{};
+        txn[0] = std::byte{0xCD};
+        h.deliver(client, make_binding_request(txn));
+        const auto out1 = h.drain_one();
+
+        // Retransmit the same request: server should re-send cached response.
+        h.deliver(client, make_binding_request(txn));
+        const auto out2 = h.drain_one();
+        CHECK(out2->to == client);
+        CHECK(out2->bytes == out1->bytes);
+    }
+
+    TEST_CASE("Unknown comprehension-required attr -> 420 Unknown Attribute") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        TxnId txn{};
+        txn[0] = std::byte{0xEF};
+        h.deliver(client, make_binding_request_unknown_attr(txn, 0x001F));
+
+        const auto out = h.drain_one();
+        const auto resp = decode_response(to_span(out->bytes));
+        CHECK(resp.cls == MsgClass::Error);
+        bool found = false;
+        for (const auto& a : resp.attrs) {
+            if (a.type == kAttrErrorCode) {
+                if (const auto* e = std::get_if<ErrorCode>(&a.value)) {
+                    CHECK(e->code == 420);
+                    found = true;
+                }
+            }
+        }
+        CHECK(found);
+        bool found_ua = false;
+        for (const auto& a : resp.attrs) {
+            if (a.type == kAttrUnknownAttributes) {
+                if (const auto* ua = std::get_if<UnknownAttrs>(&a.value)) {
+                    found_ua = true;
+                    REQUIRE(ua->types.size() == 1);
+                    CHECK(ua->types[0] == 0x001F);
+                }
+            }
+        }
+        CHECK(found_ua);
+    }
+
+    TEST_CASE("Unknown method -> 400 Bad Request") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        TxnId txn{};
+        txn[0] = std::byte{0x12};
+        StunMessage m;
+        m.method = 0x005;
+        m.cls = MsgClass::Request;
+        m.txn_id = txn;
+        h.deliver(client, encode(m));
+
+        const auto out = h.drain_one();
+        const auto resp = decode_response(to_span(out->bytes));
+        CHECK(resp.cls == MsgClass::Error);
+        bool found = false;
+        for (const auto& a : resp.attrs) {
+            if (a.type == kAttrErrorCode) {
+                if (const auto* e = std::get_if<ErrorCode>(&a.value)) {
+                    CHECK(e->code == 400);
+                    found = true;
+                }
+            }
+        }
+        CHECK(found);
+    }
+
+    TEST_CASE("Malformed datagram is silently discarded") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        h.deliver(client, from_hex("deadbeef"));
+        CHECK(!h.agent.poll_write().has_value());
+    }
+}
+
+TEST_SUITE("StunServerAgent: transaction cache expiry") {
+    TEST_CASE("Cached response expires after 40s") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        TxnId txn{};
+        txn[0] = std::byte{0x99};
+        h.deliver(client, make_binding_request(txn));
+        (void)h.drain_one();
+
+        // Advance 40s: cache entry should expire.
+        h.advance(std::chrono::seconds(40));
+        // Same request again: fresh response (not cached).
+        h.deliver(client, make_binding_request(txn));
+        const auto out = h.drain_one();
+        const auto resp = decode_response(to_span(out->bytes));
+        CHECK(resp.cls == MsgClass::Success);
+    }
+}

@@ -28,3 +28,13 @@ add_executable(stt_turn_client_tests turn_client_tests.cpp)
 target_link_libraries(stt_turn_client_tests PRIVATE stt::turn stt::crypto::openssl stt_doctest)
 target_compile_features(stt_turn_client_tests PRIVATE cxx_std_20)
 add_test(NAME stt_turn_client_tests COMMAND stt_turn_client_tests)
+
+add_executable(stt_stun_client_tests stun_client_tests.cpp)
+target_link_libraries(stt_stun_client_tests PRIVATE stt::stun stt::crypto::openssl stt_doctest)
+target_compile_features(stt_stun_client_tests PRIVATE cxx_std_20)
+add_test(NAME stt_stun_client_tests COMMAND stt_stun_client_tests)
+
+add_executable(stt_stun_server_tests stun_server_tests.cpp)
+target_link_libraries(stt_stun_server_tests PRIVATE stt::stun stt::crypto::openssl stt_doctest)
+target_compile_features(stt_stun_server_tests PRIVATE cxx_std_20)
+add_test(NAME stt_stun_server_tests COMMAND stt_stun_server_tests)

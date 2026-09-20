@@ -112,8 +112,7 @@ TurnClientCmd make_cmd(TurnClientCmd::Kind kind, TransportAddress peer = {},
 }
 
 bool same_bytes(ByteSpan a, ByteSpan b) {
-    return a.size() == b.size() &&
-           std::equal(a.begin(), a.end(), b.begin());
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin());
 }
 
 // Build a TurnAttr holding a shared STUN AttrValue (delegation).  Two-step
@@ -258,10 +257,8 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         m.method = kMethodAllocate;
         m.cls = MsgClass::Error;
         m.txn_id = txn;
-        m.attrs.push_back(
-            shared_attr(kAttrErrorCode, AttrValue{ErrorCode{300, "Try Alternate"}}));
-        m.attrs.push_back(
-            shared_attr(stt::stun::kAttrAlternateServer, AttrValue{MappedAddr{alt}}));
+        m.attrs.push_back(shared_attr(kAttrErrorCode, AttrValue{ErrorCode{300, "Try Alternate"}}));
+        m.attrs.push_back(shared_attr(stt::stun::kAttrAlternateServer, AttrValue{MappedAddr{alt}}));
         h.deliver(stt::turn::encode(m));
 
         const auto ev = h.poll_event();
