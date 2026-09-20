@@ -1,14 +1,14 @@
 # stunturn-cpp
 
-A sans-IO implementation of STUN (RFC 8489) and TURN (RFC 8656) in modern C++20,
+A sans-IO implementation of **STUN** (RFC 8489) and **TURN** (RFC 8656) in modern C++20,
 built on the sans-IO protocol pattern from [webrtc-rs/sansio](https://github.com/webrtc-rs/sansio).
 
 ## Project overview
 
 STUN and TURN are the NAT-traversal tools underpinning WebRTC ICE. This project
 reimplements them in C++ as pure, I/O-free state machines so the same protocol
-logic is fully unit-testable without sockets and runnable under sync, async,
-or embedded I/O backends. The design layers a small sans-IO core under each
+logic is fully unit-testable without sockets and runnable under sync, async, or
+embedded I/O backends. The design layers a small sans-IO core under each
 protocol: a `Protocol` concept (push bytes/events in, poll bytes/events out), a
 pluggable `CryptoProvider` for the HMAC/CRC primitives the RFCs require, and
 then STUN and TURN codecs and state machines on top. TURN is a STUN extension,
@@ -29,7 +29,43 @@ so it reuses the STUN message codec rather than duplicating it.
 Protocol logic is a pure state machine: push bytes/events in, poll
 bytes/events out — no sockets, threads, or async runtime. The
 `stt::core::Protocol` concept mirrors sansio's `Protocol<Rin, Win, Ein>` trait;
-I/O is provided by a separate, swappable adapter.
+I/O is provided by a separate, swappable adapter that runs the loop:
+
+```
+loop:
+  t = poll_timeout(); schedule timer at t
+  on socket-readable: read datagram -> handle_read(bytes)
+  on app-wants-send:          handle_write(cmd)
+  on timer fire:              handle_timeout(now)
+  drain poll_write()  -> sendto()
+  drain poll_read()   -> deliver to app
+  drain poll_event()  -> execute server Actions
+```
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph "sans-IO core (no sockets)"
+    CORE["stt::core<br/>Protocol concept, result/Error,<br/>Cursor/Writer, TransportAddress, Clock"]
+    CRYPTO["stt::crypto<br/>CryptoProvider concept<br/>NullCrypto · OpenSSLCrypto"]
+  end
+  subgraph "protocol layers"
+    STUN["stt::stun<br/>RFC 8489<br/>codec + auth + demux"]
+    TURN["stt::turn<br/>RFC 8656<br/>codec + TurnClient"]
+  end
+  CORE --> CRYPTO
+  CRYPTO --> STUN
+  STUN --> TURN
+  subgraph "adapter (owns sockets)"
+    ADP["I/O adapter<br/>sync · async · embedded"]
+  end
+  TURN -.push/pull.-> ADP
+  ADP -.datagrams.-> TURN
+```
+
+Dependencies flow `core` ← `crypto` ← `stun` ← `turn`; nothing in core or the
+protocol layers includes OS socket headers — all I/O is an adapter concern.
 
 ## Namespaces
 
@@ -42,32 +78,43 @@ terse so call sites read as `stt::stun::decode(...)` rather than
 | `stt::core` | Sans-IO primitives: `Protocol` concept, `result`/`Error`, byte spans, bounds-checked `Cursor`/`Writer`, big-endian codec, `TransportAddress`, `Clock` |
 | `stt::crypto` | `CryptoProvider` concept (HMAC-SHA1/SHA256, SHA-256, MD5, CRC-32); `NullCrypto` for tests, `OpenSSLCrypto` default backend |
 | `stt::stun` | STUN (RFC 8489): message/attribute codec, message-type encoding, MESSAGE-INTEGRITY / -SHA256 / FINGERPRINT, short- and long-term auth key derivation, RFC 7983 demux |
-| `stt::turn` | TURN (RFC 8656): allocation/permission/channel state machines built on `stt::stun` |
+| `stt::turn` | TURN (RFC 8656): message + attribute codec, ChannelData framing, and the sans-IO `TurnClient` state machine (Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data) |
 
-Dependencies flow `core` ← `crypto` ← `stun` ← `turn`; nothing in core or the
-protocol layers includes OS socket headers — all I/O is an adapter concern.
+## Supported RFCs
+
+| RFC | Title | Coverage |
+| --- | --- | --- |
+| 8489 | Session Traversal Utilities for NAT (STUN) | M1 — full codec + auth (short- and long-term, MESSAGE-INTEGRITY/SHA256, USERHASH, PASSWORD-ALGORITHMS, FINGERPRINT) |
+| 8656 | Traversal Using Relays around NAT (TURN) | M2.5 codec + M3 client (Allocate/Refresh/Permissions/Channels/Send/Data) |
+| 7983 | Multiplexing Scheme Updates for SRTP/DTLS | demux `classify(first byte)` — STUN vs ChannelData vs DTLS/SRTP/ZRTP |
+| 5769 | STUN Test Vectors | M1 conformance (RFC 5769 vectors decoded + verified byte-exact) |
+| 6062 | TURN TCP allocations | parsed by the codec; client/server flow is M4 |
 
 ## Layout
 
 - `include/stt/core/` — `Protocol` concept, `result`/`Error`, byte spans,
   bounds-checked `Cursor`/`Writer`, big-endian codec, `TransportAddress` with
-  MAPPED-ADDRESS / XOR-MAPPED-ADDRESS value codecs, `Clock` concept + `FakeClock`.
+  MAPPED-ADDRESS / XOR-MAPPED-ADDRESS value codecs and `operator<=>`, `Clock`
+  concept + `FakeClock`.
 - `include/stt/crypto/` — `CryptoProvider` concept, `NullCrypto` (tests),
   `OpenSSLCrypto` (default backend).
 - `include/stt/stun/` — STUN message/attribute codec, message-type encoding
   (RFC 8489 App. A), MESSAGE-INTEGRITY / -SHA256 / FINGERPRINT helpers,
-  short-term and long-term auth key derivation, RFC 7983 demux.
+  short-term and long-term auth key derivation, RFC 7983 demux. Exposes
+  `decode_header` + `for_each_attr` so TURN reuses them.
 - `include/stt/turn/` — TURN (RFC 8656) message + attribute codec (CHANNEL-NUMBER,
   LIFETIME, XOR-PEER-ADDRESS, DATA, XOR-RELAYED-ADDRESS,
   REQUESTED-ADDRESS-FAMILY, EVEN-PORT, REQUESTED-TRANSPORT, DONT-FRAGMENT,
   RESERVATION-TOKEN, CONNECTION-ID, ADDITIONAL-ADDRESS-FAMILY, ADDRESS-ERROR-CODE,
-  ICMP), ChannelData framing, and the sans-IO TurnClient state machine
+  ICMP), ChannelData framing, and the sans-IO `TurnClient` state machine
   (Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data with
   long-term auth retry, permission/channel/allocation refresh timers);
   reuses the STUN header/TLV codec.
 - `src/openssl_crypto.cpp` — OpenSSL 3.0 backend: HMAC-SHA1/SHA256 and
   SHA-256/MD5 via libcrypto, plus in-house CRC-32 (poly 0xEDB88320).
-- `tests/` — doctest unit tests (doctest is vendored under `third_party/`).
+- `tests/` — doctest unit + integration tests (doctest is vendored under
+  `third_party/`).
+- `fuzz/` — libFuzzer targets (M5).
 
 ## Build
 
@@ -80,7 +127,73 @@ ctest --test-dir build --output-on-failure
 ```
 
 Options: `-DSTT_WARNINGS_AS_ERRORS=ON` (default), `-DSTT_BUILD_TESTS=ON`,
-`-DSTT_CRYPTO=openssl` (default; `none` disables the OpenSSL backend).
+`-DSTT_CRYPTO=openssl` (default; `none` disables the OpenSSL backend),
+`-DSTT_BUILD_FUZZ=OFF`.
+
+Supported toolchains: GCC 13+, Clang 17+, MSVC 2022 17.6+.
+
+## Testing
+
+Sans-IO makes the protocol logic trivially testable, so tests are first-class
+and run with no sockets under a fake clock:
+
+- **Codec round-trips**: `encode(decode(x)) == x` across the attribute set
+  and both address families.
+- **RFC conformance vectors**: RFC 5769 (STUN) and RFC 8489 Appendix B.1
+  (long-term auth with MESSAGE-INTEGRITY-SHA256 + USERHASH) decoded and
+  re-encoded byte-exact. The B.1 vector uses the erratum-corrected form
+  (verified erratum EID 6268: the original had a wrong message-length field
+  and was missing the required PASSWORD-ALGORITHM attribute).
+- **State-machine integration**: `TurnClient` is driven with canned server
+  datagrams and a `FakeClock` — Allocate success/401-reauth/300-alternate/
+  timeout, Refresh+Delete, CreatePermission success+440, ChannelBind,
+  Send/Data, ChannelData send+receive, and the permission/channel/
+  allocation refresh/expiry timers.
+- **Crypto vectors**: HMAC-SHA1 (RFC 2202), HMAC-SHA256 (RFC 4231), SHA-256,
+  MD5, CRC-32 (`0xCBF43926`) verified against OpenSSL.
+
+## Quick example
+
+Decode a STUN Binding request and read its USERNAME:
+
+```cpp
+#include "stt/stun/codec.hpp"
+
+auto buf = /* 20-byte STUN datagram from the wire */;
+auto r = stt::stun::decode(stt::core::to_span(buf));
+if (r) {
+  const auto& m = r.value();
+  // m.method, m.cls, m.txn_id, m.attrs ...
+}
+```
+
+Drive a TURN client (sans-IO; adapter calls handle_*/poll_*):
+
+```cpp
+stt::turn::TurnClient<> tc{server_addr, creds};
+
+tc.handle_write({.kind = stt::turn::TurnClientCmd::Kind::Allocate});
+// adapter drains tc.poll_write() -> sendto(server)
+// adapter reads response -> tc.handle_read(dg)
+// adapter drains tc.poll_read() -> Allocated event with relayed/srflx/lifetime
+```
+
+## Conformance notes
+
+- **MESSAGE-INTEGRITY** (HMAC-SHA1) and **FINGERPRINT** (CRC-32 ⊕
+  `0x5354554E`) are computed over `[0, attr_start)` excluding the
+  attribute's own TLV header, with the message length field patched to point
+  to the end of the attribute and clamped to `0xFFFF` (RFC 8489 §9.2.3).
+- **MESSAGE-INTEGRITY-SHA256** uses the body-length (excluding the 20-byte
+  header) convention, confirmed against the erratum-corrected RFC 8489 B.1
+  vector.
+- **PASSWORD-ALGORITHM** value is 4 bytes (algorithm + reserved) per RFC 8489
+  §14.12 — a detail the original B.1 vector got wrong.
+- **ICMP** attribute (RFC 8656 §18.13) wire layout is
+  `Reserved(2) + ICMP Type(1) + ICMP Code(1) + Error Data(var)` — the
+  byte order was caught by a full-text RFC read, not by self-consistent
+  round-trip tests alone.
+- **TransportAddress** has `operator<=>` so it can key the permissions map.
 
 ## Milestones
 
@@ -91,3 +204,7 @@ Options: `-DSTT_WARNINGS_AS_ERRORS=ON` (default), `-DSTT_BUILD_TESTS=ON`,
 - M2 STUN client + server state machines
 - M4 TURN server (+ RFC 6062 TCP allocations)
 - M5 hardening / fuzz / packaging
+
+## License
+
+Apache-2.0. The vendored `doctest` header (under `third_party/`) is MIT.
