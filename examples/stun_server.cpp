@@ -1,0 +1,48 @@
+// stun-server — a minimal blocking STUN Binding server.
+//
+// Usage: stun-server [port=3478] [family=4|6]
+//
+// Binds a UDP socket, runs stt::stun::StunServerAgent over the blocking-UDP
+// loop, and answers Binding requests with XOR-MAPPED-ADDRESS = the request's
+// source address (RFC 8489).  Retransmissions are answered idempotently from
+// the agent's 40s transaction-id cache.  No protocol logic here — the agent
+// owns decoding, dispatch, authentication, and response building.
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
+#include "stt/core/transport_address.hpp"
+#include "stt/stun/server.hpp"
+#include "stt/transport/blocking_udp.hpp"
+
+using namespace stt::core;
+using namespace stt::stun;
+using namespace stt::transport;
+
+int main(int argc, char** argv) {
+    const std::uint16_t port = argc >= 2 ? static_cast<std::uint16_t>(std::atoi(argv[1])) : 3478;
+    const Family fam = (argc >= 3 && argv[2][0] == '6') ? Family::IPv6 : Family::IPv4;
+
+    try {
+        UdpSocket sock;
+        sock.open(fam);
+        const TransportAddress bind_addr =
+            fam == Family::IPv6
+                ? TransportAddress::ipv6({0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, port)
+                : TransportAddress::ipv4({0, 0, 0, 0}, port);
+        sock.bind(bind_addr);
+        std::printf("stun-server listening on %s\n", format_address(sock.local_addr()).c_str());
+
+        StunServerAgent<> agent;
+        std::atomic_bool stop{false};
+        // Run for a long time; Ctrl-C terminates the process.
+        run_blocking_server(sock, agent, Clock::now() + std::chrono::hours(24), stop);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "error: %s\n", e.what());
+        return 1;
+    }
+    return 0;
+}
