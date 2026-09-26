@@ -153,8 +153,9 @@ A per-feature checklist with covered/partial/gap status lives in
 - `fuzz/` — libFuzzer targets (`stun_decode_fuzz`, `turn_decode_fuzz`,
   `channel_data_fuzz`); gated behind `-DSTT_BUILD_FUZZ=ON` (Clang only).
 - `examples/` — blocking-UDP STUN binding client + server + a loopback integration test
-  (`stun_loopback_test`), plus a coturn TURN integration test (`turn_coturn_test`), all
-  driven by `stt::transport`.
+  (`stun_loopback_test`), a self-contained TURN echo loopback test (`turn_echo`) that
+  runs the full client+server stack with no external server, plus a coturn TURN
+  integration test (`turn_coturn_test`), all driven by `stt::transport`.
 - `docs/` — `conformance.md`: the RFC conformance matrix checklist.
 
 ## Build
@@ -333,6 +334,12 @@ with no sockets under a fake clock:
 - **Loopback integration**: `stun_loopback_test` runs the blocking-UDP STUN server in a
   thread and a Binding client in the main thread over real loopback UDP with OpenSSL
   crypto, asserting the server-reflexive address matches the client's local address.
+- **TURN echo loopback**: `turn_echo` runs the full TURN client+server stack over real
+  loopback UDP with OpenSSL — a `TurnServerAgent` with a real relay adapter (binds UDP
+  relay sockets, relays client<->peer data) in a server thread, and a `TurnClient` in the
+  main thread that allocates, ChannelBinds to a local echo peer, sends ChannelData
+  "cafebabe", and asserts the echo round-trips back as a `DataFromPeer` event, then
+  Refreshes and Deletes. Self-contained — no external coturn required.
 - **coturn interop**: `turn_coturn_test` exercises the full TURN allocation lifecycle
   (Allocate/401-reauth, CreatePermission, ChannelBind, client→peer ChannelData,
   peer→client DataFromPeer, Refresh, Delete) against a real coturn server with real
@@ -351,10 +358,11 @@ with no sockets under a fake clock:
 
 The base build has 9 doctest unit/integration suites; the Clang build adds 3
 libFuzzer regression runs. With `-DSTT_BUILD_EXAMPLES=ON` the build adds the
-`stun_loopback_test` and `turn_coturn_test` entries (the latter skips with exit 77
-if no coturn is reachable). An ASan+UBSan build is green with no sanitizer trips.
-clang-format is clean. clang-tidy is advisory (config in `.clang-tidy`); wire it
-into CI to verify automatically.
+`stun_loopback_test`, `turn_echo`, and `turn_coturn_test` entries (`turn_coturn_test`
+skips with exit 77 if no coturn is reachable; `turn_echo` is self-contained). An
+ASan+UBSan build is green with no sanitizer trips. clang-format is clean.
+clang-tidy is advisory (config in `.clang-tidy`); wire it into CI to verify
+automatically.
 
 ### Running the coturn interop test
 
