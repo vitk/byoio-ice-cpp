@@ -49,7 +49,12 @@ unit/integration tests; gaps are noted explicitly.
 | Peer→client relay: ChannelData when bound, else Data indication | §11/§12 | covered | M4 |
 | ICMP error relay (Data indication + ICMP attr) | §11/§18.13 | covered | M4 |
 | Allocation/permission/channel expiry → FreeRelaySocket | §6/§9/§12 | covered | M4 |
-| IPv4↔IPv6 packet translation (§13) | §13 | not covered | — |
+| EVEN-PORT reservation (R bit, paired relayed ports) | §18.7 | partial: codec parses; server/client do not act on the R bit | — |
+| DONT-FRAGMENT (DF bit on relayed Send) | §18.9/§11.1 | partial: codec parses; server does not forward DF to the relay adapter; client has no field to request it | — |
+| RESERVATION-TOKEN (even-port pair reservation) | §18.10 | partial: codec parses; client stores the field but server does not pair reserved ports | — |
+| 403 Forbidden (access control / allocation rejection) | §19 | not covered: error code defined; no policy mechanism to reject allocations | — |
+| Nonce rotation / expiry (438 Stale Nonce generation) | §9.2 | not covered: server uses a static nonce; no nonce refresh/expiry | — |
+| IPv4↔IPv6 packet translation | §13 | not covered | — |
 | Dual-address-family allocations (ADDITIONAL-ADDRESS-FAMILY) | §3.2.2 | not covered | — |
 | RFC 6062 TCP allocations (Connect/ConnectionBind/ConnectionAttempt) | — | codec parses; state machine not covered | — |
 
