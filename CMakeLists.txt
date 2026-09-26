@@ -11,7 +11,8 @@ option(STT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
 option(STT_BUILD_TESTS "Build unit tests" ON)
 option(STT_BUILD_TRANSPORT "Build transport adapters (M2+)" OFF)
 option(STT_BUILD_EXAMPLES "Build blocking-UDP examples + loopback test (M2)" OFF)
-option(STT_BUILD_FUZZ "Build fuzz targets (M5)" OFF)
+option(STT_BUILD_FUZZ "Build fuzz targets (M5, Clang only)" OFF)
+option(STT_SANITIZERS "Build with Address+Undefined sanitizers" OFF)
 set(STT_CRYPTO "openssl" CACHE STRING "Crypto backend: openssl|none")
 
 # ---- Warning flags ----
@@ -20,6 +21,16 @@ if(STT_WARNINGS_AS_ERRORS)
         add_compile_options(/WX /W4)
     else()
         add_compile_options(-Wall -Wextra -Wpedantic -Werror)
+    endif()
+endif()
+
+# ---- Sanitizers (ASan + UBSan) ----
+if(STT_SANITIZERS)
+    if(MSVC)
+        message(WARNING "STT_SANITIZERS is not supported with MSVC; ignored.")
+    else()
+        add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+        add_link_options(-fsanitize=address,undefined)
     endif()
 endif()
 
@@ -82,3 +93,30 @@ if(STT_BUILD_EXAMPLES)
     enable_testing()
     add_subdirectory(examples)
 endif()
+
+# ---- Fuzz targets (libFuzzer, Clang only) ----
+if(STT_BUILD_FUZZ)
+    enable_testing()
+    add_subdirectory(fuzz)
+endif()
+
+# ---- Install + pkg-config ----
+include(GNUInstallDirs)
+install(TARGETS stt_core stt_crypto stt_stun stt_turn
+        EXPORT sttTargets
+        INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+if(STT_CRYPTO STREQUAL "openssl")
+    install(TARGETS stt_openssl_crypto
+            EXPORT sttTargets
+            LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+endif()
+install(EXPORT sttTargets
+        NAMESPACE stt::
+        FILE sttTargets.cmake
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/stt)
+install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+configure_file(cmake/stt.pc.in stt.pc @ONLY)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/stt.pc
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)

@@ -26,11 +26,13 @@ enum class Family : std::uint8_t { IPv4 = 0x01, IPv6 = 0x02 };
 struct Ipv4 {
     std::array<std::uint8_t, 4> octets{};
     bool operator==(const Ipv4&) const = default;
+    std::strong_ordering operator<=>(const Ipv4&) const = default;
 };
 
 struct Ipv6 {
     std::array<std::uint8_t, 16> octets{};
     bool operator==(const Ipv6&) const = default;
+    std::strong_ordering operator<=>(const Ipv6&) const = default;
 };
 
 struct TransportAddress {
@@ -60,13 +62,21 @@ struct TransportAddress {
                                             const TransportAddress& b) noexcept {
         if (auto c = static_cast<int>(a.family) <=> static_cast<int>(b.family); c != 0) return c;
         if (a.family == Family::IPv4) {
-            const auto& x = std::get<Ipv4>(a.ip).octets;
-            const auto& y = std::get<Ipv4>(b.ip).octets;
-            if (auto c = x <=> y; c != 0) return c;
+            // std::get_if (no-throw) rather than std::get (throws
+            // bad_variant_access): the family/ip invariant is maintained by the
+            // static factories, but get_if keeps operator<=> genuinely
+            // exception-free (clang-tidy bugprone-exception-escape).
+            const auto* x = std::get_if<Ipv4>(&a.ip);
+            const auto* y = std::get_if<Ipv4>(&b.ip);
+            if (x != nullptr && y != nullptr) {
+                if (auto c = *x <=> *y; c != 0) return c;
+            }
         } else {
-            const auto& x = std::get<Ipv6>(a.ip).octets;
-            const auto& y = std::get<Ipv6>(b.ip).octets;
-            if (auto c = x <=> y; c != 0) return c;
+            const auto* x = std::get_if<Ipv6>(&a.ip);
+            const auto* y = std::get_if<Ipv6>(&b.ip);
+            if (x != nullptr && y != nullptr) {
+                if (auto c = *x <=> *y; c != 0) return c;
+            }
         }
         return a.port <=> b.port;
     }

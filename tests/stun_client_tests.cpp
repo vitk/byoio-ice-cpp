@@ -47,7 +47,11 @@ const TransportAddress server = TransportAddress::ipv4({198, 51, 100, 1}, 3478);
 struct Harness {
     Client tc;
     explicit Harness(StunClientCmd cmd = {}, RetxPolicy rp = kDefaultRetxPolicy)
-        : tc(std::move(cmd), rp) {
+        : tc(StunClientCmd{}, rp) {
+        // Move `cmd` exactly once: the ctor only stores an (empty) cmd; handle_write
+        // sets the real command and sends.  (Moving cmd into the ctor AND into
+        // handle_write was a use-after-move, previously masked because
+        // TransportAddress's move is trivial.)
         (void)tc.handle_write(std::move(cmd));
     }
 

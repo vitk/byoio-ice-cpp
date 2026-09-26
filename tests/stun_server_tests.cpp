@@ -70,7 +70,7 @@ struct Harness {
     std::optional<ServerOutbound> drain_one() {
         auto o = agent.poll_write();
         REQUIRE(o.has_value());
-        return *o;
+        return o;  // return the optional directly (NRVO); avoid *o value->optional roundtrip
     }
 
     void advance(Duration d) {

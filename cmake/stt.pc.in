@@ -1,0 +1,12 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+exec_prefix=${prefix}
+libdir=${exec_prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: stunturn-cpp
+Description: Sans-IO STUN (RFC 8489) and TURN (RFC 8656) for C++20
+Version: @PROJECT_VERSION@
+URL: https://github.com/vitk/stunturn-cpp
+Requires.private: openssl
+Cflags: -I${includedir} -std=c++20
+Libs.private: -lstt_openssl_crypto
