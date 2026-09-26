@@ -87,5 +87,6 @@ unit/integration tests; gaps are noted explicitly.
 | libFuzzer targets: stun_decode, turn_decode, channel_data | covered |
 | AddressSanitizer + UndefinedBehaviorSanitizer build (`-DSTT_SANITIZERS=ON`) | covered |
 | clang-tidy config + clean run | covered |
+| Code coverage instrumentation + report (`-DSTT_COVERAGE=ON`, `stt-coverage` target) | covered |
 | CMake install + pkg-config (`stt.pc`) | covered |
 | Blocking-UDP transport adapter + loopback integration test | covered (M2) |
