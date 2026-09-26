@@ -235,3 +235,43 @@ TEST_SUITE("StunClientTransaction: fingerprint") {
         CHECK(found);
     }
 }
+
+TEST_SUITE("StunClientTransaction: short-term credentials") {
+    TEST_CASE("Short-term creds add USERNAME + MESSAGE-INTEGRITY (key = password bytes)") {
+        TestAccess::set_now(TimePoint{});
+        Harness h{make_cmd("alice", "secret")};  // no realm -> short-term
+        const auto out = h.drain_one();
+
+        auto r = decode(to_span(out.bytes));
+        REQUIRE(r);
+        const auto& msg = r.value();
+
+        // USERNAME is the bare name (no ":realm" suffix).
+        const TextAttr* uname = nullptr;
+        bool has_integrity = false;
+        bool has_realm = false;
+        for (const auto& a : msg.attrs) {
+            if (a.type == kAttrUsername) {
+                if (const auto* t = std::get_if<TextAttr>(&a.value)) uname = t;
+            } else if (a.type == kAttrMessageIntegrity) {
+                has_integrity = true;
+            } else if (a.type == kAttrRealm) {
+                has_realm = true;
+            }
+        }
+        REQUIRE(uname != nullptr);
+        CHECK(uname->s == "alice");
+        CHECK(has_integrity);
+        CHECK(!has_realm);  // short-term carries no REALM
+
+        // A success response resolves the transaction with the reflexive address.
+        const auto txn = msg.txn_id;
+        TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+        h.deliver(make_binding_success(txn, srflx));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == StunClientEvent::Kind::Success);
+        CHECK(ev->srflx == srflx);
+        CHECK(h.tc.done());
+    }
+}

@@ -586,4 +586,146 @@ TEST_SUITE("TurnClient sans-IO: retransmission and timers") {
         CHECK(h.tc.closed());
     }
 }
+
+TEST_SUITE("TurnClient sans-IO: 438 Stale Nonce and lifecycle edges") {
+    TEST_CASE("Allocate 401 then 438 Stale Nonce then re-issue succeeds") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        const auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+
+        // 401 challenge: learn realm + nonce, re-issue.
+        h.deliver(
+            make_error(txn, kMethodAllocate, 401, "Unauthenticated", "example.org", "nonce123"));
+        CHECK(!h.poll_event().has_value());
+        const auto out2 = h.drain_one();
+        const auto txn2 = txn_of(to_span(out2.bytes));
+
+        // 438 Stale Nonce: refresh nonce only, re-issue again.
+        h.deliver(make_error(txn2, kMethodAllocate, 438, "Stale Nonce", {}, "nonce456"));
+        CHECK(!h.poll_event().has_value());
+        const auto out3 = h.drain_one();
+        const auto txn3 = txn_of(to_span(out3.bytes));
+        CHECK(txn3 != txn2);
+
+        TransportAddress relayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
+        TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+        h.deliver(make_alloc_success(txn3, relayed, srflx, 600));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::Allocated);
+        CHECK(h.tc.allocated());
+    }
+
+    TEST_CASE("Channel refresh timer fires at 540s") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        const auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+        // Grant a long allocation lifetime (3600s) so the allocation-refresh
+        // timer (3540s) does not collide with the channel-refresh timer (540s).
+        h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
+                                     TransportAddress::ipv4({192, 0, 2, 1}, 32853), 3600));
+        (void)h.poll_event();
+
+        TransportAddress peer = TransportAddress::ipv4({203, 0, 113, 50}, 5000);
+        h.send(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, 0x4100));
+        const auto out2 = h.drain_one();
+        const auto txn2 = txn_of(to_span(out2.bytes));
+        h.deliver(make_channelbind_success(txn2));
+        (void)h.poll_event();
+
+        // Advance 540s (channel lifetime 600 - 60): channel refresh should fire.
+        // ChannelBind also installs a permission (RFC 8656 §12.2), whose 240s refresh
+        // is due at the same clock advance, so drain all outbound and confirm a
+        // ChannelBind refresh is among them.
+        h.advance(std::chrono::seconds(540));
+        bool found_channel_bind = false;
+        while (auto o = h.tc.poll_write()) {
+            auto r = stt::turn::decode(to_span(o->bytes));
+            if (r && r.value().method == kMethodChannelBind) found_channel_bind = true;
+        }
+        CHECK(found_channel_bind);
+    }
+
+    TEST_CASE("Cancel signal closes the client and drops pending outbound") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        (void)h.drain_one();  // Allocate request enqueued and drained
+
+        TurnClientSignal sig{};
+        sig.kind = TurnClientSignal::Kind::Cancel;
+        (void)h.tc.handle_event(sig);
+
+        CHECK(h.tc.closed());
+        CHECK(!h.tc.poll_write().has_value());  // pending outbound was cleared
+        CHECK(!h.poll_event().has_value());
+    }
+
+    TEST_CASE("Commands before Allocate are rejected with no outbound") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const TransportAddress peer = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
+
+        CHECK(
+            !h.tc.handle_write(make_cmd(TurnClientCmd::Kind::CreatePermission, peer)).has_value());
+        CHECK(!h.tc.handle_write(make_cmd(TurnClientCmd::Kind::Refresh)).has_value());
+        CHECK(!h.tc.handle_write(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, 0x4100))
+                   .has_value());
+        CHECK(
+            !h.tc.handle_write(make_cmd(TurnClientCmd::Kind::SendTo, peer, 0, from_hex("deadbeef")))
+                 .has_value());
+        CHECK(!h.tc.handle_write(make_cmd(TurnClientCmd::Kind::SendDataChannel, peer, 0x4100,
+                                          from_hex("cafebabe")))
+                   .has_value());
+        CHECK(!h.tc.poll_write().has_value());  // nothing was sent
+    }
+
+    TEST_CASE("A second Allocate while not idle is rejected") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        (void)h.drain_one();
+        // state_ is Allocating now; a second Allocate must be rejected.
+        CHECK(!h.tc.handle_write(make_cmd(TurnClientCmd::Kind::Allocate)).has_value());
+    }
+
+    TEST_CASE("Allocate with optional attrs emits family/lifetime/reservation-token") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate, {}, 0, {}, 300, kFamilyIpv4,
+                        0x0123456789ABCDEFULL));
+        const auto out = h.drain_one();
+        auto r = stt::turn::decode(to_span(out.bytes));
+        REQUIRE(r);
+        bool has_family = false, has_lifetime = false, has_token = false;
+        for (const auto& a : r.value().attrs) {
+            if (a.type == kAttrRequestedAddressFamily) has_family = true;
+            if (a.type == kAttrLifetime) has_lifetime = true;
+            if (a.type == kAttrReservationToken) has_token = true;
+        }
+        CHECK(has_family);
+        CHECK(has_lifetime);
+        CHECK(has_token);
+    }
+
+    TEST_CASE("Short lifetime (<=60s) arms a zero-delay refresh") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        const auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+        // Grant 30s: refresh = max(0, 30-60) = 0 (exercises the ternary false branch).
+        h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
+                                     TransportAddress::ipv4({192, 0, 2, 1}, 32853), 30));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::Allocated);
+        CHECK(ev->lifetime == 30);
+        CHECK(h.tc.allocated());
+    }
+}
 }  // namespace

@@ -311,6 +311,130 @@ TEST_SUITE("MESSAGE-INTEGRITY-SHA256 and USERHASH (RFC 8489)") {
     }
 }
 
+// Build a 20-byte STUN Binding request with no attributes.
+Bytes minimal_stun() {
+    StunMessage m;
+    m.method = kMethodBinding;
+    m.cls = MsgClass::Request;
+    return encode(m);
+}
+
+// Build a STUN Binding request carrying one attribute with a raw (possibly
+// malformed-length) value, so decode_attr_value's size guards can be hit.
+Bytes stun_msg_with_attr(std::uint16_t type, ByteSpan val) {
+    const std::size_t padded = (val.size() + 3u) & ~std::size_t{3u};
+    Bytes m;
+    m.resize(20 + 4 + padded);
+    auto* p = as_u8(m.data());
+    store_be16(p, 0x0001);                                      // Binding Request
+    store_be16(p + 2, static_cast<std::uint16_t>(4 + padded));  // body length
+    store_be32(p + 4, 0x2112A442u);                             // magic cookie
+    // transaction id left zero
+    store_be16(p + 20, type);
+    store_be16(p + 22, static_cast<std::uint16_t>(val.size()));
+    std::copy(as_u8(val.data()), as_u8(val.data()) + val.size(), p + 24);
+    return m;
+}
+
+Bytes zbytes(std::size_t n) {
+    return Bytes(n, std::byte{0});
+}
+
+TEST_SUITE("MESSAGE-INTEGRITY / FINGERPRINT error paths") {
+    TEST_CASE("verify_message_integrity: attribute absent -> error") {
+        OpenSSLCrypto crypto;
+        const auto key = short_term_key("secret");
+        CHECK(!verify_message_integrity(to_span(minimal_stun()), to_span(key), crypto).has_value());
+    }
+    TEST_CASE("verify_message_integrity: truncated value -> error") {
+        OpenSSLCrypto crypto;
+        const auto key = short_term_key("secret");
+        // MESSAGE-INTEGRITY declared length 10 (< 20): found but too short.
+        const auto buf = stun_msg_with_attr(kAttrMessageIntegrity, zbytes(10));
+        CHECK(!verify_message_integrity(to_span(buf), to_span(key), crypto).has_value());
+    }
+    TEST_CASE("verify_fingerprint: attribute absent -> error") {
+        OpenSSLCrypto crypto;
+        CHECK(!verify_fingerprint(to_span(minimal_stun()), crypto).has_value());
+    }
+    TEST_CASE("verify_fingerprint: zero-length value -> error") {
+        OpenSSLCrypto crypto;
+        const auto buf = stun_msg_with_attr(kAttrFingerprint, zbytes(0));
+        CHECK(!verify_fingerprint(to_span(buf), crypto).has_value());
+    }
+    TEST_CASE("verify_message_integrity_sha256: absent / truncated / bad length") {
+        OpenSSLCrypto crypto;
+        const auto key = short_term_key("secret");
+        CHECK(!verify_message_integrity_sha256(to_span(minimal_stun()), to_span(key), crypto)
+                   .has_value());
+        // alen=0 -> value_off+4 > size (truncated).
+        CHECK(!verify_message_integrity_sha256(
+                   to_span(stun_msg_with_attr(kAttrMessageIntegritySha256, zbytes(0))),
+                   to_span(key), crypto)
+                   .has_value());
+        // alen=3 -> digest_len < 4.
+        CHECK(!verify_message_integrity_sha256(
+                   to_span(stun_msg_with_attr(kAttrMessageIntegritySha256, zbytes(3))),
+                   to_span(key), crypto)
+                   .has_value());
+        // alen=36 -> digest_len > 32.
+        CHECK(!verify_message_integrity_sha256(
+                   to_span(stun_msg_with_attr(kAttrMessageIntegritySha256, zbytes(36))),
+                   to_span(key), crypto)
+                   .has_value());
+    }
+    TEST_CASE("add_message_integrity: too-short buffer -> error") {
+        OpenSSLCrypto crypto;
+        const auto key = short_term_key("secret");
+        Bytes short_buf = zbytes(10);
+        CHECK(!add_message_integrity(short_buf, to_span(key), crypto).has_value());
+    }
+    TEST_CASE("add_message_integrity_sha256: bad digest length / too-short buffer -> error") {
+        OpenSSLCrypto crypto;
+        const auto key = short_term_key("secret");
+        auto good = minimal_stun();
+        CHECK(!add_message_integrity_sha256(good, to_span(key), crypto, 3).has_value());
+        CHECK(!add_message_integrity_sha256(good, to_span(key), crypto, 33).has_value());
+        Bytes short_buf = zbytes(10);
+        CHECK(!add_message_integrity_sha256(short_buf, to_span(key), crypto, 32).has_value());
+    }
+    TEST_CASE("add_fingerprint: too-short buffer -> error") {
+        OpenSSLCrypto crypto;
+        Bytes short_buf = zbytes(10);
+        CHECK(!add_fingerprint(short_buf, crypto).has_value());
+    }
+}
+
+TEST_SUITE("STUN attribute decode size guards") {
+    TEST_CASE("USERHASH wrong length -> error") {
+        CHECK(!decode(to_span(stun_msg_with_attr(kAttrUserhash, zbytes(16)))).has_value());
+    }
+    TEST_CASE("MESSAGE-INTEGRITY wrong length -> error") {
+        CHECK(!decode(to_span(stun_msg_with_attr(kAttrMessageIntegrity, zbytes(10)))).has_value());
+    }
+    TEST_CASE("FINGERPRINT wrong length -> error") {
+        CHECK(!decode(to_span(stun_msg_with_attr(kAttrFingerprint, zbytes(8)))).has_value());
+    }
+    TEST_CASE("MESSAGE-INTEGRITY-SHA256 out of range -> error") {
+        CHECK(!decode(to_span(stun_msg_with_attr(kAttrMessageIntegritySha256, zbytes(2))))
+                   .has_value());
+        CHECK(!decode(to_span(stun_msg_with_attr(kAttrMessageIntegritySha256, zbytes(36))))
+                   .has_value());
+    }
+    TEST_CASE("ERROR-CODE too short -> error") {
+        CHECK(!decode(to_span(stun_msg_with_attr(kAttrErrorCode, zbytes(2)))).has_value());
+    }
+    TEST_CASE("UNKNOWN-ATTRIBUTES odd length -> error") {
+        CHECK(!decode(to_span(stun_msg_with_attr(kAttrUnknownAttributes, zbytes(3)))).has_value());
+    }
+    TEST_CASE("PASSWORD-ALGORITHMS too short -> error") {
+        CHECK(!decode(to_span(stun_msg_with_attr(kAttrPasswordAlgorithms, zbytes(1)))).has_value());
+    }
+    TEST_CASE("XOR-MAPPED-ADDRESS too short -> error") {
+        CHECK(!decode(to_span(stun_msg_with_attr(kAttrXorMappedAddress, zbytes(2)))).has_value());
+    }
+}
+
 TEST_SUITE("RFC 7983 demux") {
     TEST_CASE("classify first byte") {
         CHECK(classify(0x00) == DemuxType::Stun);
