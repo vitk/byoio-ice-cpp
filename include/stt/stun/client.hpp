@@ -207,6 +207,14 @@ private:
             AttrValue av{TextAttr{*cmd_.username}};
             m.attrs.push_back({kAttrUsername, std::move(av)});
         }
+        // After a 401 challenge, cmd_.realm and cmd_.nonce are populated;
+        // add them to the re-issued request so the server can validate.
+        if (!cmd_.realm.empty()) {
+            m.attrs.push_back({kAttrRealm, TextAttr{cmd_.realm}});
+        }
+        if (!cmd_.nonce.empty()) {
+            m.attrs.push_back({kAttrNonce, TextAttr{cmd_.nonce}});
+        }
         Bytes key;
         if (cmd_.username && cmd_.password) {
             if (cmd_.realm.empty()) {

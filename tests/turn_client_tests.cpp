@@ -197,6 +197,25 @@ TxnId txn_of(ByteSpan bytes) {
     return r.value().txn_id;
 }
 
+// Does the TURN message carry an attribute of this type?
+bool has_attr(const TurnMessage& m, std::uint16_t type) {
+    for (const auto& a : m.attrs)
+        if (a.type == type) return true;
+    return false;
+}
+
+// Extract a shared STUN text attribute (USERNAME/REALM/NONCE) from a TURN message.
+std::optional<std::string> text_attr_of(const TurnMessage& m, std::uint16_t type) {
+    for (const auto& a : m.attrs) {
+        if (a.type == type) {
+            if (const auto* sv = std::get_if<AttrValue>(&a.value)) {
+                if (const auto* t = std::get_if<TextAttr>(sv)) return t->s;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 TEST_SUITE("TurnClient sans-IO: Allocate flow") {
     TEST_CASE("Allocate success emits Allocated with relayed/srflx/lifetime") {
         TurnClientTestAccess::set_now(TimePoint{});
@@ -226,6 +245,19 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         const auto out = h.drain_one();
         const auto txn = txn_of(to_span(out.bytes));
 
+        // The initial Allocate must carry no auth attrs — the nonce is unknown
+        // until the 401 challenge.  Sending MESSAGE-INTEGRITY here would make a
+        // real server reject with 400 instead of challenging with 401.
+        {
+            auto r = stt::turn::decode(to_span(out.bytes));
+            REQUIRE(r);
+            const auto& m = r.value();
+            CHECK(!has_attr(m, kAttrUsername));
+            CHECK(!has_attr(m, kAttrRealm));
+            CHECK(!has_attr(m, kAttrNonce));
+            CHECK(!has_attr(m, kAttrMessageIntegrity));
+        }
+
         // Server challenges with 401 + REALM + NONCE.
         h.deliver(
             make_error(txn, kMethodAllocate, 401, "Unauthenticated", "example.org", "nonce123"));
@@ -234,6 +266,18 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         const auto out2 = h.drain_one();
         const auto txn2 = txn_of(to_span(out2.bytes));
         CHECK(txn2 != txn);
+
+        // The re-issued Allocate must carry bare USERNAME (RFC 5389 §15.4),
+        // REALM, NONCE, and MESSAGE-INTEGRITY.
+        {
+            auto r = stt::turn::decode(to_span(out2.bytes));
+            REQUIRE(r);
+            const auto& m = r.value();
+            CHECK(text_attr_of(m, kAttrUsername) == "alice");
+            CHECK(text_attr_of(m, kAttrRealm) == "example.org");
+            CHECK(text_attr_of(m, kAttrNonce) == "nonce123");
+            CHECK(has_attr(m, kAttrMessageIntegrity));
+        }
 
         // Server now accepts the re-issued request.
         TransportAddress relayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
