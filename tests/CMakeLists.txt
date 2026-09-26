@@ -57,3 +57,11 @@ target_link_libraries(byoio_stun_uri_tests PRIVATE byoio::stun byoio::crypto::op
 target_compile_features(byoio_stun_uri_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_stun_uri_tests COMMAND byoio_stun_uri_tests)
 byoio_coverage_track(byoio_stun_uri_tests)
+
+# M6: ICE candidate model (RFC 8445 §5.1/§6.1.2) — pure data/arithmetic, no
+# STUN/TURN dependency yet.
+add_executable(byoio_ice_candidate_tests ice_candidate_tests.cpp)
+target_link_libraries(byoio_ice_candidate_tests PRIVATE byoio::ice byoio_doctest)
+target_compile_features(byoio_ice_candidate_tests PRIVATE cxx_std_20)
+add_test(NAME byoio_ice_candidate_tests COMMAND byoio_ice_candidate_tests)
+byoio_coverage_track(byoio_ice_candidate_tests)
