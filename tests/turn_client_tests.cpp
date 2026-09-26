@@ -325,6 +325,24 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         CHECK(ev->kind == TurnClientEvent::Kind::Error);
         CHECK(!h.tc.allocated());
     }
+
+    TEST_CASE("Allocate 403 Forbidden surfaces Error with server reason text") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        const auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+        // A 403 (e.g. coturn rejecting a loopback peer, or an authz denial) is
+        // not 401/438/300, so it falls through to the generic Error branch.  The
+        // REASON-PHRASE from the ERROR-CODE attribute must be carried through.
+        h.deliver(make_error(txn, kMethodAllocate, 403, "Forbidden IP"));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::Error);
+        CHECK(ev->error.code == 403);
+        CHECK(ev->error.message.value_or("") == "Forbidden IP");
+        CHECK(!h.tc.allocated());
+    }
 }
 
 TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
@@ -424,6 +442,9 @@ TEST_SUITE("TurnClient sans-IO: permissions and channels") {
         REQUIRE(ev.has_value());
         CHECK(ev->kind == TurnClientEvent::Kind::PermissionError);
         CHECK(ev->error.code == 440);
+        // The STUN REASON-PHRASE must propagate into the Error message so callers
+        // (and the coturn interop test) see the server's text, not a placeholder.
+        CHECK(ev->error.message.value_or("") == "Address Family not Supported");
     }
 
     TEST_CASE("ChannelBind success emits ChannelBound and installs permission") {
