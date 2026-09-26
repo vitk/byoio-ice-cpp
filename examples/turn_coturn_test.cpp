@@ -117,6 +117,14 @@ bool pump(TurnClient<>& tc, UdpSocket& csock, UdpSocket& psock, TransportAddress
                 out = std::move(e);
                 return true;
             }
+            // An unexpected Error/PermissionError means the server rejected
+            // the request — fail immediately with the actual error code
+            // instead of falling through to a confusing 5s timeout.
+            if (e->kind == TurnClientEvent::Kind::Error ||
+                e->kind == TurnClientEvent::Kind::PermissionError) {
+                out = std::move(e);
+                return true;
+            }
             // Consume and ignore other events (e.g. timer-driven refreshes).
         }
         return false;
@@ -178,6 +186,14 @@ std::optional<TurnClientEvent> cmd_and_wait(const char* label, TurnClient<>& tc,
     std::optional<TurnClientEvent> ev;
     if (!pump(tc, csock, psock, server, deadline, expected, peer_rx, ev)) {
         fail((std::string("timed out waiting for ") + label).c_str());
+        return std::nullopt;
+    }
+    // If we got an error event instead of the expected one, fail with it.
+    if (ev->kind == TurnClientEvent::Kind::Error ||
+        ev->kind == TurnClientEvent::Kind::PermissionError) {
+        fail((std::string("got TURN error code ") + std::to_string(ev->error.code) + ": " +
+              ev->error.message.value_or("(no detail)"))
+                 .c_str());
         return std::nullopt;
     }
     return ev;
@@ -304,6 +320,13 @@ int main() {
         if (!pump(tc, csock, psock, server, step_deadline(), TurnClientEvent::Kind::DataFromPeer,
                   peer_rx, ev2)) {
             return fail("timed out waiting for DataFromPeer");
+        }
+        if (ev2->kind == TurnClientEvent::Kind::Error ||
+            ev2->kind == TurnClientEvent::Kind::PermissionError) {
+            return fail((std::string("got TURN error code ") +
+                         std::to_string(ev2->error.code) + ": " +
+                         ev2->error.message.value_or("(no detail)"))
+                            .c_str());
         }
         ev = ev2;
     }

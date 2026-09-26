@@ -212,7 +212,7 @@ Supported toolchains: GCC 13+, Clang 17+, MSVC 2022 17.6+.
 ```sh
 cmake -S . -B build && cmake --build build -j
 cmake --install build          # installs headers + exported stt:: targets + stt.pc
-pkg-config --cflags --libs stunturn-cpp
+pkg-config --cflags --libs stt
 ```
 
 Consuming via CMake `find_package`:
@@ -337,6 +337,7 @@ with no sockets under a fake clock:
   peer→client DataFromPeer, Refresh, Delete) against a real coturn server with real
   OpenSSL HMAC.  Env-configurable (`STT_COTURN_HOST/PORT/USER/PASS/REALM`); skips
   (ctest exit 77) if coturn is not reachable.
+  See [Running the coturn interop test](#running-the-coturn-interop-test) below.
 - **Crypto vectors**: HMAC-SHA1 (RFC 2202), HMAC-SHA256 (RFC 4231), SHA-256, MD5,
   CRC-32 (`0xCBF43926`) verified against OpenSSL.
 - **Fuzz**: libFuzzer on `stun::decode`, `turn::decode`, and `turn::decode_channel_data`
@@ -347,11 +348,36 @@ with no sockets under a fake clock:
   target runs ctest, merges profiles, and emits a text + HTML line/region/branch report.
   Current library-header coverage is ~95% lines / ~80% branches.
 
-10 ctest entries pass on GCC 13.3 and Clang 17 under `-Wall -Wextra -Wpedantic -Werror`;
-the Clang build adds 3 fuzz regression runs (13 total). With `-DSTT_BUILD_EXAMPLES=ON`
-the build adds the `stun_loopback_test` and `turn_coturn_test` entries (the latter
-skips if no coturn is reachable). An ASan+UBSan build is green with no sanitizer trips.
-clang-format and clang-tidy are clean.
+The base build has 9 doctest unit/integration suites; the Clang build adds 3
+libFuzzer regression runs. With `-DSTT_BUILD_EXAMPLES=ON` the build adds the
+`stun_loopback_test` and `turn_coturn_test` entries (the latter skips with exit 77
+if no coturn is reachable). An ASan+UBSan build is green with no sanitizer trips.
+clang-format is clean. clang-tidy is advisory (config in `.clang-tidy`); wire it
+into CI to verify automatically.
+
+### Running the coturn interop test
+
+The `turn_coturn_test` requires a running coturn with long-term credentials and
+loopback peers enabled. Start coturn on an ephemeral port:
+
+```sh
+turnserver --no-cli --no-tls --no-dtls \
+  --listening-port=13478 --listening-ip=127.0.0.1 --relay-ip=127.0.0.1 \
+  --external-ip=127.0.0.1 --realm=example.org --user=alice:secret \
+  --lt-cred-mech --min-port=49160 --max-port=49200 --allow-loopback-peers
+```
+
+Then run the test against it:
+
+```sh
+ctest -R turn_coturn_test --output-on-failure
+# or directly:
+STT_COTURN_PORT=13478 ./build/examples/turn_coturn_test
+```
+
+If coturn is not reachable the test skips (ctest exit 77). Override the endpoint
+and credentials via `STT_COTURN_HOST`, `STT_COTURN_PORT`, `STT_COTURN_USER`,
+`STT_COTURN_PASS`, and `STT_COTURN_REALM`.
 
 ## Conformance notes
 
