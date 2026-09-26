@@ -231,7 +231,8 @@ cmd.fingerprint = true;
 client.handle_write(std::move(cmd));
 // run_blocking_client() drains client.poll_write() -> sendto(server),
 // waits for a response -> client.handle_read(), retransmits on timeout,
-// and returns the final StunClientEvent (Success/Error/AlternateServer/Timeout).
+// and returns std::optional<StunClientEvent> — the final event
+// (Success/Error/AlternateServer/Timeout), or nullopt if the deadline elapsed.
 ```
 
 ### STUN Binding server over blocking UDP
