@@ -79,6 +79,18 @@ target_link_libraries(byoio_turn INTERFACE byoio::stun)
 target_compile_features(byoio_turn INTERFACE cxx_std_20)
 set_target_properties(byoio_turn PROPERTIES EXPORT_NAME turn)
 
+# ---- byoio::ice (header-only: ICE candidate model, RFC 8445) ----
+# M6 only needs core (TransportAddress); later milestones will add stun/turn
+# once connectivity checks and gathering land.
+add_library(byoio_ice INTERFACE)
+add_library(byoio::ice ALIAS byoio_ice)
+target_include_directories(byoio_ice INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>)
+target_link_libraries(byoio_ice INTERFACE byoio::core)
+target_compile_features(byoio_ice INTERFACE cxx_std_20)
+set_target_properties(byoio_ice PROPERTIES EXPORT_NAME ice)
+
 # ---- OpenSSL crypto backend ----
 if(BYOIO_CRYPTO STREQUAL "openssl")
     find_package(OpenSSL REQUIRED)
@@ -114,7 +126,7 @@ endif()
 # ---- Install + pkg-config + CMake package config ----
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
-install(TARGETS byoio_core byoio_crypto byoio_stun byoio_turn
+install(TARGETS byoio_core byoio_crypto byoio_stun byoio_turn byoio_ice
         EXPORT byoioTargets
         INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 if(BYOIO_CRYPTO STREQUAL "openssl")

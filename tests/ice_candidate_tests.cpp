@@ -1,0 +1,209 @@
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "byoio/core/transport_address.hpp"
+#include "byoio/ice/candidate.hpp"
+#include "byoio/ice/candidate_pair.hpp"
+#include "byoio/ice/checklist.hpp"
+#include "doctest.h"
+
+using namespace byoio::core;
+using namespace byoio::ice;
+
+TEST_SUITE("ICE candidate priority (RFC 8445 §5.1.2.1)") {
+    TEST_CASE("type preferences match the RECOMMENDED values") {
+        CHECK(type_preference(CandidateType::Host) == 126);
+        CHECK(type_preference(CandidateType::PeerReflexive) == 110);
+        CHECK(type_preference(CandidateType::ServerReflexive) == 100);
+        CHECK(type_preference(CandidateType::Relay) == 0);
+    }
+
+    TEST_CASE("worked example: host, local-pref 65535, component 1") {
+        // priority = (2^24)*126 + (2^8)*65535 + (256-1) = 2130706431
+        const auto p = compute_priority(CandidateType::Host, 65535, kComponentRtp);
+        CHECK(p == 2130706431u);
+    }
+
+    TEST_CASE("component id lowers priority monotonically") {
+        const auto rtp = compute_priority(CandidateType::Host, 65535, kComponentRtp);
+        const auto rtcp = compute_priority(CandidateType::Host, 65535, kComponentRtcp);
+        CHECK(rtp > rtcp);
+        CHECK(rtp - rtcp == 1);
+    }
+
+    TEST_CASE("type ordering: host > prflx > srflx > relay, all else equal") {
+        const auto host = compute_priority(CandidateType::Host, 0, kComponentRtp);
+        const auto prflx = compute_priority(CandidateType::PeerReflexive, 65535, kComponentRtp);
+        const auto srflx = compute_priority(CandidateType::ServerReflexive, 65535, kComponentRtp);
+        const auto relay = compute_priority(CandidateType::Relay, 65535, kComponentRtp);
+        // Host wins even with local_preference 0 vs. others at max, because
+        // the type-preference term (2^24 scale) dominates the local-pref
+        // term (2^8 scale).
+        CHECK(host > prflx);
+        CHECK(prflx > srflx);
+        CHECK(srflx > relay);
+    }
+}
+
+TEST_SUITE("ICE pair priority (RFC 8445 §6.1.2.3)") {
+    TEST_CASE("formula matches the RFC worked shape: 2^32*min + 2*max + tiebreak") {
+        const std::uint32_t g = 100, d = 50;
+        const auto expected =
+            (static_cast<std::uint64_t>(d) << 32) + (static_cast<std::uint64_t>(g) << 1) + 1;
+        CHECK(compute_pair_priority(g, d) == expected);
+    }
+
+    TEST_CASE("the min term dominates, and swapping g/d changes the tiebreak bit") {
+        // MIN(g,d) occupies the high 32 bits, so increasing the smaller
+        // value strictly increases the pair priority.
+        CHECK(compute_pair_priority(50, 100) < compute_pair_priority(100, 100));
+        // Swapping which side is controlling/controlled flips which value
+        // plays G vs. D, which flips the low tiebreak bit (G>D?1:0).
+        CHECK(compute_pair_priority(100, 50) != compute_pair_priority(50, 100));
+    }
+
+    TEST_CASE("update_priority uses local as G when controlling, D when controlled") {
+        CandidatePair p;
+        p.local.priority = 100;
+        p.remote.priority = 50;
+        p.update_priority(IceRole::Controlling);
+        CHECK(p.priority == compute_pair_priority(100, 50));
+        p.update_priority(IceRole::Controlled);
+        CHECK(p.priority == compute_pair_priority(50, 100));
+    }
+
+    TEST_CASE("pair foundation concatenates local and remote foundations") {
+        CandidatePair p;
+        p.local.foundation = "1";
+        p.remote.foundation = "7";
+        CHECK(p.foundation() == "17");
+    }
+}
+
+TEST_SUITE("ICE foundations (RFC 8445 §5.1.1.3)") {
+    TEST_CASE("same type+base+server reuses the same foundation") {
+        FoundationTable table;
+        const auto base = TransportAddress::ipv4({192, 168, 1, 5}, 5000);
+        const auto server = TransportAddress::ipv4({203, 0, 113, 1}, 3478);
+        const auto f1 = table.assign(CandidateType::ServerReflexive, base, server);
+        const auto f2 = table.assign(CandidateType::ServerReflexive, base, server);
+        CHECK(f1 == f2);
+    }
+
+    TEST_CASE("different type, base, or server gets a different foundation") {
+        FoundationTable table;
+        const auto base1 = TransportAddress::ipv4({192, 168, 1, 5}, 5000);
+        const auto base2 = TransportAddress::ipv4({192, 168, 1, 6}, 5000);
+        const auto server = TransportAddress::ipv4({203, 0, 113, 1}, 3478);
+
+        const auto host = table.assign(CandidateType::Host, base1, std::nullopt);
+        const auto srflx_same_base = table.assign(CandidateType::ServerReflexive, base1, server);
+        const auto srflx_other_base = table.assign(CandidateType::ServerReflexive, base2, server);
+
+        CHECK(host != srflx_same_base);
+        CHECK(srflx_same_base != srflx_other_base);
+    }
+
+    TEST_CASE("foundation IDs are non-empty and within the RFC 8839 32-char limit") {
+        FoundationTable table;
+        const auto base = TransportAddress::ipv4({10, 0, 0, 1}, 1);
+        for (int i = 0; i < 5; ++i) {
+            auto f = table.assign(
+                CandidateType::Host,
+                TransportAddress::ipv4({10, 0, 0, static_cast<std::uint8_t>(i)}, 1), std::nullopt);
+            CHECK(!f.empty());
+            CHECK(f.size() <= 32);
+        }
+        (void)base;
+    }
+}
+
+namespace {
+Candidate make_candidate(CandidateType type, TransportAddress addr, TransportAddress base,
+                         std::uint16_t component, std::string foundation) {
+    Candidate c;
+    c.type = type;
+    c.address = std::move(addr);
+    c.base = std::move(base);
+    c.component = component;
+    c.foundation = std::move(foundation);
+    c.priority = compute_priority(type, 65535, component);
+    return c;
+}
+}  // namespace
+
+TEST_SUITE("ICE checklist forming and pruning (RFC 8445 §6.1.2.2/6.1.2.4)") {
+    TEST_CASE("forms the cartesian product filtered by component and family") {
+        const auto l1 =
+            make_candidate(CandidateType::Host, TransportAddress::ipv4({10, 0, 0, 1}, 1000),
+                           TransportAddress::ipv4({10, 0, 0, 1}, 1000), kComponentRtp, "1");
+        const auto l2 =
+            make_candidate(CandidateType::Host, TransportAddress::ipv4({10, 0, 0, 1}, 1001),
+                           TransportAddress::ipv4({10, 0, 0, 1}, 1001), kComponentRtcp, "2");
+        const auto r1 =
+            make_candidate(CandidateType::Host, TransportAddress::ipv4({10, 0, 0, 2}, 2000),
+                           TransportAddress::ipv4({10, 0, 0, 2}, 2000), kComponentRtp, "3");
+        const auto r2 =
+            make_candidate(CandidateType::Host, TransportAddress::ipv4({10, 0, 0, 2}, 2001),
+                           TransportAddress::ipv4({10, 0, 0, 2}, 2001), kComponentRtcp, "4");
+
+        auto pairs = form_pairs({l1, l2}, {r1, r2}, IceRole::Controlling);
+        // l1(rtp)-r1(rtp) and l2(rtcp)-r2(rtcp) only; component mismatches excluded.
+        REQUIRE(pairs.size() == 2);
+        for (const auto& p : pairs) CHECK(p.local.component == p.remote.component);
+    }
+
+    TEST_CASE("excludes mismatched address families") {
+        std::array<std::uint8_t, 16> v6{};
+        const auto l_v4 =
+            make_candidate(CandidateType::Host, TransportAddress::ipv4({10, 0, 0, 1}, 1000),
+                           TransportAddress::ipv4({10, 0, 0, 1}, 1000), kComponentRtp, "1");
+        const auto r_v6 = make_candidate(CandidateType::Host, TransportAddress::ipv6(v6, 2000),
+                                         TransportAddress::ipv6(v6, 2000), kComponentRtp, "2");
+        auto pairs = form_pairs({l_v4}, {r_v6}, IceRole::Controlling);
+        CHECK(pairs.empty());
+    }
+
+    TEST_CASE(
+        "prunes pairs sharing a local base and remote candidate, keeping the higher priority") {
+        const TransportAddress shared_base = TransportAddress::ipv4({10, 0, 0, 1}, 1000);
+        const TransportAddress remote_addr = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
+        // A host candidate and a "no-NAT" srflx candidate that happen to
+        // share the same base (the srflx mapped address equals the host
+        // address itself) both target the same remote candidate.
+        const auto host =
+            make_candidate(CandidateType::Host, shared_base, shared_base, kComponentRtp, "1");
+        auto srflx = make_candidate(CandidateType::ServerReflexive, shared_base, shared_base,
+                                    kComponentRtp, "2");
+        const auto remote =
+            make_candidate(CandidateType::Host, remote_addr, remote_addr, kComponentRtp, "3");
+
+        auto pairs = form_pairs({host, srflx}, {remote}, IceRole::Controlling);
+        REQUIRE(pairs.size() == 2);
+        auto pruned = prune_pairs(std::move(pairs));
+        REQUIRE(pruned.size() == 1);
+        // Host has a higher type preference than srflx, so its pair wins.
+        CHECK(pruned.front().local.type == CandidateType::Host);
+    }
+
+    TEST_CASE("does not prune pairs with different local bases") {
+        const auto l1 =
+            make_candidate(CandidateType::Host, TransportAddress::ipv4({10, 0, 0, 1}, 1000),
+                           TransportAddress::ipv4({10, 0, 0, 1}, 1000), kComponentRtp, "1");
+        const auto l2 =
+            make_candidate(CandidateType::Host, TransportAddress::ipv4({10, 0, 0, 2}, 1000),
+                           TransportAddress::ipv4({10, 0, 0, 2}, 1000), kComponentRtp, "2");
+        const auto remote_addr = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
+        const auto remote =
+            make_candidate(CandidateType::Host, remote_addr, remote_addr, kComponentRtp, "3");
+
+        auto pairs = form_pairs({l1, l2}, {remote}, IceRole::Controlling);
+        auto pruned = prune_pairs(std::move(pairs));
+        CHECK(pruned.size() == 2);
+    }
+}
