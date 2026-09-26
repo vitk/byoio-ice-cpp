@@ -110,6 +110,16 @@ TEST_SUITE("StunUri parser") {
         auto r = parse_stun_uri("stun:[2001:db8::1");
         CHECK(!r);
     }
+
+    TEST_CASE("rejects an empty host before a colon") {
+        auto r = parse_stun_uri("stun::");
+        CHECK(!r);
+    }
+
+    TEST_CASE("rejects an empty host before a slash") {
+        auto r = parse_stun_uri("stun:/path");
+        CHECK(!r);
+    }
 }
 
 // ---- StunDiscovery sans-IO machine ----
@@ -196,5 +206,21 @@ TEST_SUITE("StunDiscovery sans-IO") {
         (void)d.handle_read({{TransportAddress::ipv4({1, 2, 3, 4}, 5)}, Error{}});
         CHECK(!d.poll_read().has_value());
         CHECK(!d.done());
+    }
+
+    TEST_CASE("no-op Protocol methods are safe and return nullopt") {
+        StunDiscovery d;
+        (void)d.handle_write({StunDiscoveryCmd::Kind::Start, StunUri{false, "h", 3478}});
+        (void)d.poll_event();
+        // handle_event / handle_timeout are no-ops.
+        CHECK(d.handle_event({}).has_value());
+        CHECK(d.handle_timeout(TimePoint{}).has_value());
+        // poll_write / poll_timeout always yield nullopt.
+        CHECK(!d.poll_write().has_value());
+        CHECK(!d.poll_timeout().has_value());
+        // close() resets to idle.
+        CHECK(d.close().has_value());
+        CHECK(!d.done());
+        CHECK(!d.poll_read().has_value());
     }
 }

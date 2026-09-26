@@ -137,6 +137,54 @@ Bytes make_channel_data_msg(std::uint16_t channel, Bytes data) {
     return stt::turn::encode_channel_data(cd);
 }
 
+// A CreatePermission request with no XOR-PEER-ADDRESS (malformed).
+Bytes make_create_permission_no_peer(TxnId txn) {
+    TurnMessage m;
+    m.method = kMethodCreatePermission;
+    m.cls = MsgClass::Request;
+    m.txn_id = txn;
+    return stt::turn::encode(m);
+}
+
+// A request with an unrecognized method (hits the dispatch default -> 400).
+Bytes make_unknown_method_request(TxnId txn) {
+    TurnMessage m;
+    m.method = 0x0001;  // Binding — valid STUN, not handled by the TURN server
+    m.cls = MsgClass::Request;
+    m.txn_id = txn;
+    return stt::turn::encode(m);
+}
+
+// A Data indication from the client (method=Data, cls=Indication).  The server
+// only relays Send indications, so a Data indication is silently discarded.
+Bytes make_data_indication_from_client(TxnId txn) {
+    TurnMessage m;
+    m.method = kMethodData;
+    m.cls = MsgClass::Indication;
+    m.txn_id = txn;
+    return stt::turn::encode(m);
+}
+
+// A Send indication with no XOR-PEER-ADDRESS.
+Bytes make_send_no_peer(TxnId txn, Bytes data) {
+    TurnMessage m;
+    m.method = kMethodSend;
+    m.cls = MsgClass::Indication;
+    m.txn_id = txn;
+    m.attrs.push_back({kAttrData, TurnAttrValue{Data{data}}});
+    return stt::turn::encode(m);
+}
+
+// A Send indication with a peer but empty DATA.
+Bytes make_send_empty_data(TxnId txn, TransportAddress p) {
+    TurnMessage m;
+    m.method = kMethodSend;
+    m.cls = MsgClass::Indication;
+    m.txn_id = txn;
+    m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{p}}});
+    return stt::turn::encode(m);
+}
+
 // An integrity-protected Allocate (long-term creds).  `key` is the ha1 the
 // server's policy will return for this username; with StubCrypto the HMAC is
 // all zeros, so verification succeeds iff the policy returns the same key.
@@ -894,5 +942,120 @@ TEST_SUITE("TurnServerAgent: authentication") {
             if (a.type == kAttrMessageIntegrity) has_integrity = true;
         }
         CHECK(has_integrity);
+    }
+}
+
+TEST_SUITE("TurnServerAgent: request dispatch and validation edges") {
+    TEST_CASE("ChannelBind 437 without an allocation") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        TxnId txn{};
+        txn[0] = std::byte{0xB2};
+        h.deliver(client, make_channel_bind(txn, 0x4100, peer));
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(error_code_of(resp) == 437);
+    }
+
+    TEST_CASE("ChannelBind 400 on out-of-range channel number") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        TxnId txn{};
+        txn[0] = std::byte{0xB3};
+        h.deliver(client, make_channel_bind(txn, 0x5000, peer));  // 0x5000 > kChannelMax
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(error_code_of(resp) == 400);
+    }
+
+    TEST_CASE("ChannelBind 443 Peer Address Family Mismatch") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);  // relayed is IPv4
+
+        TxnId txn{};
+        txn[0] = std::byte{0xB4};
+        h.deliver(client, make_channel_bind(txn, 0x4100, peer6));
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(error_code_of(resp) == 443);
+    }
+
+    TEST_CASE("CreatePermission 400 on missing XOR-PEER-ADDRESS") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        TxnId txn{};
+        txn[0] = std::byte{0xC4};
+        h.deliver(client, make_create_permission_no_peer(txn));
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(error_code_of(resp) == 400);
+    }
+
+    TEST_CASE("Unknown request method is rejected with 400") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        TxnId txn{};
+        txn[0] = std::byte{0xD1};
+        h.deliver(client, make_unknown_method_request(txn));
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(error_code_of(resp) == 400);
+    }
+
+    TEST_CASE("Non-Send indication is silently discarded") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        TxnId txn{};
+        txn[0] = std::byte{0xD2};
+        h.deliver(client, make_data_indication_from_client(txn));
+        CHECK(!h.try_write().has_value());
+        CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);
+    }
+
+    TEST_CASE("Send indication without an allocation is silently discarded") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        TxnId txn{};
+        txn[0] = std::byte{0xD3};
+        h.deliver(client, make_send_indication(txn, peer, from_hex("deadbeef")));
+        CHECK(!h.try_write().has_value());
+        CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);
+    }
+
+    TEST_CASE("Send indication with no XOR-PEER-ADDRESS is discarded") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        TxnId txn{};
+        txn[0] = std::byte{0xD4};
+        h.deliver(client, make_send_no_peer(txn, from_hex("deadbeef")));
+        CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);
+    }
+
+    TEST_CASE("Send indication with empty DATA is discarded") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        TxnId txn{};
+        txn[0] = std::byte{0xD5};
+        h.deliver(client, make_send_empty_data(txn, peer));
+        CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);
+    }
+
+    TEST_CASE("ChannelData without an allocation is silently discarded") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        h.deliver(client, make_channel_data_msg(0x4100, from_hex("cafebabe")));
+        CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);
+        CHECK(!h.try_write().has_value());
     }
 }
