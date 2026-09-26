@@ -409,3 +409,76 @@ TEST_SUITE("TURN decode error paths") {
         CHECK(!stt::turn::decode(to_span(badmagic)).has_value());
     }
 }
+
+// Build a STUN-formatted message carrying one TURN attribute with a raw
+// (possibly malformed-length) value, so decode_turn_attr_value's size guards
+// can be hit via stt::turn::decode.
+Bytes turn_msg_with_attr(std::uint16_t type, ByteSpan val) {
+    const std::size_t padded = (val.size() + 3u) & ~std::size_t{3u};
+    Bytes m;
+    m.resize(20 + 4 + padded);
+    auto* p = as_u8(m.data());
+    store_be16(p, 0x0003);  // Allocate Request (a TURN method)
+    store_be16(p + 2, static_cast<std::uint16_t>(4 + padded));
+    store_be32(p + 4, 0x2112A442u);
+    store_be16(p + 20, type);
+    store_be16(p + 22, static_cast<std::uint16_t>(val.size()));
+    std::copy(as_u8(val.data()), as_u8(val.data()) + val.size(), p + 24);
+    return m;
+}
+
+Bytes tz(std::size_t n) {
+    return Bytes(n, std::byte{0});
+}
+
+TEST_SUITE("TURN attribute decode size guards") {
+    TEST_CASE("CHANNEL-NUMBER wrong length -> error") {
+        CHECK(
+            !stt::turn::decode(to_span(turn_msg_with_attr(kAttrChannelNumber, tz(2)))).has_value());
+    }
+    TEST_CASE("LIFETIME wrong length -> error") {
+        CHECK(!stt::turn::decode(to_span(turn_msg_with_attr(kAttrLifetime, tz(2)))).has_value());
+    }
+    TEST_CASE("REQUESTED-ADDRESS-FAMILY wrong length -> error") {
+        CHECK(!stt::turn::decode(to_span(turn_msg_with_attr(kAttrRequestedAddressFamily, tz(2))))
+                   .has_value());
+    }
+    TEST_CASE("ADDITIONAL-ADDRESS-FAMILY wrong length -> error") {
+        CHECK(!stt::turn::decode(to_span(turn_msg_with_attr(kAttrAdditionalAddressFamily, tz(2))))
+                   .has_value());
+    }
+    TEST_CASE("EVEN-PORT wrong length -> error") {
+        CHECK(!stt::turn::decode(to_span(turn_msg_with_attr(kAttrEvenPort, tz(2)))).has_value());
+    }
+    TEST_CASE("REQUESTED-TRANSPORT wrong length -> error") {
+        CHECK(!stt::turn::decode(to_span(turn_msg_with_attr(kAttrRequestedTransport, tz(2))))
+                   .has_value());
+    }
+    TEST_CASE("DONT-FRAGMENT non-empty -> error") {
+        CHECK(
+            !stt::turn::decode(to_span(turn_msg_with_attr(kAttrDontFragment, tz(1)))).has_value());
+    }
+    TEST_CASE("RESERVATION-TOKEN wrong length -> error") {
+        CHECK(!stt::turn::decode(to_span(turn_msg_with_attr(kAttrReservationToken, tz(4))))
+                   .has_value());
+    }
+    TEST_CASE("CONNECTION-ID wrong length -> error") {
+        CHECK(
+            !stt::turn::decode(to_span(turn_msg_with_attr(kAttrConnectionId, tz(2)))).has_value());
+    }
+    TEST_CASE("ADDRESS-ERROR-CODE too short -> error") {
+        CHECK(!stt::turn::decode(to_span(turn_msg_with_attr(kAttrAddressErrorCode, tz(2))))
+                   .has_value());
+    }
+    TEST_CASE("ICMP too short -> error") {
+        CHECK(!stt::turn::decode(to_span(turn_msg_with_attr(kAttrIcmp, tz(2)))).has_value());
+    }
+    TEST_CASE("XOR-PEER-ADDRESS too short -> error") {
+        CHECK(!stt::turn::decode(to_span(turn_msg_with_attr(kAttrXorPeerAddress, tz(2))))
+                   .has_value());
+    }
+    TEST_CASE("XOR-RELAYED-ADDRESS too short -> error") {
+        CHECK(!stt::turn::decode(to_span(turn_msg_with_attr(kAttrXorRelayedAddress, tz(2))))
+                   .has_value());
+    }
+}

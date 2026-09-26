@@ -221,6 +221,15 @@ std::optional<Bytes> data_of(const TurnMessage& m) {
     return std::nullopt;
 }
 
+std::optional<Icmp> icmp_of(const TurnMessage& m) {
+    for (const auto& a : m.attrs) {
+        if (a.type == kAttrIcmp) {
+            if (const auto* v = std::get_if<Icmp>(&a.value)) return *v;
+        }
+    }
+    return std::nullopt;
+}
+
 const ServerAction* find_action(const std::vector<ServerAction>& v, ServerAction::Kind k) {
     for (const auto& a : v) {
         if (a.kind == k) return &a;
@@ -274,6 +283,15 @@ struct Harness {
         ev.relayed = r;
         ev.peer = p;
         ev.data = std::move(data);
+        (void)agent.handle_event(ev);
+    }
+
+    void peer_icmp(TransportAddress r, TransportAddress p, Icmp icmp) {
+        TurnServerEvent ev{};
+        ev.kind = TurnServerEvent::Kind::PeerIcmp;
+        ev.relayed = r;
+        ev.peer = p;
+        ev.icmp = std::move(icmp);
         (void)agent.handle_event(ev);
     }
 
@@ -608,6 +626,65 @@ TEST_SUITE("TurnServerAgent: peer -> client data") {
         complete_allocate(h, client, relayed);
 
         h.peer_datagram(relayed, peer, from_hex("deadbeef"));
+        CHECK(!h.try_write().has_value());
+    }
+
+    TEST_CASE("Peer ICMP with a permission is forwarded as a Data indication + ICMP attr") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        TxnId cp{};
+        cp[0] = std::byte{0xC1};
+        h.deliver(client, make_create_permission(cp, peer));
+        (void)h.drain_one();
+
+        Icmp icmp{0x0B, 0x00, from_hex("001122334455")};  // type=11 Time Exceeded
+        h.peer_icmp(relayed, peer, icmp);
+        const auto out = h.drain_one();
+        CHECK(out.to == client);
+        const auto ind = decode_resp(to_span(out.bytes));
+        CHECK(ind.method == kMethodData);
+        CHECK(ind.cls == MsgClass::Indication);
+        CHECK(xor_peer_of(ind) == peer);
+        const auto got = icmp_of(ind);
+        REQUIRE(got.has_value());
+        CHECK(got->type == 0x0B);
+        CHECK(got->code == 0x00);
+        CHECK(got->data == from_hex("001122334455"));
+    }
+
+    TEST_CASE("Peer ICMP with a bound channel is forwarded as a Data indication + ICMP attr") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        TxnId cb{};
+        cb[0] = std::byte{0xB1};
+        h.deliver(client, make_channel_bind(cb, 0x4100, peer));
+        (void)h.drain_one();
+
+        Icmp icmp{0x03, 0x01, from_hex("aabb")};  // type=3 Destination Unreachable
+        h.peer_icmp(relayed, peer, icmp);
+        const auto out = h.drain_one();
+        CHECK(out.to == client);
+        const auto ind = decode_resp(to_span(out.bytes));
+        CHECK(ind.method == kMethodData);
+        CHECK(ind.cls == MsgClass::Indication);
+        CHECK(xor_peer_of(ind) == peer);
+        const auto got = icmp_of(ind);
+        REQUIRE(got.has_value());
+        CHECK(got->type == 0x03);
+        CHECK(got->code == 0x01);
+    }
+
+    TEST_CASE("Peer ICMP without a permission/channel is silently dropped") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        Icmp icmp{0x0B, 0x00, from_hex("0011")};
+        h.peer_icmp(relayed, peer, icmp);
         CHECK(!h.try_write().has_value());
     }
 }

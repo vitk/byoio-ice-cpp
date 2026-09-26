@@ -10,8 +10,11 @@
 #include "doctest.h"
 #include "stt/core/bytes.hpp"
 #include "stt/core/transport_address.hpp"
+#include "stt/crypto/openssl_crypto.hpp"
 #include "stt/stun/attr.hpp"
+#include "stt/stun/auth.hpp"
 #include "stt/stun/codec.hpp"
+#include "stt/stun/integrity.hpp"
 #include "stt/stun/message.hpp"
 #include "stt/stun/retx.hpp"
 #include "stt/stun/server.hpp"
@@ -105,6 +108,51 @@ Bytes make_binding_request_unknown_attr(TxnId txn, std::uint16_t attr_type) {
     auto r = decode(bytes);
     REQUIRE(r);
     return r.value();
+}
+
+// ---- Long-term auth / MESSAGE-INTEGRITY mirroring (real OpenSSLCrypto) ----
+
+using RealServer = StunServerAgent<stt::crypto::OpenSSLCrypto>;
+
+struct RealTestAccess {
+    static void set_now(TimePoint t) { RealServer::now() = t; }
+};
+
+// Credential policy: returns ha1 = MD5("alice:example.org:secret") for alice.
+class TestCreds : public CredentialPolicy {
+public:
+    [[nodiscard]] std::optional<Bytes> long_term_key(std::string_view username,
+                                                     std::string_view realm) const override {
+        if (username == "alice:example.org") {
+            stt::crypto::OpenSSLCrypto crypto;
+            return long_term_key_md5("alice", realm, "secret", crypto);
+        }
+        return std::nullopt;
+    }
+};
+
+// Build an integrity-protected Binding request (long-term creds).
+Bytes make_authed_binding_request(TxnId txn, std::string_view username, std::string_view realm,
+                                  std::string_view password, std::string_view nonce) {
+    StunMessage m;
+    m.method = kMethodBinding;
+    m.cls = MsgClass::Request;
+    m.txn_id = txn;
+    m.attrs.push_back({kAttrUsername, TextAttr{std::string{username} + ":" + std::string{realm}}});
+    m.attrs.push_back({kAttrRealm, TextAttr{std::string{realm}}});
+    m.attrs.push_back({kAttrNonce, TextAttr{std::string{nonce}}});
+    Bytes enc = encode(m);
+    stt::crypto::OpenSSLCrypto crypto;
+    auto key = long_term_key_md5(username, realm, password, crypto);
+    (void)add_message_integrity(enc, to_span(key), crypto);
+    return enc;
+}
+
+bool has_integrity(const StunMessage& m) {
+    for (const auto& a : m.attrs) {
+        if (a.type == kAttrMessageIntegrity) return true;
+    }
+    return false;
 }
 
 }  // namespace
@@ -233,5 +281,78 @@ TEST_SUITE("StunServerAgent: transaction cache expiry") {
         const auto out = h.drain_one();
         const auto resp = decode_response(to_span(out->bytes));
         CHECK(resp.cls == MsgClass::Success);
+    }
+}
+
+TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
+    TEST_CASE("Authed request + creds set -> response carries MESSAGE-INTEGRITY") {
+        RealTestAccess::set_now(TimePoint{});
+        TestCreds creds;
+        RealServer agent{&creds};
+        TxnId txn{};
+        txn[0] = std::byte{0x01};
+        const auto req =
+            make_authed_binding_request(txn, "alice", "example.org", "secret", "nonce-abc");
+        (void)agent.handle_read({client, req});
+
+        auto o = agent.poll_write();
+        REQUIRE(o.has_value());
+        const auto resp = decode_response(to_span(o->bytes));
+        CHECK(resp.cls == MsgClass::Success);
+        CHECK(has_integrity(resp));
+        // Verify the mirrored integrity with the same ha1 key.
+        stt::crypto::OpenSSLCrypto crypto;
+        auto key = long_term_key_md5("alice", "example.org", "secret", crypto);
+        auto v = verify_message_integrity(to_span(o->bytes), to_span(key), crypto);
+        REQUIRE(v.has_value());
+        CHECK(v.value());
+    }
+
+    TEST_CASE("Authed request + no creds -> response has no MESSAGE-INTEGRITY") {
+        RealTestAccess::set_now(TimePoint{});
+        RealServer agent;  // no credential policy
+        TxnId txn{};
+        txn[0] = std::byte{0x02};
+        const auto req =
+            make_authed_binding_request(txn, "alice", "example.org", "secret", "nonce-abc");
+        (void)agent.handle_read({client, req});
+
+        auto o = agent.poll_write();
+        REQUIRE(o.has_value());
+        const auto resp = decode_response(to_span(o->bytes));
+        CHECK(resp.cls == MsgClass::Success);
+        CHECK(!has_integrity(resp));
+    }
+
+    TEST_CASE("Unauthed request + creds set -> response has no MESSAGE-INTEGRITY") {
+        RealTestAccess::set_now(TimePoint{});
+        TestCreds creds;
+        RealServer agent{&creds};
+        TxnId txn{};
+        txn[0] = std::byte{0x03};
+        (void)agent.handle_read({client, make_binding_request(txn)});
+
+        auto o = agent.poll_write();
+        REQUIRE(o.has_value());
+        const auto resp = decode_response(to_span(o->bytes));
+        CHECK(resp.cls == MsgClass::Success);
+        CHECK(!has_integrity(resp));
+    }
+
+    TEST_CASE("Authed request with unknown user -> no integrity mirrored") {
+        RealTestAccess::set_now(TimePoint{});
+        TestCreds creds;
+        RealServer agent{&creds};
+        TxnId txn{};
+        txn[0] = std::byte{0x04};
+        const auto req =
+            make_authed_binding_request(txn, "bob", "example.org", "secret", "nonce-abc");
+        (void)agent.handle_read({client, req});
+
+        auto o = agent.poll_write();
+        REQUIRE(o.has_value());
+        const auto resp = decode_response(to_span(o->bytes));
+        CHECK(resp.cls == MsgClass::Success);
+        CHECK(!has_integrity(resp));
     }
 }

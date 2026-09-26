@@ -13,6 +13,7 @@ option(STT_BUILD_TRANSPORT "Build transport adapters (M2+)" OFF)
 option(STT_BUILD_EXAMPLES "Build blocking-UDP examples + loopback test (M2)" OFF)
 option(STT_BUILD_FUZZ "Build fuzz targets (M5, Clang only)" OFF)
 option(STT_SANITIZERS "Build with Address+Undefined sanitizers" OFF)
+option(STT_COVERAGE "Build with code coverage instrumentation" OFF)
 set(STT_CRYPTO "openssl" CACHE STRING "Crypto backend: openssl|none")
 
 # ---- Warning flags ----
@@ -32,6 +33,12 @@ if(STT_SANITIZERS)
         add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
         add_link_options(-fsanitize=address,undefined)
     endif()
+endif()
+
+# ---- Coverage instrumentation (module always included so stt_coverage_track is available) ----
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/coverage.cmake)
+if(STT_COVERAGE)
+    stt_enable_coverage()
 endif()
 
 # ---- stt::core (header-only sans-IO primitives) ----
@@ -120,3 +127,8 @@ install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/
 configure_file(cmake/stt.pc.in stt.pc @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/stt.pc
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+
+# ---- Coverage report target (after all test subdirs registered their targets) ----
+if(STT_COVERAGE)
+    stt_add_coverage_target()
+endif()
