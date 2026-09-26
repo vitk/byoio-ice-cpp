@@ -63,6 +63,20 @@ loop:
   drain poll_event()  -> execute server Actions
 ```
 
+### Event-driven output (why `Event`, not `Result`)
+
+The `Protocol` trait has two application-facing pull channels: `poll_read()`
+(`rout_type`, the decoded app result) and `poll_event()` (`eout_type`, a
+protocol-side signal). For the client machines both channels carry the same
+thing — a terminal transaction outcome — so `rout_type` and `eout_type` are
+the *same* type (`StunClientEvent` / `TurnClientEvent`), and `poll_event()`
+directly delegates to `poll_read()`. Naming that type `Event` (rather than
+`Result`) fits both channels uniformly; `Result` would describe `poll_read()`
+but mislabel `poll_event()`. It also avoids confusion with the library's own
+`result<T, Error>` error-handling type used throughout the codecs — at a call
+site `auto r = client.poll_read()`, `StunClientEvent` keeps `r`'s meaning
+unambiguous.
+
 ## Architecture
 
 ```mermaid
