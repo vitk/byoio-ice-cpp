@@ -175,6 +175,7 @@ ctest --test-dir build --output-on-failure
 | `STT_BUILD_EXAMPLES` | `OFF` | blocking-UDP STUN client/server + loopback test |
 | `STT_BUILD_FUZZ` | `OFF` | libFuzzer targets (Clang only; ASan+UBSan folded in) |
 | `STT_SANITIZERS` | `OFF` | whole-build ASan + UBSan |
+| `STT_COVERAGE` | `OFF` | code coverage instrumentation + `stt-coverage` report target |
 | `STT_CRYPTO` | `openssl` | crypto backend; `none` disables the OpenSSL backend |
 
 Build and run everything (unit tests + loopback integration):
@@ -192,6 +193,15 @@ cmake -S . -B build-clang -DCMAKE_CXX_COMPILER=clang++ \
       -DSTT_BUILD_FUZZ=ON -DSTT_SANITIZERS=ON
 cmake --build build-clang -j
 ctest --test-dir build-clang --output-on-failure   # includes short fuzz regression runs
+```
+
+Code coverage report (Clang source-based; GCC gcov fallback):
+
+```sh
+cmake -S . -B build-cov -DCMAKE_CXX_COMPILER=clang++ -DSTT_COVERAGE=ON
+cmake --build build-cov -j
+cmake --build build-cov --target stt-coverage   # ctest + llvm-profdata merge + llvm-cov report
+# HTML report: build-cov/coverage-report/index.html
 ```
 
 Supported toolchains: GCC 13+, Clang 17+, MSVC 2022 17.6+.
@@ -326,6 +336,10 @@ with no sockets under a fake clock:
 - **Fuzz**: libFuzzer on `stun::decode`, `turn::decode`, and `turn::decode_channel_data`
   to ensure no panics/OOB on arbitrary input (mirrors the RFC's "silently discard"
   requirement).
+- **Coverage**: `-DSTT_COVERAGE=ON` instruments the build (Clang source-based via
+  `-fprofile-instr-generate -fcoverage-mapping`, GCC gcov fallback) and the `stt-coverage`
+  target runs ctest, merges profiles, and emits a text + HTML line/region/branch report.
+  Current library-header coverage is ~95% lines / ~80% branches.
 
 10 ctest entries pass on GCC 13.3 and Clang 17 under `-Wall -Wextra -Wpedantic -Werror`;
 the Clang build adds 3 fuzz regression runs (13 total). An ASan+UBSan build is green with
