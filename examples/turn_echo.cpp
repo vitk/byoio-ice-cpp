@@ -43,19 +43,19 @@
 #include <utility>
 #include <vector>
 
-#include "stt/core/bytes.hpp"
-#include "stt/core/transport_address.hpp"
-#include "stt/stun/auth.hpp"
-#include "stt/stun/codec.hpp"
-#include "stt/stun/server.hpp"
-#include "stt/transport/blocking_udp.hpp"
-#include "stt/turn/client.hpp"
-#include "stt/turn/server.hpp"
+#include "byoio/core/bytes.hpp"
+#include "byoio/core/transport_address.hpp"
+#include "byoio/stun/auth.hpp"
+#include "byoio/stun/codec.hpp"
+#include "byoio/stun/server.hpp"
+#include "byoio/transport/blocking_udp.hpp"
+#include "byoio/turn/client.hpp"
+#include "byoio/turn/server.hpp"
 
-using namespace stt::core;
-using namespace stt::stun;
-using namespace stt::turn;
-using namespace stt::transport;
+using namespace byoio::core;
+using namespace byoio::stun;
+using namespace byoio::turn;
+using namespace byoio::transport;
 
 namespace {
 
@@ -81,7 +81,7 @@ public:
 
 private:
     std::string user_, realm_, pass_;
-    stt::crypto::OpenSSLCrypto crypto_{};
+    byoio::crypto::OpenSSLCrypto crypto_{};
 };
 
 // Real relay adapter for the TurnServerAgent: owns one UDP relay socket per

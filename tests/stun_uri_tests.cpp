@@ -4,13 +4,13 @@
 #include <vector>
 
 #include "doctest.h"
-#include "stt/core/error.hpp"
-#include "stt/core/result.hpp"
-#include "stt/core/transport_address.hpp"
-#include "stt/stun/uri.hpp"
+#include "byoio/core/error.hpp"
+#include "byoio/core/result.hpp"
+#include "byoio/core/transport_address.hpp"
+#include "byoio/stun/uri.hpp"
 
-using namespace stt::core;
-using namespace stt::stun;
+using namespace byoio::core;
+using namespace byoio::stun;
 
 namespace {
 

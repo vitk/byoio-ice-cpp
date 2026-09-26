@@ -12,14 +12,14 @@
 #include <future>
 #include <thread>
 
-#include "stt/core/transport_address.hpp"
-#include "stt/stun/client.hpp"
-#include "stt/stun/server.hpp"
-#include "stt/transport/blocking_udp.hpp"
+#include "byoio/core/transport_address.hpp"
+#include "byoio/stun/client.hpp"
+#include "byoio/stun/server.hpp"
+#include "byoio/transport/blocking_udp.hpp"
 
-using namespace stt::core;
-using namespace stt::stun;
-using namespace stt::transport;
+using namespace byoio::core;
+using namespace byoio::stun;
+using namespace byoio::transport;
 
 namespace {
 int fail(const char* msg) {

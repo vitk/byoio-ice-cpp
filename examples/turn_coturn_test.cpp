@@ -17,7 +17,7 @@
 //
 // The test is a standalone main() (like stun_loopback_test) — not doctest —
 // because it drives real network I/O with timeouts.  Built under
-// -DSTT_BUILD_EXAMPLES=ON.
+// -DBYOIO_BUILD_EXAMPLES=ON.
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -32,16 +32,16 @@
 #include <string>
 #include <string_view>
 
-#include "stt/core/bytes.hpp"
-#include "stt/core/transport_address.hpp"
-#include "stt/stun/codec.hpp"
-#include "stt/transport/blocking_udp.hpp"
-#include "stt/turn/client.hpp"
+#include "byoio/core/bytes.hpp"
+#include "byoio/core/transport_address.hpp"
+#include "byoio/stun/codec.hpp"
+#include "byoio/transport/blocking_udp.hpp"
+#include "byoio/turn/client.hpp"
 
-using namespace stt::core;
-using namespace stt::stun;
-using namespace stt::turn;
-using namespace stt::transport;
+using namespace byoio::core;
+using namespace byoio::stun;
+using namespace byoio::turn;
+using namespace byoio::transport;
 
 namespace {
 
@@ -79,9 +79,9 @@ struct CoturnCfg {
 };
 
 CoturnCfg read_cfg() {
-    return {env("STT_COTURN_HOST", "127.0.0.1"), env_port("STT_COTURN_PORT", 3478),
-            env("STT_COTURN_USER", "alice"), env("STT_COTURN_PASS", "secret"),
-            env("STT_COTURN_REALM", "example.org")};
+    return {env("BYOIO_COTURN_HOST", "127.0.0.1"), env_port("BYOIO_COTURN_PORT", 3478),
+            env("BYOIO_COTURN_USER", "alice"), env("BYOIO_COTURN_PASS", "secret"),
+            env("BYOIO_COTURN_REALM", "example.org")};
 }
 
 // Probe coturn with a bare STUN Binding request.  Returns true if it answers.
@@ -235,7 +235,7 @@ int main() {
     // 1. Reachability check — skip if coturn is not answering.
     if (!coturn_alive(server)) {
         return skip(
-            "coturn not reachable (set STT_COTURN_HOST/PORT to point at a running "
+            "coturn not reachable (set BYOIO_COTURN_HOST/PORT to point at a running "
             "coturn instance)");
     }
 

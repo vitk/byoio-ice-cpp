@@ -1,4 +1,4 @@
-// fuzz/stun_decode_fuzz — libFuzzer target for stt::stun::decode.
+// fuzz/stun_decode_fuzz — libFuzzer target for byoio::stun::decode.
 //
 // Feeds arbitrary bytes to the STUN decoder.  The decoder is bounds-checked
 // (Cursor returns errors on overrun) and silently discards malformed input
@@ -7,11 +7,11 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "stt/core/bytes.hpp"
-#include "stt/stun/codec.hpp"
+#include "byoio/core/bytes.hpp"
+#include "byoio/stun/codec.hpp"
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-    const auto sp = stt::core::ByteSpan(stt::core::as_byte(data), size);
-    (void)stt::stun::decode(sp);
+    const auto sp = byoio::core::ByteSpan(byoio::core::as_byte(data), size);
+    (void)byoio::stun::decode(sp);
     return 0;
 }

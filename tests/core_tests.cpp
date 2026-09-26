@@ -10,16 +10,16 @@
 #include <variant>
 
 #include "doctest.h"
-#include "stt/core/bytes.hpp"
-#include "stt/core/clock.hpp"
-#include "stt/core/concepts.hpp"
-#include "stt/core/cursor.hpp"
-#include "stt/core/error.hpp"
-#include "stt/core/ints.hpp"
-#include "stt/core/result.hpp"
-#include "stt/core/transport_address.hpp"
+#include "byoio/core/bytes.hpp"
+#include "byoio/core/clock.hpp"
+#include "byoio/core/concepts.hpp"
+#include "byoio/core/cursor.hpp"
+#include "byoio/core/error.hpp"
+#include "byoio/core/ints.hpp"
+#include "byoio/core/result.hpp"
+#include "byoio/core/transport_address.hpp"
 
-using namespace stt::core;
+using namespace byoio::core;
 
 namespace {
 
@@ -117,7 +117,7 @@ TEST_SUITE("result and error") {
     TEST_CASE("error_code interop") {
         Error e{ErrorCategory::Parse, 400, "bad"};
         auto ec = make_error_code(e);
-        CHECK(ec.category().name() == std::string("stt.core"));
+        CHECK(ec.category().name() == std::string("byoio.core"));
         CHECK(!ec.message().empty());
     }
 }

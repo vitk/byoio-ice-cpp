@@ -1,0 +1,162 @@
+// byoio::stun — STUN message decode/encode and RFC 7983 demultiplexing.
+//
+// decode() validates the header (first two bits 0, magic cookie, length sanity,
+// length % 4 == 0) and parses attributes, preserving order.  Unknown attribute
+// types decode into RawAttr (opaque passthrough) so encode(decode(x)) == x.
+// encode() serializes the header + attributes in insertion order; integrity and
+// fingerprint attributes are written with their stored values (round-trip path).
+// To build a freshly authenticated message, encode the non-security attributes,
+// then call the add_message_integrity*/add_fingerprint helpers in integrity.hpp.
+//
+// decode_header() and for_each_attr() are exposed so byoio::turn::decode can reuse
+// the STUN header parse + TLV iteration without duplicating them (TURN messages
+// are STUN-formatted).
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include "byoio/core/bytes.hpp"
+#include "byoio/core/cursor.hpp"
+#include "byoio/core/error.hpp"
+#include "byoio/core/ints.hpp"
+#include "byoio/core/result.hpp"
+#include "byoio/stun/attr.hpp"
+#include "byoio/stun/message.hpp"
+
+namespace byoio::stun {
+
+using byoio::core::Bytes;
+using byoio::core::ByteSpan;
+using byoio::core::Cursor;
+using byoio::core::Error;
+using byoio::core::ErrorCategory;
+using byoio::core::kMagicCookie;
+using byoio::core::kStunHeaderLen;
+using byoio::core::result;
+using byoio::core::Writer;
+
+// RFC 7983 demultiplex classification by first byte.
+enum class DemuxType { Stun, ChannelData, Dtls, Srtp, Zrtp, Unknown };
+
+inline constexpr DemuxType classify(std::uint8_t first) noexcept {
+    if (first <= 0x03) return DemuxType::Stun;  // 0x00-0x03
+    if (first >= 0x10 && first <= 0x13) return DemuxType::Zrtp;
+    if (first >= 0x14 && first <= 0x3F) return DemuxType::Dtls;
+    if (first >= 0x40 && first <= 0x4F) return DemuxType::ChannelData;  // TURN channels
+    if (first >= 0x80 && first <= 0xBF) return DemuxType::Srtp;
+    return DemuxType::Unknown;
+}
+
+// Is `buf` a STUN message? (first two bits 0 + magic cookie + min header size).
+inline bool is_stun(ByteSpan buf) noexcept {
+    if (buf.size() < kStunHeaderLen) return false;
+    if ((byoio::core::as_u8(buf.data())[0] & 0xC0u) != 0) return false;
+    return byoio::core::load_be32(byoio::core::as_u8(buf.data()) + 4) == kMagicCookie;
+}
+
+// Parsed STUN header (shared by STUN and TURN, since TURN messages are STUN-formatted).
+struct DecodedHeader {
+    std::uint16_t method;
+    MsgClass cls;
+    TxnId txn_id;
+    std::uint16_t body_len;
+};
+
+// Validate and parse the 20-byte STUN header.  Reusable by byoio::turn::decode.
+inline result<DecodedHeader, Error> decode_header(ByteSpan buf) {
+    if (buf.size() < kStunHeaderLen) {
+        return Error{ErrorCategory::Buffer, 0, "message shorter than 20 bytes"};
+    }
+    const auto* p = byoio::core::as_u8(buf.data());
+    if ((p[0] & 0xC0u) != 0) {
+        return Error{ErrorCategory::Parse, 0, "first two bits not zero"};
+    }
+    if (byoio::core::load_be32(p + 4) != kMagicCookie) {
+        return Error{ErrorCategory::Parse, 0, "bad magic cookie"};
+    }
+    const std::uint16_t body_len = byoio::core::load_be16(p + 2);
+    if (body_len % 4 != 0) {
+        return Error{ErrorCategory::Parse, 0, "message length not multiple of 4"};
+    }
+    const std::size_t body_end = kStunHeaderLen + body_len;
+    if (body_end > buf.size()) {
+        return Error{ErrorCategory::Parse, 0, "message length exceeds buffer"};
+    }
+    DecodedHeader h;
+    const std::uint16_t type = byoio::core::load_be16(p);
+    h.method = decode_method(type);
+    h.cls = decode_class(type);
+    std::copy_n(buf.begin() + 8, byoio::core::kTxnIdLen, h.txn_id.begin());
+    h.body_len = body_len;
+    return h;
+}
+
+// Iterate the attribute TLVs in a message body, invoking on_attr(type, value, txn) for
+// each.  Reusable by byoio::turn::decode so TURN does not duplicate the loop logic.
+template <class F>
+inline result<void, Error> for_each_attr(ByteSpan body, const TxnId& txn, F&& on_attr) {
+    Cursor c{body};
+    while (!c.empty()) {
+        auto atype = c.read_be16();
+        if (!atype) return atype.error();
+        auto alen = c.read_be16();
+        if (!alen) return alen.error();
+        const std::size_t padded = (static_cast<std::size_t>(alen.value()) + 3u) & ~std::size_t{3u};
+        auto val = c.read_span(static_cast<std::size_t>(alen.value()));
+        if (!val) return val.error();
+        auto skip = c.skip(padded - static_cast<std::size_t>(alen.value()));
+        if (!skip) return skip.error();
+        if (auto r = on_attr(atype.value(), val.value(), txn); !r) return r.error();
+    }
+    return {};
+}
+
+inline result<StunMessage, Error> decode(ByteSpan buf) {
+    auto h = decode_header(buf);
+    if (!h) return h.error();
+    StunMessage msg;
+    msg.method = h.value().method;
+    msg.cls = h.value().cls;
+    msg.txn_id = h.value().txn_id;
+    auto r = for_each_attr(
+        buf.subspan(kStunHeaderLen, h.value().body_len), msg.txn_id,
+        [&](std::uint16_t type, ByteSpan val, const TxnId& txn) -> result<void, Error> {
+            auto av = decode_attr_value(type, val, txn);
+            if (!av) return av.error();
+            msg.attrs.push_back(Attr{type, std::move(av.value())});
+            return {};
+        });
+    if (!r) return r.error();
+    return msg;
+}
+
+// Serialize a StunMessage.  Integrity/fingerprint attributes are written with
+// their stored values (use the add_* helpers to compute them for new messages).
+inline Bytes encode(const StunMessage& msg) {
+    Writer w;
+    w.write_be16(encode_type(msg.method, msg.cls));
+    w.write_be16(0);  // length placeholder
+    w.write_be32(kMagicCookie);
+    w.write_bytes(ByteSpan{msg.txn_id.data(), msg.txn_id.size()});
+
+    for (const auto& a : msg.attrs) {
+        Writer vw;
+        (void)encode_attr_value(vw, a.type, a.value, msg.txn_id);
+        const auto& vbytes = vw.bytes();
+        w.write_be16(a.type);
+        w.write_be16(static_cast<std::uint16_t>(vbytes.size()));
+        w.write_bytes(ByteSpan{vbytes.data(), vbytes.size()});
+        // Pad attribute to 4-byte boundary.
+        const std::size_t pad = (4u - (vbytes.size() % 4u)) % 4u;
+        if (pad) w.write_zeros(pad);
+    }
+
+    Bytes out = std::move(w).buffer();
+    const std::uint16_t len = static_cast<std::uint16_t>(out.size() - kStunHeaderLen);
+    byoio::core::store_be16(byoio::core::as_u8(out.data()) + 2, len);
+    return out;
+}
+
+}  // namespace byoio::stun

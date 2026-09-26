@@ -1,0 +1,224 @@
+// byoio::stun — MESSAGE-INTEGRITY, MESSAGE-INTEGRITY-SHA256, and FINGERPRINT.
+//
+// These are computed over the (partially) serialized message because their
+// values depend on the final length field.  Each helper appends its attribute
+// to the buffer, patches the header length field to cover up to (and including)
+// the attribute, then computes the hash/CRC over [0, value_offset) and writes
+// the result into the value.  The length field seen by the hash is clamped to
+// 0xFFFF when the body exceeds 65535 bytes (RFC 8489 §9.2.3).
+//
+// verify_* recompute and compare against the value present in the buffer.
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+#include "byoio/core/bytes.hpp"
+#include "byoio/core/error.hpp"
+#include "byoio/core/ints.hpp"
+#include "byoio/core/result.hpp"
+#include "byoio/crypto/crypto_provider.hpp"
+#include "byoio/stun/attr.hpp"
+
+namespace byoio::stun {
+
+using byoio::core::Bytes;
+using byoio::core::ByteSpan;
+using byoio::core::Error;
+using byoio::core::ErrorCategory;
+using byoio::core::kMagicCookie;
+using byoio::core::kStunHeaderLen;
+using byoio::core::result;
+using byoio::core::Writer;
+
+// XOR constant applied to the CRC-32 in FINGERPRINT (RFC 8489 §14.7).
+inline constexpr std::uint32_t kFingerprintXor = 0x5354554Eu;
+
+namespace detail {
+
+// Locate an attribute of `type` in a serialized message; returns the offset of
+// the attribute's *value* (just past the 4-byte TLV header).  nullopt if absent.
+inline result<std::size_t, Error> find_attr_value_offset(ByteSpan msg,
+                                                         std::uint16_t type) noexcept {
+    if (msg.size() < kStunHeaderLen) {
+        return Error{ErrorCategory::Buffer, 0, "message too short"};
+    }
+    const std::uint16_t body_len = byoio::core::load_be16(byoio::core::as_u8(msg.data()) + 2);
+    const std::size_t body_end = kStunHeaderLen + body_len;
+    if (body_end > msg.size()) {
+        return Error{ErrorCategory::Parse, 0, "length exceeds buffer"};
+    }
+    std::size_t off = kStunHeaderLen;
+    while (off + 4 <= body_end) {
+        const auto* p = byoio::core::as_u8(msg.data()) + off;
+        const std::uint16_t atype = byoio::core::load_be16(p);
+        const std::uint16_t alen = byoio::core::load_be16(p + 2);
+        const std::size_t padded = (alen + 3u) & ~std::size_t{3u};
+        if (off + 4 + padded > body_end) {
+            return Error{ErrorCategory::Parse, 0, "attribute overruns body"};
+        }
+        if (atype == type) {
+            return off + 4;
+        }
+        off += 4 + padded;
+    }
+    return Error{ErrorCategory::Parse, 0, "attribute not found"};
+}
+
+// Write the 16-bit length field in the header (offset 2).
+inline void set_length(Bytes& msg, std::uint16_t len) noexcept {
+    byoio::core::store_be16(byoio::core::as_u8(msg.data()) + 2, len);
+}
+
+}  // namespace detail
+
+// Append MESSAGE-INTEGRITY (HMAC-SHA1, 20 bytes).  `key` is the HMAC key
+// (short-term: the password; long-term: ha1).  After this call the message
+// length field covers up to and including the integrity attribute.
+inline result<void, Error> add_message_integrity(Bytes& msg, ByteSpan key,
+                                                 const crypto::CryptoProvider auto& crypto) {
+    if (msg.size() < kStunHeaderLen) {
+        return Error{ErrorCategory::Buffer, 0, "message too short"};
+    }
+    const std::size_t value_off = msg.size() + 4;  // after we append the TLV header
+    // Append TLV header (length patched after) + 20 zero bytes.
+    Writer w{std::move(msg)};
+    w.write_be16(kAttrMessageIntegrity);
+    w.write_be16(20);
+    w.write_zeros(20);
+    msg = std::move(w).buffer();
+    // Patch header length to cover up to end of this attribute, clamped to 0xFFFF.
+    const std::uint32_t covered = static_cast<std::uint32_t>(value_off + 20 - kStunHeaderLen);
+    const std::uint16_t len_field =
+        covered > 0xFFFFu ? 0xFFFFu : static_cast<std::uint16_t>(covered);
+    detail::set_length(msg, len_field);
+    // HMAC-SHA1 over [0, attr_start) = [0, value_off - 4): the MESSAGE-INTEGRITY
+    // attribute's own TLV header is not part of the hashed contents (RFC 5389 §15.4).
+    const auto mac = crypto.hmac_sha1(key, ByteSpan{msg.data(), value_off - 4});
+    std::copy(mac.begin(), mac.end(), msg.begin() + value_off);
+    // Set final length to the real covered value (may be > 0xFFFF; stored truncated).
+    detail::set_length(msg, static_cast<std::uint16_t>(covered));
+    return {};
+}
+
+// Append MESSAGE-INTEGRITY-SHA256 (HMAC-SHA256, default 32 bytes).  digest_len
+// may be 4..32.
+inline result<void, Error> add_message_integrity_sha256(Bytes& msg, ByteSpan key,
+                                                        const crypto::CryptoProvider auto& crypto,
+                                                        std::size_t digest_len = 32) {
+    if (digest_len < 4 || digest_len > 32) {
+        return Error{ErrorCategory::Invalid, 0, "digest length out of range"};
+    }
+    if (msg.size() < kStunHeaderLen) {
+        return Error{ErrorCategory::Buffer, 0, "message too short"};
+    }
+    const std::size_t value_off = msg.size() + 4;
+    Writer w{std::move(msg)};
+    w.write_be16(kAttrMessageIntegritySha256);
+    w.write_be16(static_cast<std::uint16_t>(digest_len));
+    w.write_zeros(digest_len);
+    msg = std::move(w).buffer();
+    const std::uint32_t covered =
+        static_cast<std::uint32_t>(value_off + digest_len - kStunHeaderLen);
+    const std::uint16_t len_field =
+        covered > 0xFFFFu ? 0xFFFFu : static_cast<std::uint16_t>(covered);
+    detail::set_length(msg, len_field);
+    const auto mac = crypto.hmac_sha256(key, ByteSpan{msg.data(), value_off - 4});
+    std::copy(mac.begin(), mac.begin() + digest_len, msg.begin() + value_off);
+    detail::set_length(msg, static_cast<std::uint16_t>(covered));
+    return {};
+}
+
+// Append FINGERPRINT (CRC-32 XOR 0x5354554E).  Must be the last attribute.
+inline result<void, Error> add_fingerprint(Bytes& msg, const crypto::CryptoProvider auto& crypto) {
+    if (msg.size() < kStunHeaderLen) {
+        return Error{ErrorCategory::Buffer, 0, "message too short"};
+    }
+    const std::size_t value_off = msg.size() + 4;
+    Writer w{std::move(msg)};
+    w.write_be16(kAttrFingerprint);
+    w.write_be16(4);
+    w.write_be32(0);
+    msg = std::move(w).buffer();
+    const std::uint32_t covered = static_cast<std::uint32_t>(value_off + 4 - kStunHeaderLen);
+    detail::set_length(msg, static_cast<std::uint16_t>(covered));
+    // CRC-32 over [0, attr_start) = [0, value_off - 4); FINGERPRINT's own TLV header
+    // is not hashed (RFC 5389 §15.5).
+    const std::uint32_t crc = crypto.crc32(ByteSpan{msg.data(), value_off - 4}) ^ kFingerprintXor;
+    byoio::core::store_be32(byoio::core::as_u8(msg.data()) + value_off, crc);
+    return {};
+}
+
+// ---- Verification: recompute over [0, value_off) with the header length
+//      field patched to cover only up to the attribute (the value present in
+//      a fully-encoded message may cover later attributes such as FINGERPRINT) ----
+
+namespace detail {
+
+// Build a copy of msg[0, len) with the header length field set to `patched_len`.
+inline Bytes patched_prefix(ByteSpan msg, std::size_t len, std::uint16_t patched_len) {
+    Bytes copy{msg.begin(), msg.begin() + len};
+    byoio::core::store_be16(byoio::core::as_u8(copy.data()) + 2, patched_len);
+    return copy;
+}
+
+}  // namespace detail
+
+inline result<bool, Error> verify_message_integrity(ByteSpan msg, ByteSpan key,
+                                                    const crypto::CryptoProvider auto& crypto) {
+    auto off = detail::find_attr_value_offset(msg, kAttrMessageIntegrity);
+    if (!off) return off.error();
+    const std::size_t value_off = off.value();
+    if (value_off + 20 > msg.size()) {
+        return Error{ErrorCategory::Parse, 0, "MESSAGE-INTEGRITY truncated"};
+    }
+    // Length field as seen by the HMAC covers up to end of this attribute.
+    const std::uint32_t covered = static_cast<std::uint32_t>(value_off + 20 - kStunHeaderLen);
+    const std::uint16_t len_field =
+        covered > 0xFFFFu ? 0xFFFFu : static_cast<std::uint16_t>(covered);
+    const auto input = detail::patched_prefix(msg, value_off - 4, len_field);
+    const auto mac = crypto.hmac_sha1(key, ByteSpan{input.data(), input.size()});
+    return std::equal(mac.begin(), mac.end(), msg.begin() + value_off);
+}
+
+inline result<bool, Error> verify_fingerprint(ByteSpan msg,
+                                              const crypto::CryptoProvider auto& crypto) {
+    auto off = detail::find_attr_value_offset(msg, kAttrFingerprint);
+    if (!off) return off.error();
+    const std::size_t value_off = off.value();
+    if (value_off + 4 > msg.size()) {
+        return Error{ErrorCategory::Parse, 0, "FINGERPRINT truncated"};
+    }
+    const std::uint16_t len_field = static_cast<std::uint16_t>(value_off + 4 - kStunHeaderLen);
+    const auto input = detail::patched_prefix(msg, value_off - 4, len_field);
+    const std::uint32_t crc = crypto.crc32(ByteSpan{input.data(), input.size()}) ^ kFingerprintXor;
+    const std::uint32_t present = byoio::core::load_be32(byoio::core::as_u8(msg.data()) + value_off);
+    return crc == present;
+}
+
+inline result<bool, Error> verify_message_integrity_sha256(
+    ByteSpan msg, ByteSpan key, const crypto::CryptoProvider auto& crypto) {
+    auto off = detail::find_attr_value_offset(msg, kAttrMessageIntegritySha256);
+    if (!off) return off.error();
+    const std::size_t value_off = off.value();
+    if (value_off < 4 || value_off + 4 > msg.size()) {
+        return Error{ErrorCategory::Parse, 0, "MESSAGE-INTEGRITY-SHA256 truncated"};
+    }
+    // The attribute's value length is in the TLV header, 2 bytes before the value.
+    const std::size_t digest_len =
+        byoio::core::load_be16(byoio::core::as_u8(msg.data()) + value_off - 2);
+    if (digest_len < 4 || digest_len > 32 || value_off + digest_len > msg.size()) {
+        return Error{ErrorCategory::Parse, 0, "bad MESSAGE-INTEGRITY-SHA256 length"};
+    }
+    const std::uint32_t covered =
+        static_cast<std::uint32_t>(value_off + digest_len - kStunHeaderLen);
+    const std::uint16_t len_field =
+        covered > 0xFFFFu ? 0xFFFFu : static_cast<std::uint16_t>(covered);
+    const auto input = detail::patched_prefix(msg, value_off - 4, len_field);
+    const auto mac = crypto.hmac_sha256(key, ByteSpan{input.data(), input.size()});
+    return std::equal(mac.begin(), mac.begin() + digest_len, msg.begin() + value_off);
+}
+
+}  // namespace byoio::stun

@@ -1,0 +1,13 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+exec_prefix=${prefix}
+libdir=${exec_prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: byoio-ice-cpp
+Description: Sans-IO STUN (RFC 8489) and TURN (RFC 8656) for C++20
+Version: @PROJECT_VERSION@
+URL: https://github.com/vitk/byoio-ice-cpp
+Requires.private: openssl
+Cflags: -I${includedir} -std=c++20
+Libs: -L${libdir} -lbyoio_openssl_crypto
+Libs.private: -lbyoio_openssl_crypto

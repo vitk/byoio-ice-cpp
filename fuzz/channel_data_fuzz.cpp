@@ -8,14 +8,14 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "stt/core/bytes.hpp"
-#include "stt/stun/codec.hpp"
-#include "stt/turn/codec.hpp"
+#include "byoio/core/bytes.hpp"
+#include "byoio/stun/codec.hpp"
+#include "byoio/turn/codec.hpp"
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-    const auto sp = stt::core::ByteSpan(stt::core::as_byte(data), size);
+    const auto sp = byoio::core::ByteSpan(byoio::core::as_byte(data), size);
     // Exercise the demux first-byte classifier on every input.
-    if (!sp.empty()) (void)stt::stun::classify(stt::core::as_u8(sp.data())[0]);
-    if (stt::turn::is_channel_data(sp)) (void)stt::turn::decode_channel_data(sp);
+    if (!sp.empty()) (void)byoio::stun::classify(byoio::core::as_u8(sp.data())[0]);
+    if (byoio::turn::is_channel_data(sp)) (void)byoio::turn::decode_channel_data(sp);
     return 0;
 }

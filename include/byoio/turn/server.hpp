@@ -1,0 +1,834 @@
+// byoio::turn — TURN server agent state machine (RFC 8656).
+//
+// TurnServerAgent is a sans-IO Protocol that processes TURN requests
+// (Allocate/Refresh/CreatePermission/ChannelBind) and indications (Send) for
+// many 5-tuples, plus ChannelData from clients, and emits ServerAction relay
+// actions for the adapter to execute (open relay sockets, sendto peers, free
+// relay sockets, install/remove permissions, bind channels).  It enforces the
+// RFC 8656 error codes (401/437/440/441/442/443/486/508), an allocation quota,
+// and allocation/permission/channel expiry timers in core.  The adapter owns
+// the real relay sockets and feeds results back as TurnServerEvents.
+//
+// Like the TURN client (and unlike a thin wrapper over StunServerAgent), this
+// agent builds byoio::turn::TurnMessage directly and uses the TURN codec, so
+// TURN-specific attributes (XOR-RELAYED-ADDRESS, LIFETIME, XOR-PEER-ADDRESS,
+// DATA, CHANNEL-NUMBER, ICMP) are first-class.  Shared STUN attributes are held
+// as a byoio::stun::AttrValue inside TurnAttrValue (delegation).  Authentication
+// uses the codec-agnostic byoio::stun::verify_message_integrity /
+// add_message_integrity helpers, which operate on the serialized bytes.
+//
+// No sockets: the adapter reads datagrams, calls handle_read(), feeds relay
+// events via handle_event(), drives time via handle_timeout(), and drains
+// poll_write() for response bytes and poll_read()/poll_event() for actions.
+#pragma once
+
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+#include "byoio/core/bytes.hpp"
+#include "byoio/core/concepts.hpp"
+#include "byoio/core/error.hpp"
+#include "byoio/core/result.hpp"
+#include "byoio/core/transport_address.hpp"
+#include "byoio/crypto/crypto_provider.hpp"
+#include "byoio/crypto/openssl_crypto.hpp"
+#include "byoio/stun/attr.hpp"
+#include "byoio/stun/codec.hpp"
+#include "byoio/stun/integrity.hpp"
+#include "byoio/stun/message.hpp"
+#include "byoio/stun/retx.hpp"
+#include "byoio/stun/server.hpp"
+#include "byoio/turn/attr.hpp"
+#include "byoio/turn/codec.hpp"
+
+namespace byoio::turn {
+
+using byoio::core::Bytes;
+using byoio::core::ByteSpan;
+using byoio::core::Error;
+using byoio::core::ErrorCategory;
+using byoio::core::result;
+using byoio::core::to_span;
+using byoio::core::TransportAddress;
+using byoio::stun::add_message_integrity;
+using byoio::stun::attr_comprehension_required;
+using byoio::stun::AttrValue;
+using byoio::stun::Clock;
+using byoio::stun::CredentialPolicy;
+using byoio::stun::Duration;
+using byoio::stun::ErrorCode;
+using byoio::stun::kAttrErrorCode;
+using byoio::stun::kAttrMessageIntegrity;
+using byoio::stun::kAttrNonce;
+using byoio::stun::kAttrRealm;
+using byoio::stun::kAttrUsername;
+using byoio::stun::kAttrXorMappedAddress;
+using byoio::stun::kMethodAllocate;
+using byoio::stun::kMethodChannelBind;
+using byoio::stun::kMethodCreatePermission;
+using byoio::stun::kMethodData;
+using byoio::stun::kMethodRefresh;
+using byoio::stun::kMethodSend;
+using byoio::stun::MsgClass;
+using byoio::stun::TextAttr;
+using byoio::stun::TimePoint;
+using byoio::stun::TxnId;
+using byoio::stun::verify_message_integrity;
+using byoio::stun::XorMappedAddr;
+
+// ---- Types pushed in by the adapter ----
+
+// A datagram received from a client (on the TURN 5-tuple).
+struct TurnServerDatagram {
+    TransportAddress from;  // client's address (identifies the 5-tuple)
+    Bytes data;
+};
+
+// A relay event from the adapter (peer data arrived at a relayed address,
+// or a relay socket bind result/error).
+struct TurnServerEvent {
+    enum class Kind {
+        PeerDatagram,      // a peer sent data to a relayed address
+        PeerIcmp,          // an ICMP error was received for a relayed address
+        RelaySocketBound,  // a relay socket was successfully bound
+        RelaySocketError,  // a relay socket bind failed
+    } kind;
+    TransportAddress client;   // RelaySocketBound/Error: the pending client's addr
+    TransportAddress relayed;  // the relayed transport address
+    TransportAddress peer;     // PeerDatagram/PeerIcmp: the peer's address
+    Bytes data;                // PeerDatagram: the peer's data
+    Icmp icmp;                 // PeerIcmp: the ICMP details
+};
+
+// ---- Types pulled out by the adapter ----
+
+// A relay action the adapter must execute.
+struct ServerAction {
+    enum class Kind {
+        AllocateRelaySocket,  // bind a relay socket on the requested family
+        FreeRelaySocket,      // close a relay socket (allocation deleted/expired)
+        InstallPermission,    // allow a peer to send to the relayed address
+        RemovePermission,     // drop a permission (expired)
+        BindChannel,          // bind a channel number to a peer
+        SendToPeer,           // relay data from client to a peer
+        RefreshAllocation,    // allocation refreshed (new lifetime)
+        AllocationExpired,    // allocation expired (emitted before FreeRelaySocket)
+    } kind;
+    TransportAddress client;     // the 5-tuple client addr
+    TransportAddress relayed;    // the relayed transport address
+    TransportAddress peer;       // InstallPermission/RemovePermission/BindChannel/SendToPeer
+    std::uint16_t channel = 0;   // BindChannel
+    std::uint8_t family = 0;     // AllocateRelaySocket: requested address family
+    Bytes data;                  // SendToPeer
+    std::uint32_t lifetime = 0;  // RefreshAllocation
+};
+
+// Outbound response bytes to send to a client.
+struct TurnServerOutbound {
+    TransportAddress to;
+    Bytes bytes;
+};
+
+// ---- The sans-IO TURN server agent ----
+//
+// Protocol<Rin=TurnServerDatagram, Win=std::monostate, Ein=TurnServerEvent,
+//   Rout=ServerAction, Wout=TurnServerOutbound, Error=Error, Time=TimePoint>.
+template <class CP = byoio::crypto::OpenSSLCrypto>
+class TurnServerAgent {
+public:
+    using rin_type = TurnServerDatagram;
+    using win_type = std::monostate;
+    using ein_type = TurnServerEvent;
+    using rout_type = ServerAction;
+    using wout_type = TurnServerOutbound;
+    using eout_type = ServerAction;
+    using error_type = Error;
+    using time_type = TimePoint;
+
+    TurnServerAgent() = default;
+    explicit TurnServerAgent(CredentialPolicy* creds) : creds_(creds) {}
+
+    result<void, Error> handle_read(TurnServerDatagram dg) {
+        const auto sp = to_span(dg.data);
+        if (sp.empty()) return {};
+        if (is_channel_data(sp)) return handle_channel_data(dg.from, sp);
+        if (!byoio::stun::is_stun(sp)) return {};
+        auto h = byoio::stun::decode_header(sp);
+        if (!h) return {};  // malformed -> silently discard
+        const auto& hdr = h.value();
+        if (hdr.cls == MsgClass::Request) {
+            // Retransmission idempotency: re-send a cached response (RFC 8489 §6.3.1).
+            auto cit = txn_cache_.find(hdr.txn_id);
+            if (cit != txn_cache_.end()) {
+                outbound_.push_back({dg.from, cit->second.response});
+                return {};
+            }
+            // A deferred Allocate (relay socket pending): suppress retransmissions
+            // until the adapter reports the bind result.
+            if (in_flight_.count(hdr.txn_id) != 0) return {};
+            auto r = byoio::turn::decode(sp);
+            if (!r) return {};
+            return dispatch_request(r.value(), dg.from, sp);
+        }
+        if (hdr.cls == MsgClass::Indication) {
+            auto r = byoio::turn::decode(sp);
+            if (!r) return {};
+            return handle_indication(r.value(), dg.from);
+        }
+        return {};
+    }
+
+    result<void, Error> handle_write(std::monostate) { return {}; }
+
+    result<void, Error> handle_event(TurnServerEvent ev) {
+        switch (ev.kind) {
+            case TurnServerEvent::Kind::RelaySocketBound:
+                return handle_relay_bound(ev.client, ev.relayed);
+            case TurnServerEvent::Kind::RelaySocketError:
+                return handle_relay_error(ev.client);
+            case TurnServerEvent::Kind::PeerDatagram:
+                return handle_peer_datagram(ev.relayed, ev.peer, std::move(ev.data));
+            case TurnServerEvent::Kind::PeerIcmp:
+                return handle_peer_icmp(ev.relayed, ev.peer, ev.icmp);
+        }
+        return {};
+    }
+
+    result<void, Error> handle_timeout(TimePoint now) {
+        expire_cache(now);
+        expire_allocations(now);
+        return {};
+    }
+
+    std::optional<TurnServerOutbound> poll_write() {
+        if (!outbound_.empty()) {
+            auto o = std::move(outbound_.front());
+            outbound_.pop_front();
+            return o;
+        }
+        return std::nullopt;
+    }
+
+    std::optional<ServerAction> poll_read() {
+        if (!actions_.empty()) {
+            auto a = std::move(actions_.front());
+            actions_.pop_front();
+            return a;
+        }
+        return std::nullopt;
+    }
+    std::optional<ServerAction> poll_event() { return poll_read(); }
+
+    std::optional<TimePoint> poll_timeout() {
+        std::optional<TimePoint> best;
+        auto consider = [&](TimePoint t) {
+            if (!best || t < *best) best = t;
+        };
+        for (const auto& [id, e] : txn_cache_) consider(e.expiry);
+        for (const auto& [c, a] : allocations_) {
+            consider(a.expiry);
+            for (const auto& [p, pe] : a.permissions) consider(pe);
+            for (const auto& [ch, cb] : a.channels) consider(cb.expiry);
+        }
+        return best;
+    }
+
+    result<void, Error> close() { return {}; }
+
+    // ---- configuration (for tests / deployment) ----
+    void set_allocation_quota(std::uint32_t q) noexcept { allocation_quota_ = q; }
+    void set_supports_ipv6(bool v) noexcept { supports_ipv6_ = v; }
+    void set_default_lifetime(std::uint32_t s) noexcept { default_lifetime_ = s; }
+
+    // Injectable clock for deterministic tests; defaults to steady_clock::now.
+    // Public so tests in another TU can set it without friendship gymnastics.
+    static TimePoint& now() {
+        static TimePoint t = Clock::now();
+        return t;
+    }
+
+private:
+    // ---- state ----
+    struct ChannelBinding {
+        TransportAddress peer;
+        TimePoint expiry;
+    };
+    struct Allocation {
+        TransportAddress client;
+        TransportAddress relayed;
+        std::uint32_t lifetime = 0;
+        TimePoint expiry;
+        std::map<TransportAddress, TimePoint> permissions;  // peer -> expiry
+        std::map<std::uint16_t, ChannelBinding> channels;   // ch -> {peer, expiry}
+    };
+    struct PendingAllocate {
+        TxnId txn_id;
+        bool had_integrity = false;
+        std::optional<std::string> username;
+        std::optional<std::string> realm;
+        std::uint8_t family = kFamilyIpv4;
+    };
+    struct CacheEntry {
+        Bytes response;
+        TimePoint expiry;
+    };
+
+    CredentialPolicy* creds_ = nullptr;
+    std::map<TransportAddress, Allocation> allocations_;
+    std::map<TransportAddress, PendingAllocate> pending_allocates_;
+    std::set<TxnId> in_flight_;
+    std::map<TxnId, CacheEntry> txn_cache_;
+    std::deque<ServerAction> actions_;
+    std::deque<TurnServerOutbound> outbound_;
+
+    std::uint32_t allocation_quota_{1000};
+    bool supports_ipv6_{false};
+    std::uint32_t default_lifetime_{600};
+    std::uint32_t permission_lifetime_{300};
+    std::uint32_t channel_lifetime_{600};
+    std::string default_realm_{"example.org"};
+    std::string nonce_{"nonce-abc"};
+    std::chrono::seconds cache_ttl_{40};
+
+    CP crypto_{};
+
+    // ---- helpers ----
+    TxnId new_txn() noexcept {
+        static std::uint8_t n = 1;
+        TxnId t{};
+        std::generate(t.begin(), t.end(), []() { return std::byte{n++}; });
+        return t;
+    }
+
+    void emit_action(ServerAction a) { actions_.push_back(std::move(a)); }
+
+    // Build a ServerAction with all fields initialized.  Positional aggregate
+    // init with every field present avoids -Wmissing-field-initializers (-Wextra).
+    static ServerAction act(ServerAction::Kind k, TransportAddress client = {},
+                            TransportAddress relayed = {}, TransportAddress peer = {},
+                            std::uint16_t channel = 0, std::uint8_t family = 0, Bytes data = {},
+                            std::uint32_t lifetime = 0) {
+        return {k, client, relayed, peer, channel, family, std::move(data), lifetime};
+    }
+
+    [[nodiscard]] bool supports_family(std::uint8_t f) const noexcept {
+        return f == kFamilyIpv4 || (f == kFamilyIpv6 && supports_ipv6_);
+    }
+
+    static bool peer_family_mismatch(const TransportAddress& peer,
+                                     const TransportAddress& relayed) noexcept {
+        return peer.family != relayed.family;
+    }
+
+    static bool req_had_integrity(const TurnMessage& m) noexcept {
+        for (const auto& a : m.attrs) {
+            if (a.type == kAttrMessageIntegrity) return true;
+        }
+        return false;
+    }
+
+    static std::optional<std::string> text_attr(const TurnMessage& m, std::uint16_t type) {
+        for (const auto& a : m.attrs) {
+            if (a.type == type) {
+                if (const auto* sv = std::get_if<AttrValue>(&a.value)) {
+                    if (const auto* t = std::get_if<TextAttr>(sv)) return t->s;
+                }
+            }
+        }
+        return std::nullopt;
+    }
+
+    static TurnAttr make_xor_mapped(TransportAddress a) {
+        AttrValue av(std::in_place_type<XorMappedAddr>, XorMappedAddr{a});
+        return TurnAttr{kAttrXorMappedAddress, TurnAttrValue{std::move(av)}};
+    }
+    static TurnAttr make_error_code(std::uint16_t code, std::string reason) {
+        AttrValue av(std::in_place_type<ErrorCode>, ErrorCode{code, std::move(reason)});
+        return TurnAttr{kAttrErrorCode, TurnAttrValue{std::move(av)}};
+    }
+    static TurnAttr make_text(std::uint16_t type, std::string s) {
+        AttrValue av(std::in_place_type<TextAttr>, TextAttr{std::move(s)});
+        return TurnAttr{type, TurnAttrValue{std::move(av)}};
+    }
+
+    static bool is_known_attr(std::uint16_t type) noexcept {
+        switch (type) {
+            case byoio::stun::kAttrMappedAddress:
+            case byoio::stun::kAttrUsername:
+            case byoio::stun::kAttrMessageIntegrity:
+            case kAttrErrorCode:
+            case byoio::stun::kAttrUnknownAttributes:
+            case kAttrRealm:
+            case kAttrNonce:
+            case byoio::stun::kAttrMessageIntegritySha256:
+            case byoio::stun::kAttrPasswordAlgorithm:
+            case byoio::stun::kAttrUserhash:
+            case kAttrXorMappedAddress:
+            case byoio::stun::kAttrPasswordAlgorithms:
+            case byoio::stun::kAttrAlternateDomain:
+            case byoio::stun::kAttrSoftware:
+            case byoio::stun::kAttrAlternateServer:
+            case byoio::stun::kAttrFingerprint:
+            case kAttrChannelNumber:
+            case kAttrLifetime:
+            case kAttrXorPeerAddress:
+            case kAttrData:
+            case kAttrXorRelayedAddress:
+            case kAttrRequestedAddressFamily:
+            case kAttrEvenPort:
+            case kAttrRequestedTransport:
+            case kAttrDontFragment:
+            case kAttrReservationToken:
+            case kAttrConnectionId:
+            case kAttrAdditionalAddressFamily:
+            case kAttrAddressErrorCode:
+            case kAttrIcmp:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    // ---- request dispatch ----
+    result<void, Error> dispatch_request(const TurnMessage& req, TransportAddress src,
+                                         ByteSpan raw) {
+        // RFC 8489 §6.3.1: unknown comprehension-required attrs -> 420.
+        for (const auto& a : req.attrs) {
+            if (attr_comprehension_required(a.type) && !is_known_attr(a.type)) {
+                return send_error(req, src, 420, "Unknown Attribute");
+            }
+        }
+        // Long-term authentication for request methods (RFC 8656 §2.2).
+        if (creds_ != nullptr) {
+            if (!req_had_integrity(req)) {
+                return send_error(req, src, 401, "Unauthenticated");
+            }
+            auto username = text_attr(req, kAttrUsername);
+            auto realm = text_attr(req, kAttrRealm);
+            if (!username || !realm) {
+                return send_error(req, src, kErrWrongCredentials, "Wrong Credentials");
+            }
+            auto key = creds_->long_term_key(*username, *realm);
+            if (!key) {
+                return send_error(req, src, kErrWrongCredentials, "Wrong Credentials");
+            }
+            auto v = verify_message_integrity(raw, to_span(*key), crypto_);
+            if (!v || !v.value()) {
+                return send_error(req, src, kErrWrongCredentials, "Wrong Credentials");
+            }
+        }
+        switch (req.method) {
+            case kMethodAllocate:
+                return handle_allocate(req, src);
+            case kMethodRefresh:
+                return handle_refresh(req, src);
+            case kMethodCreatePermission:
+                return handle_create_permission(req, src);
+            case kMethodChannelBind:
+                return handle_channel_bind(req, src);
+            default:
+                return send_error(req, src, 400, "Bad Request");
+        }
+    }
+
+    // ---- TURN method handlers ----
+
+    // Allocate (RFC 8656 §7).  The relayed address is not known until the
+    // adapter binds a relay socket, so the success response is deferred:
+    // we emit AllocateRelaySocket and stash a PendingAllocate; the response is
+    // sent from handle_relay_bound().  Retransmissions are suppressed via
+    // in_flight_ until then, and cached afterwards.
+    result<void, Error> handle_allocate(const TurnMessage& req, TransportAddress src) {
+        // 437 Allocation Mismatch: a 5-tuple already has an allocation.
+        if (allocations_.count(src) != 0) {
+            return send_error(req, src, kErrAllocationMismatch, "Allocation Mismatch");
+        }
+        // 442 Unsupported Transport Protocol: only UDP (17) is supported.
+        std::uint8_t proto = kProtoUdp;
+        for (const auto& a : req.attrs) {
+            if (a.type == kAttrRequestedTransport) {
+                if (const auto* v = std::get_if<RequestedTransport>(&a.value)) proto = v->protocol;
+            }
+        }
+        if (proto != kProtoUdp) {
+            return send_error(req, src, kErrUnsupportedTransportProtocol,
+                              "Unsupported Transport Protocol");
+        }
+        // 440 Address Family Not Supported.
+        std::uint8_t family = kFamilyIpv4;
+        bool family_requested = false;
+        for (const auto& a : req.attrs) {
+            if (a.type == kAttrRequestedAddressFamily) {
+                if (const auto* v = std::get_if<RequestedAddressFamily>(&a.value)) {
+                    family = v->family;
+                    family_requested = true;
+                }
+            }
+        }
+        if (family_requested && !supports_family(family)) {
+            return send_error(req, src, kErrAddressFamilyNotSupported,
+                              "Address Family Not Supported");
+        }
+        // 486 Allocation Quota Reached.
+        if (allocations_.size() >= allocation_quota_) {
+            return send_error(req, src, kErrAllocationQuotaReached, "Allocation Quota Reached");
+        }
+        // Defer: ask the adapter for a relay socket on the requested family.
+        PendingAllocate pa;
+        pa.txn_id = req.txn_id;
+        pa.had_integrity = req_had_integrity(req);
+        pa.username = text_attr(req, kAttrUsername);
+        pa.realm = text_attr(req, kAttrRealm);
+        pa.family = family;
+        pending_allocates_[src] = std::move(pa);
+        in_flight_.insert(req.txn_id);
+        emit_action(act(ServerAction::Kind::AllocateRelaySocket, src, {}, {}, 0, family));
+        return {};
+    }
+
+    result<void, Error> handle_refresh(const TurnMessage& req, TransportAddress src) {
+        auto it = allocations_.find(src);
+        if (it == allocations_.end()) {
+            return send_error(req, src, kErrAllocationMismatch, "Allocation Mismatch");
+        }
+        std::uint32_t lifetime = default_lifetime_;
+        for (const auto& a : req.attrs) {
+            if (a.type == kAttrLifetime) {
+                if (const auto* v = std::get_if<Lifetime>(&a.value)) lifetime = v->seconds;
+            }
+        }
+        TurnMessage resp;
+        resp.method = kMethodRefresh;
+        resp.cls = MsgClass::Success;
+        resp.txn_id = req.txn_id;
+        resp.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{lifetime}}});
+        if (lifetime == 0) {
+            // Delete the allocation: free the relay socket.
+            emit_action(act(ServerAction::Kind::FreeRelaySocket, src, it->second.relayed));
+            allocations_.erase(it);
+        } else {
+            it->second.lifetime = lifetime;
+            it->second.expiry = now() + std::chrono::seconds(lifetime);
+            emit_action(act(ServerAction::Kind::RefreshAllocation, src, it->second.relayed, {}, 0,
+                            0, {}, lifetime));
+        }
+        send_response(req, src, resp);
+        return {};
+    }
+
+    result<void, Error> handle_create_permission(const TurnMessage& req, TransportAddress src) {
+        auto it = allocations_.find(src);
+        if (it == allocations_.end()) {
+            return send_error(req, src, kErrAllocationMismatch, "Allocation Mismatch");
+        }
+        bool got_peer = false;
+        TransportAddress peer;
+        for (const auto& a : req.attrs) {
+            if (a.type == kAttrXorPeerAddress) {
+                if (const auto* v = std::get_if<XorPeerAddress>(&a.value)) {
+                    peer = v->addr;
+                    got_peer = true;
+                }
+            }
+        }
+        if (!got_peer) {
+            return send_error(req, src, 400, "Bad Request");
+        }
+        // 443 Peer Address Family Mismatch.
+        if (peer_family_mismatch(peer, it->second.relayed)) {
+            return send_error(req, src, kErrPeerAddressFamilyMismatch,
+                              "Peer Address Family Mismatch");
+        }
+        it->second.permissions[peer] = now() + std::chrono::seconds(permission_lifetime_);
+        emit_action(act(ServerAction::Kind::InstallPermission, src, it->second.relayed, peer));
+        TurnMessage resp;
+        resp.method = kMethodCreatePermission;
+        resp.cls = MsgClass::Success;
+        resp.txn_id = req.txn_id;
+        send_response(req, src, resp);
+        return {};
+    }
+
+    result<void, Error> handle_channel_bind(const TurnMessage& req, TransportAddress src) {
+        auto it = allocations_.find(src);
+        if (it == allocations_.end()) {
+            return send_error(req, src, kErrAllocationMismatch, "Allocation Mismatch");
+        }
+        std::uint16_t channel = 0;
+        TransportAddress peer;
+        bool got_ch = false;
+        bool got_peer = false;
+        for (const auto& a : req.attrs) {
+            if (a.type == kAttrChannelNumber) {
+                if (const auto* v = std::get_if<ChannelNumber>(&a.value)) {
+                    channel = v->channel;
+                    got_ch = true;
+                }
+            } else if (a.type == kAttrXorPeerAddress) {
+                if (const auto* v = std::get_if<XorPeerAddress>(&a.value)) {
+                    peer = v->addr;
+                    got_peer = true;
+                }
+            }
+        }
+        if (!got_ch || !got_peer || !is_channel_number(channel)) {
+            return send_error(req, src, 400, "Bad Request");
+        }
+        if (peer_family_mismatch(peer, it->second.relayed)) {
+            return send_error(req, src, kErrPeerAddressFamilyMismatch,
+                              "Peer Address Family Mismatch");
+        }
+        it->second.channels[channel] = {peer, now() + std::chrono::seconds(channel_lifetime_)};
+        // ChannelBind also installs/refreshes a permission for the peer (RFC 8656 §12.2).
+        it->second.permissions[peer] = now() + std::chrono::seconds(permission_lifetime_);
+        emit_action(act(ServerAction::Kind::BindChannel, src, it->second.relayed, peer, channel));
+        TurnMessage resp;
+        resp.method = kMethodChannelBind;
+        resp.cls = MsgClass::Success;
+        resp.txn_id = req.txn_id;
+        send_response(req, src, resp);
+        return {};
+    }
+
+    // Send indication (client -> peer).  Indications get no response.
+    result<void, Error> handle_indication(const TurnMessage& ind, TransportAddress src) {
+        if (ind.method != kMethodSend) return {};  // unknown indication -> discard
+        auto it = allocations_.find(src);
+        if (it == allocations_.end()) return {};  // no allocation -> discard
+        TransportAddress peer;
+        Bytes data;
+        bool got_peer = false;
+        for (const auto& a : ind.attrs) {
+            if (a.type == kAttrXorPeerAddress) {
+                if (const auto* v = std::get_if<XorPeerAddress>(&a.value)) {
+                    peer = v->addr;
+                    got_peer = true;
+                }
+            } else if (a.type == kAttrData) {
+                if (const auto* v = std::get_if<Data>(&a.value)) data = v->data;
+            }
+        }
+        if (!got_peer || data.empty()) return {};
+        // RFC 8656 §11.1: relay only if a permission is installed for the peer.
+        if (it->second.permissions.count(peer) == 0) return {};
+        emit_action(act(ServerAction::Kind::SendToPeer, src, it->second.relayed, peer, 0, 0,
+                        std::move(data)));
+        return {};
+    }
+
+    // ChannelData from the client (client -> peer via a bound channel).
+    result<void, Error> handle_channel_data(TransportAddress src, ByteSpan sp) {
+        auto it = allocations_.find(src);
+        if (it == allocations_.end()) return {};
+        auto r = decode_channel_data(sp);
+        if (!r) return {};
+        const auto& cd = r.value();
+        auto cit = it->second.channels.find(cd.channel);
+        if (cit == it->second.channels.end()) return {};  // unbound channel -> discard
+        emit_action(act(ServerAction::Kind::SendToPeer, src, it->second.relayed, cit->second.peer,
+                        0, 0, cd.data));
+        return {};
+    }
+
+    // ---- relay event handlers ----
+
+    result<void, Error> handle_relay_bound(TransportAddress client, TransportAddress relayed) {
+        auto it = pending_allocates_.find(client);
+        if (it == pending_allocates_.end()) return {};
+        PendingAllocate pa = std::move(it->second);
+        pending_allocates_.erase(it);
+        in_flight_.erase(pa.txn_id);
+
+        Allocation alloc;
+        alloc.client = client;
+        alloc.relayed = relayed;
+        alloc.lifetime = default_lifetime_;
+        alloc.expiry = now() + std::chrono::seconds(default_lifetime_);
+        allocations_[client] = alloc;
+
+        TurnMessage resp;
+        resp.method = kMethodAllocate;
+        resp.cls = MsgClass::Success;
+        resp.txn_id = pa.txn_id;
+        resp.attrs.push_back({kAttrXorRelayedAddress, TurnAttrValue{XorRelayedAddress{relayed}}});
+        resp.attrs.push_back(make_xor_mapped(client));
+        resp.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{default_lifetime_}}});
+        finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp);
+        return {};
+    }
+
+    result<void, Error> handle_relay_error(TransportAddress client) {
+        auto it = pending_allocates_.find(client);
+        if (it == pending_allocates_.end()) return {};
+        PendingAllocate pa = std::move(it->second);
+        pending_allocates_.erase(it);
+        in_flight_.erase(pa.txn_id);
+        // 508 Insufficient Capacity: could not bind a relay socket.
+        TurnMessage resp;
+        resp.method = kMethodAllocate;
+        resp.cls = MsgClass::Error;
+        resp.txn_id = pa.txn_id;
+        resp.attrs.push_back(make_error_code(kErrInsufficientCapacity, "Insufficient Capacity"));
+        finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp);
+        return {};
+    }
+
+    result<void, Error> handle_peer_datagram(TransportAddress relayed, TransportAddress peer,
+                                             Bytes data) {
+        for (auto& [client, alloc] : allocations_) {
+            if (alloc.relayed == relayed) {
+                // A bound channel for this peer -> forward as ChannelData.
+                for (auto& [ch, binding] : alloc.channels) {
+                    if (binding.peer == peer) {
+                        ChannelData cd;
+                        cd.channel = ch;
+                        cd.data = data;
+                        outbound_.push_back({client, encode_channel_data(cd)});
+                        return {};
+                    }
+                }
+                // Otherwise, if a permission exists -> forward as a Data indication.
+                if (alloc.permissions.count(peer) != 0) {
+                    TurnMessage ind;
+                    ind.method = kMethodData;
+                    ind.cls = MsgClass::Indication;
+                    ind.txn_id = new_txn();
+                    ind.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{peer}}});
+                    ind.attrs.push_back({kAttrData, TurnAttrValue{Data{data}}});
+                    outbound_.push_back({client, byoio::turn::encode(ind)});
+                }
+                return {};
+            }
+        }
+        return {};
+    }
+
+    result<void, Error> handle_peer_icmp(TransportAddress relayed, TransportAddress peer,
+                                         Icmp icmp) {
+        for (auto& [client, alloc] : allocations_) {
+            if (alloc.relayed == relayed) {
+                // Relay the ICMP error only if a permission or channel exists.
+                if (alloc.permissions.count(peer) == 0 && !has_channel_for(alloc, peer)) return {};
+                TurnMessage ind;
+                ind.method = kMethodData;
+                ind.cls = MsgClass::Indication;
+                ind.txn_id = new_txn();
+                ind.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{peer}}});
+                ind.attrs.push_back({kAttrIcmp, TurnAttrValue{icmp}});
+                outbound_.push_back({client, byoio::turn::encode(ind)});
+                return {};
+            }
+        }
+        return {};
+    }
+
+    static bool has_channel_for(const Allocation& alloc, const TransportAddress& peer) {
+        for (const auto& [ch, binding] : alloc.channels) {
+            if (binding.peer == peer) return true;
+        }
+        return false;
+    }
+
+    // ---- timers ----
+
+    void expire_cache(TimePoint now) {
+        for (auto it = txn_cache_.begin(); it != txn_cache_.end();) {
+            if (now >= it->second.expiry) {
+                it = txn_cache_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    void expire_allocations(TimePoint now) {
+        for (auto it = allocations_.begin(); it != allocations_.end();) {
+            auto& alloc = it->second;
+            for (auto pit = alloc.permissions.begin(); pit != alloc.permissions.end();) {
+                if (now >= pit->second) {
+                    emit_action(act(ServerAction::Kind::RemovePermission, it->first, alloc.relayed,
+                                    pit->first));
+                    pit = alloc.permissions.erase(pit);
+                } else {
+                    ++pit;
+                }
+            }
+            for (auto cit = alloc.channels.begin(); cit != alloc.channels.end();) {
+                if (now >= cit->second.expiry) {
+                    cit = alloc.channels.erase(cit);
+                } else {
+                    ++cit;
+                }
+            }
+            if (now >= alloc.expiry) {
+                emit_action(act(ServerAction::Kind::AllocationExpired, it->first, alloc.relayed));
+                emit_action(act(ServerAction::Kind::FreeRelaySocket, it->first, alloc.relayed));
+                it = allocations_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    // ---- response building ----
+
+    void send_response(const TurnMessage& req, TransportAddress src, const TurnMessage& resp) {
+        finish_response(src, req.txn_id, req_had_integrity(req), text_attr(req, kAttrUsername),
+                        text_attr(req, kAttrRealm), resp);
+    }
+
+    void finish_response(TransportAddress to, const TxnId& txn, bool had_integrity,
+                         const std::optional<std::string>& username,
+                         const std::optional<std::string>& realm, const TurnMessage& resp) {
+        Bytes enc = byoio::turn::encode(resp);
+        // Mirror MESSAGE-INTEGRITY onto the response if the request was
+        // authenticated (RFC 8489 §9.3).  The key is the long-term ha1 for the
+        // request's username+realm; for short-term (no creds) we omit it.
+        if (had_integrity && creds_ != nullptr && username && realm) {
+            auto key = creds_->long_term_key(*username, *realm);
+            if (key) (void)add_message_integrity(enc, to_span(*key), crypto_);
+        }
+        txn_cache_[txn] = {enc, now() + cache_ttl_};
+        outbound_.push_back({to, std::move(enc)});
+    }
+
+    result<void, Error> send_error(const TurnMessage& req, TransportAddress src, std::uint16_t code,
+                                   std::string_view reason) {
+        TurnMessage resp;
+        resp.method = req.method;
+        resp.cls = MsgClass::Error;
+        resp.txn_id = req.txn_id;
+        resp.attrs.push_back(make_error_code(code, std::string{reason}));
+        if (code == 401) {
+            // Unauthenticated: challenge with REALM + NONCE (RFC 8489 §9.2).
+            resp.attrs.push_back(make_text(kAttrRealm, realm_of(req)));
+            resp.attrs.push_back(make_text(kAttrNonce, nonce_));
+        }
+        send_response(req, src, resp);
+        return {};
+    }
+
+    // Extract the REALM from a request (or use the server's default).
+    std::string realm_of(const TurnMessage& req) const {
+        if (auto r = text_attr(req, kAttrRealm)) return *r;
+        return default_realm_;
+    }
+};
+
+// Compile-time check that the default instantiation satisfies the sans-IO Protocol
+// concept.  Clang evaluates the requires-clauses with an incomplete class, so the
+// check must be outside the class body.
+static_assert(byoio::core::Protocol<TurnServerAgent<byoio::crypto::OpenSSLCrypto>, TurnServerDatagram,
+                                  std::monostate, TurnServerEvent>);
+
+}  // namespace byoio::turn

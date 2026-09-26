@@ -1,0 +1,333 @@
+// byoio::stun — STUN server agent state machine (RFC 8489).
+//
+// StunServerAgent is a sans-IO Protocol that processes incoming Binding requests
+// and produces success or error responses.  It tracks recent transaction IDs
+// (last 40s) for retransmission-idempotent replies (RFC 8489 §6.3.1), builds
+// a success response with XOR-MAPPED-ADDRESS = the request's source transport
+// address, and error responses (400/401/420/500/etc.) with appropriate attrs.
+// Authentication is delegated to an injected CredentialPolicy.  A MethodHandler
+// concept lets the TURN server (and custom usages) register handlers for
+// extra methods, so the STUN server is the base the TURN server builds on.
+//
+// No sockets: the adapter reads datagrams, calls handle_read(), drains
+// poll_write() for response bytes, and poll_event() for server-side signals.
+#pragma once
+
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+#include "byoio/core/bytes.hpp"
+#include "byoio/core/concepts.hpp"
+#include "byoio/core/error.hpp"
+#include "byoio/core/result.hpp"
+#include "byoio/core/transport_address.hpp"
+#include "byoio/crypto/crypto_provider.hpp"
+#include "byoio/crypto/openssl_crypto.hpp"
+#include "byoio/stun/attr.hpp"
+#include "byoio/stun/auth.hpp"
+#include "byoio/stun/codec.hpp"
+#include "byoio/stun/integrity.hpp"
+#include "byoio/stun/message.hpp"
+#include "byoio/stun/retx.hpp"
+
+namespace byoio::stun {
+
+using byoio::core::Bytes;
+using byoio::core::ByteSpan;
+using byoio::core::Error;
+using byoio::core::ErrorCategory;
+using byoio::core::result;
+using byoio::core::to_span;
+using byoio::core::TransportAddress;
+
+// ---- Types pushed in by the adapter ----
+
+// A datagram received from the wire (from a client).
+struct ServerDatagram {
+    TransportAddress from;
+    Bytes data;
+};
+
+// ---- Types pulled out by the adapter ----
+
+// Outbound response bytes to send to a client.
+struct ServerOutbound {
+    TransportAddress to;
+    Bytes bytes;
+};
+
+// A signal surfaced via poll_event() (e.g. a transaction-id cache eviction).
+struct ServerSignal {
+    enum class Kind { None } kind;
+};
+
+// ---- Credential policy (injected; authenticates requests) ----
+// Returns the long-term key for the given username+realm, or nullopt to reject.
+// The default policy rejects all long-term requests (short-term has no auth).
+class CredentialPolicy {
+public:
+    virtual ~CredentialPolicy() = default;
+    [[nodiscard]] virtual std::optional<Bytes> long_term_key(std::string_view /*username*/,
+                                                             std::string_view /*realm*/) const {
+        return std::nullopt;
+    }
+};
+
+// ---- Method handler concept (lets TURN register extra methods) ----
+// A handler receives the decoded request + source and emits a response message
+// (success or error).  The agent adds MESSAGE-INTEGRITY/FINGERPRINT if needed.
+template <class H>
+concept MethodHandler = requires(H& h, const StunMessage& req, TransportAddress src) {
+    { h.handle(req, src) } -> std::same_as<std::optional<StunMessage>>;
+};
+
+// ---- The sans-IO server agent ----
+//
+// Protocol<Rin=ServerDatagram, Win=std::monostate, Ein=std::monostate,
+//   Rout=ServerSignal, Wout=ServerOutbound, Error=Error, Time=TimePoint>.
+template <class CP = byoio::crypto::OpenSSLCrypto>
+class StunServerAgent {
+public:
+    using rin_type = ServerDatagram;
+    using win_type = std::monostate;
+    using ein_type = std::monostate;
+    using rout_type = ServerSignal;
+    using wout_type = ServerOutbound;
+    using eout_type = ServerSignal;
+    using error_type = Error;
+    using time_type = TimePoint;
+
+    StunServerAgent() = default;
+    explicit StunServerAgent(CredentialPolicy* creds) : creds_(creds) {}
+
+    result<void, Error> handle_read(ServerDatagram dg) {
+        if (!is_stun(to_span(dg.data))) return {};
+        auto r = decode(to_span(dg.data));
+        if (!r) return {};  // malformed -> silently discard
+        const auto& req = r.value();
+        // Only Request class is processed by a server.
+        if (req.cls != MsgClass::Request) return {};
+        // Retransmission idempotency: if we've seen this txn id recently,
+        // re-send the cached response (RFC 8489 §6.3.1).
+        auto cached = txn_cache_.find(req.txn_id);
+        if (cached != txn_cache_.end()) {
+            outbound_.push_back(ServerOutbound{dg.from, cached->second.response});
+            return {};
+        }
+        return dispatch(req, dg.from);
+    }
+
+    result<void, Error> handle_write(std::monostate) { return {}; }
+    result<void, Error> handle_event(std::monostate) { return {}; }
+
+    result<void, Error> handle_timeout(TimePoint now) {
+        // Evict expired transaction-id cache entries (older than 40s).
+        for (auto it = txn_cache_.begin(); it != txn_cache_.end();) {
+            if (now >= it->second.expiry) {
+                it = txn_cache_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        return {};
+    }
+
+    std::optional<ServerOutbound> poll_write() {
+        if (!outbound_.empty()) {
+            auto o = std::move(outbound_.front());
+            outbound_.pop_front();
+            return o;
+        }
+        return std::nullopt;
+    }
+    std::optional<ServerSignal> poll_read() { return std::nullopt; }
+    std::optional<ServerSignal> poll_event() { return std::nullopt; }
+
+    std::optional<TimePoint> poll_timeout() {
+        if (txn_cache_.empty()) return std::nullopt;
+        // Next cache expiry.
+        std::optional<TimePoint> best;
+        for (const auto& [id, entry] : txn_cache_) {
+            if (!best || entry.expiry < *best) best = entry.expiry;
+        }
+        return best;
+    }
+
+    result<void, Error> close() { return {}; }
+
+    // Injectable clock for deterministic tests; defaults to steady_clock::now.
+    // Public so tests in another TU can set it without friendship gymnastics.
+    static TimePoint& now() {
+        static TimePoint t = Clock::now();
+        return t;
+    }
+
+    // Register a handler for a method (replaces default Binding handler).
+    void set_method_handler(
+        std::uint16_t method,
+        std::function<std::optional<StunMessage>(const StunMessage&, TransportAddress)> handler) {
+        handlers_[method] = std::move(handler);
+    }
+
+private:
+    TxnId new_txn() noexcept {
+        static std::uint8_t n = 1;
+        TxnId t{};
+        std::generate(t.begin(), t.end(), []() { return std::byte{n++}; });
+        return t;
+    }
+
+    void enqueue(TransportAddress to, Bytes b) {
+        outbound_.push_back(ServerOutbound{to, std::move(b)});
+    }
+
+    result<void, Error> dispatch(const StunMessage& req, TransportAddress src) {
+        // RFC 8489 §6.3.1: unknown comprehension-required attrs -> 420.
+        for (const auto& a : req.attrs) {
+            if (attr_comprehension_required(a.type) && !is_known_attr(a.type)) {
+                return send_error(req, src, 420, "Unknown Attribute");
+            }
+        }
+        // Find a handler for this method.
+        auto hit = handlers_.find(req.method);
+        if (hit != handlers_.end()) {
+            auto resp = hit->second(req, src);
+            if (resp) return send_response(req, src, *resp);
+            return {};
+        }
+        // Default: Binding.
+        if (req.method == kMethodBinding) return handle_binding(req, src);
+        // Unknown method -> 400.
+        return send_error(req, src, 400, "Bad Request");
+    }
+
+    // Binding success: XOR-MAPPED-ADDRESS = request source.
+    result<void, Error> handle_binding(const StunMessage& req, TransportAddress src) {
+        StunMessage resp;
+        resp.method = kMethodBinding;
+        resp.cls = MsgClass::Success;
+        resp.txn_id = req.txn_id;
+        resp.attrs.push_back({kAttrXorMappedAddress, XorMappedAddr{src}});
+        return send_response(req, src, resp);
+    }
+
+    result<void, Error> send_response(const StunMessage& req, TransportAddress src,
+                                      const StunMessage& resp) {
+        Bytes enc = encode(resp);
+        // Authenticate the response if the request carried MESSAGE-INTEGRITY.
+        bool integrity = false;
+        for (const auto& a : req.attrs) {
+            if (a.type == kAttrMessageIntegrity) integrity = true;
+        }
+        if (integrity && creds_) {
+            // Long-term: key = ha1 for the username+realm from the request.
+            for (const auto& a : req.attrs) {
+                if (a.type == kAttrUsername) {
+                    if (const auto* t = std::get_if<TextAttr>(&a.value)) {
+                        auto key = creds_->long_term_key(t->s, realm_of(req));
+                        if (key) {
+                            (void)add_message_integrity(enc, to_span(*key), crypto_);
+                        }
+                    }
+                }
+            }
+        }
+        // Cache for retransmission idempotency (40s, RFC 8489 §6.3.1).
+        txn_cache_[req.txn_id] = {enc, now() + std::chrono::seconds(40)};
+        enqueue(src, enc);
+        return {};
+    }
+
+    result<void, Error> send_error(const StunMessage& req, TransportAddress src, std::uint16_t code,
+                                   std::string_view reason) {
+        StunMessage resp;
+        resp.method = req.method;
+        resp.cls = MsgClass::Error;
+        resp.txn_id = req.txn_id;
+        resp.attrs.push_back({kAttrErrorCode, ErrorCode{code, std::string{reason}}});
+        if (code == 401) {
+            // Unauthenticated: challenge with REALM + NONCE.
+            resp.attrs.push_back({kAttrRealm, TextAttr{realm_of(req)}});
+            resp.attrs.push_back({kAttrNonce, TextAttr{nonce_}});
+        }
+        if (code == 420) {
+            // Unknown Attribute: list the unknown comprehension-required attrs.
+            UnknownAttrs ua;
+            for (const auto& a : req.attrs) {
+                if (attr_comprehension_required(a.type) && !is_known_attr(a.type)) {
+                    ua.types.push_back(a.type);
+                }
+            }
+            resp.attrs.push_back({kAttrUnknownAttributes, std::move(ua)});
+        }
+        return send_response(req, src, resp);
+    }
+
+    // Extract the REALM from a request (or use the server's default).
+    std::string realm_of(const StunMessage& req) const {
+        for (const auto& a : req.attrs) {
+            if (a.type == kAttrRealm) {
+                if (const auto* t = std::get_if<TextAttr>(&a.value)) return t->s;
+            }
+        }
+        return default_realm_;
+    }
+
+    static bool attr_comprehension_required(std::uint16_t type) noexcept { return type < 0x8000; }
+    static bool is_known_attr(std::uint16_t type) noexcept {
+        switch (type) {
+            case kAttrMappedAddress:
+            case kAttrUsername:
+            case kAttrMessageIntegrity:
+            case kAttrErrorCode:
+            case kAttrUnknownAttributes:
+            case kAttrRealm:
+            case kAttrNonce:
+            case kAttrMessageIntegritySha256:
+            case kAttrPasswordAlgorithm:
+            case kAttrUserhash:
+            case kAttrXorMappedAddress:
+            case kAttrPasswordAlgorithms:
+            case kAttrAlternateDomain:
+            case kAttrSoftware:
+            case kAttrAlternateServer:
+            case kAttrFingerprint:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    struct CacheEntry {
+        Bytes response;
+        TimePoint expiry;
+    };
+
+    CredentialPolicy* creds_ = nullptr;
+    std::string default_realm_{"example.org"};
+    std::string nonce_{"nonce-abc"};
+    std::map<TxnId, CacheEntry> txn_cache_;
+    std::map<std::uint16_t,
+             std::function<std::optional<StunMessage>(const StunMessage&, TransportAddress)>>
+        handlers_;
+    std::deque<ServerOutbound> outbound_;
+    CP crypto_{};
+};
+
+// Compile-time check that the default instantiation satisfies the sans-IO Protocol
+// concept.  Outside the class body (Clang needs a complete type).
+static_assert(byoio::core::Protocol<StunServerAgent<byoio::crypto::OpenSSLCrypto>, ServerDatagram,
+                                  std::monostate, std::monostate>);
+
+}  // namespace byoio::stun

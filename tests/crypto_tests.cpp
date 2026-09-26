@@ -6,13 +6,13 @@
 #include <vector>
 
 #include "doctest.h"
-#include "stt/core/bytes.hpp"
-#include "stt/crypto/crypto_provider.hpp"
-#include "stt/crypto/null_crypto.hpp"
-#include "stt/crypto/openssl_crypto.hpp"
+#include "byoio/core/bytes.hpp"
+#include "byoio/crypto/crypto_provider.hpp"
+#include "byoio/crypto/null_crypto.hpp"
+#include "byoio/crypto/openssl_crypto.hpp"
 
-using namespace stt::core;
-using namespace stt::crypto;
+using namespace byoio::core;
+using namespace byoio::crypto;
 
 namespace {
 int hexval(char c) {
