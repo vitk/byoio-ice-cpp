@@ -153,7 +153,8 @@ A per-feature checklist with covered/partial/gap status lives in
 - `fuzz/` — libFuzzer targets (`stun_decode_fuzz`, `turn_decode_fuzz`,
   `channel_data_fuzz`); gated behind `-DSTT_BUILD_FUZZ=ON` (Clang only).
 - `examples/` — blocking-UDP STUN binding client + server + a loopback integration test
-  (`stun_loopback_test`), all driven by `stt::transport`.
+  (`stun_loopback_test`), plus a coturn TURN integration test (`turn_coturn_test`), all
+  driven by `stt::transport`.
 - `docs/` — `conformance.md`: the RFC conformance matrix checklist.
 
 ## Build
@@ -331,6 +332,11 @@ with no sockets under a fake clock:
 - **Loopback integration**: `stun_loopback_test` runs the blocking-UDP STUN server in a
   thread and a Binding client in the main thread over real loopback UDP with OpenSSL
   crypto, asserting the server-reflexive address matches the client's local address.
+- **coturn interop**: `turn_coturn_test` exercises the full TURN allocation lifecycle
+  (Allocate/401-reauth, CreatePermission, ChannelBind, client→peer ChannelData,
+  peer→client DataFromPeer, Refresh, Delete) against a real coturn server with real
+  OpenSSL HMAC.  Env-configurable (`STT_COTURN_HOST/PORT/USER/PASS/REALM`); skips
+  (ctest exit 77) if coturn is not reachable.
 - **Crypto vectors**: HMAC-SHA1 (RFC 2202), HMAC-SHA256 (RFC 4231), SHA-256, MD5,
   CRC-32 (`0xCBF43926`) verified against OpenSSL.
 - **Fuzz**: libFuzzer on `stun::decode`, `turn::decode`, and `turn::decode_channel_data`
@@ -342,8 +348,10 @@ with no sockets under a fake clock:
   Current library-header coverage is ~95% lines / ~80% branches.
 
 10 ctest entries pass on GCC 13.3 and Clang 17 under `-Wall -Wextra -Wpedantic -Werror`;
-the Clang build adds 3 fuzz regression runs (13 total). An ASan+UBSan build is green with
-no sanitizer trips. clang-format and clang-tidy are clean.
+the Clang build adds 3 fuzz regression runs (13 total). With `-DSTT_BUILD_EXAMPLES=ON`
+the build adds the `stun_loopback_test` and `turn_coturn_test` entries (the latter
+skips if no coturn is reachable). An ASan+UBSan build is green with no sanitizer trips.
+clang-format and clang-tidy are clean.
 
 ## Conformance notes
 
