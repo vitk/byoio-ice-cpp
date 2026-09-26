@@ -734,9 +734,10 @@ private:
         m.txn_id = new_id;
         // Strip any existing MESSAGE-INTEGRITY from the decoded message (it was
         // computed over the old txn id / nonce and must not be re-encoded).
-        m.attrs.erase(std::remove_if(m.attrs.begin(), m.attrs.end(),
-                                      [](const TurnAttr& a) { return a.type == kAttrMessageIntegrity; }),
-                      m.attrs.end());
+        m.attrs.erase(
+            std::remove_if(m.attrs.begin(), m.attrs.end(),
+                           [](const TurnAttr& a) { return a.type == kAttrMessageIntegrity; }),
+            m.attrs.end());
         // Add/replace USERNAME, REALM, NONCE.  Per RFC 5389 §15.4 the USERNAME
         // is the bare username (e.g. "alice"), not "alice:realm" — the realm is
         // carried separately in REALM.
