@@ -3,34 +3,54 @@
 A sans-IO implementation of **STUN** (RFC 8489) and **TURN** (RFC 8656) in modern C++20,
 built on the sans-IO protocol pattern from [webrtc-rs/sansio](https://github.com/webrtc-rs/sansio).
 
-## Project overview
+STUN and TURN are the NAT-traversal tools underpinning WebRTC ICE. This library
+reimplements them in C++ as pure, I/O-free state machines: the same protocol logic is
+fully unit-testable without sockets and runnable under sync, async, or embedded I/O
+backends. A small sans-IO core (`Protocol` concept, pluggable `CryptoProvider`) sits
+under the STUN and TURN codecs and state machines; a separate, swappable adapter does
+all I/O. TURN is a STUN extension, so it reuses the STUN message codec rather than
+duplicating it.
 
-STUN and TURN are the NAT-traversal tools underpinning WebRTC ICE. This project
-reimplements them in C++ as pure, I/O-free state machines so the same protocol
-logic is fully unit-testable without sockets and runnable under sync, async, or
-embedded I/O backends. The design layers a small sans-IO core under each
-protocol: a `Protocol` concept (push bytes/events in, poll bytes/events out), a
-pluggable `CryptoProvider` for the HMAC/CRC primitives the RFCs require, and
-then STUN and TURN codecs and state machines on top. TURN is a STUN extension,
-so it reuses the STUN message codec rather than duplicating it.
+## Capabilities
 
-## Status
-
-- **M0** core + crypto interface — done
-- **M1** STUN codec + auth (RFC 8489) — done
-- **M3-prereq** TURN message structures + codec (RFC 8656) — done
-- **M3** TURN client state machine (RFC 8656) — done
-- **M2** STUN client + server state machines + blocking-UDP transport adapter & examples — done
-- **M2.5** STUN URI parsing + sans-IO DNS discovery interface (RFC 8489 §8 / RFC 7064) — done
-- **M4** TURN server state machine (RFC 8656) — done
-- **M5** hardening — fuzz + sanitizers + clang-tidy + packaging — done
+- **STUN codec + auth (RFC 8489)**: 20-byte header, message-type encoding (App. A
+  parity), full attribute set (MAPPED/XOR-MAPPED-ADDRESS, USERNAME, REALM, NONCE,
+  ERROR-CODE, MESSAGE-INTEGRITY / -SHA256, FINGERPRINT, USERHASH, PASSWORD-ALGORITHMS,
+  ALTERNATE-SERVER, …), short- and long-term credential key derivation, RFC 7983 demux.
+  Verified byte-exact against RFC 5769 and RFC 8489 Appendix B.1 (erratum-corrected).
+- **STUN client + server state machines**: `StunClientTransaction` (one Binding
+  transaction with retransmission, 401/438 re-auth, 300 alternate, timeout) and
+  `StunServerAgent` (Binding handler, 40 s transaction-id cache for retransmission
+  idempotency, 420/400 error responses, injectable `CredentialPolicy`).
+- **STUN URI + DNS discovery (RFC 7064 / RFC 8489 §8)**: `parse_stun_uri()` for
+  `stun:`/`stuns:` URIs and a sans-IO `StunDiscovery` machine + `DnsResolver` concept
+  so a hostname resolves to server addresses without the core touching DNS.
+- **TURN codec + ChannelData (RFC 8656)**: TURN message structures, all TURN attributes
+  (CHANNEL-NUMBER, LIFETIME, XOR-PEER-ADDRESS, DATA, XOR-RELAYED-ADDRESS,
+  REQUESTED-TRANSPORT, REQUESTED-ADDRESS-FAMILY, EVEN-PORT, DONT-FRAGMENT,
+  RESERVATION-TOKEN, CONNECTION-ID, ICMP, …), and the non-STUN ChannelData framing.
+- **TURN client (RFC 8656)**: `TurnClient` owns one allocation's client state —
+  Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data, long-term auth
+  retry, and permission/channel/allocation refresh + expiry timers.
+- **TURN server (RFC 8656)**: `TurnServerAgent` processes TURN requests for many
+  5-tuples and emits relay `ServerAction`s for the adapter to execute (open/free relay
+  sockets, install/remove permissions, bind channels, send to peers). Enforces
+  401/437/440/441/442/443/486/508, allocation quota, and allocation/permission/channel
+  expiry. The Allocate success response is deferred until the adapter reports the relay
+  socket bind.
+- **Pluggable crypto**: `CryptoProvider` concept (HMAC-SHA1/SHA256, SHA-256, MD5,
+  CRC-32); `OpenSSLCrypto` default backend, `NullCrypto`/stub for tests.
+- **Blocking-UDP adapter + examples**: `stt::transport` ships a header-only blocking
+  UDP adapter and example STUN client/server plus a loopback integration test.
+- **Hardening**: libFuzzer targets, ASan/UBSan build option, clang-tidy config, CMake
+  install + pkg-config.
 
 ## Sans-IO
 
-Protocol logic is a pure state machine: push bytes/events in, poll
-bytes/events out — no sockets, threads, or async runtime. The
-`stt::core::Protocol` concept mirrors sansio's `Protocol<Rin, Win, Ein>` trait;
-I/O is provided by a separate, swappable adapter that runs the loop:
+Protocol logic is a pure state machine: push bytes/events in, poll bytes/events out —
+no sockets, threads, or async runtime. The `stt::core::Protocol` concept mirrors
+sansio's `Protocol<Rin, Win, Ein>` trait; I/O is provided by a separate, swappable
+adapter that runs the loop:
 
 ```
 loop:
@@ -52,7 +72,7 @@ flowchart LR
     CRYPTO["stt::crypto<br/>CryptoProvider concept<br/>NullCrypto · OpenSSLCrypto"]
   end
   subgraph "protocol layers"
-    STUN["stt::stun<br/>RFC 8489<br/>codec + auth + demux"]
+    STUN["stt::stun<br/>RFC 8489<br/>codec + auth + demux + URI/discovery"]
     TURN["stt::turn<br/>RFC 8656<br/>codec + TurnClient + TurnServer"]
   end
   CORE --> CRYPTO
@@ -65,22 +85,21 @@ flowchart LR
   ADP -.datagrams.-> TURN
 ```
 
-Dependencies flow `core` ← `crypto` ← `stun` ← `turn`; nothing in core or the
-protocol layers includes OS socket headers — all I/O is an adapter concern.
-`stt::transport` is a header-only blocking-UDP adapter that depends on the
-protocol layers but nothing depends on it.
+Dependencies flow `core` ← `crypto` ← `stun` ← `turn`; nothing in core or the protocol
+layers includes OS socket headers — all I/O is an adapter concern. `stt::transport` is a
+header-only blocking-UDP adapter that depends on the protocol layers but nothing depends
+on it.
 
 ## Namespaces
 
-All code lives under the `stt::` root namespace — short for **STUN/TURN**, kept
-terse so call sites read as `stt::stun::decode(...)` rather than
-`stunturn::stun::decode(...)`. The namespaces mirror the dependency layers:
+All code lives under the `stt::` root namespace (short for **STUN/TURN**). The
+namespaces mirror the dependency layers:
 
 | Namespace | Role |
 | --- | --- |
 | `stt::core` | Sans-IO primitives: `Protocol` concept, `result`/`Error`, byte spans, bounds-checked `Cursor`/`Writer`, big-endian codec, `TransportAddress`, `Clock` |
 | `stt::crypto` | `CryptoProvider` concept (HMAC-SHA1/SHA256, SHA-256, MD5, CRC-32); `NullCrypto` for tests, `OpenSSLCrypto` default backend |
-| `stt::stun` | STUN (RFC 8489): message/attribute codec, message-type encoding, MESSAGE-INTEGRITY / -SHA256 / FINGERPRINT, short- and long-term auth key derivation, RFC 7983 demux |
+| `stt::stun` | STUN (RFC 8489): message/attribute codec, message-type encoding, MESSAGE-INTEGRITY / -SHA256 / FINGERPRINT, short- and long-term auth key derivation, RFC 7983 demux, `stun:`/`stuns:` URI parsing + sans-IO `StunDiscovery`/`DnsResolver` |
 | `stt::turn` | TURN (RFC 8656): message + attribute codec, ChannelData framing, and the sans-IO `TurnClient` and `TurnServer` state machines (Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data; server enforces 401/437/440/441/442/443/486/508 and allocation/permission/channel expiry) |
 | `stt::transport` | Blocking-UDP I/O adapter (examples/integration only): `UdpSocket`, `TransportAddress`↔`sockaddr`, `getaddrinfo` resolve, and `run_blocking_client`/`run_blocking_server` loop drivers that run a sans-IO machine over a real socket with retransmission timers via `poll_timeout` + `poll(2)` |
 
@@ -88,11 +107,11 @@ terse so call sites read as `stt::stun::decode(...)` rather than
 
 | RFC | Title | Coverage |
 | --- | --- | --- |
-| 8489 | Session Traversal Utilities for NAT (STUN) | M1 — full codec + auth (short- and long-term, MESSAGE-INTEGRITY/SHA256, USERHASH, PASSWORD-ALGORITHMS, FINGERPRINT) |
-| 8656 | Traversal Using Relays around NAT (TURN) | M3-prereq codec + M3 client + M4 server (Allocate/Refresh/Permissions/Channels/Send/Data; 401/437/440/441/442/443/486/508; allocation/permission/channel expiry) |
+| 8489 | Session Traversal Utilities for NAT (STUN) | full codec + auth (short- and long-term, MESSAGE-INTEGRITY/SHA256, USERHASH, PASSWORD-ALGORITHMS, FINGERPRINT); client + server state machines |
+| 8656 | Traversal Using Relays around NAT (TURN) | codec + `TurnClient` + `TurnServer` (Allocate/Refresh/Permissions/Channels/Send/Data; 401/437/440/441/442/443/486/508; allocation/permission/channel expiry) |
 | 7983 | Multiplexing Scheme Updates for SRTP/DTLS | demux `classify(first byte)` — STUN vs ChannelData vs DTLS/SRTP/ZRTP |
-| 7064 | STUN URI | M2.5 — `stun:`/`stuns:` parsing (default ports 3478/5349, IPv4/bracketed IPv6) + sans-IO `StunDiscovery`/`DnsResolver` |
-| 5769 | STUN Test Vectors | M1 conformance (RFC 5769 vectors decoded + verified byte-exact) |
+| 7064 | STUN URI | `stun:`/`stuns:` parsing (default ports 3478/5349, IPv4/bracketed IPv6) + sans-IO `StunDiscovery`/`DnsResolver` |
+| 5769 | STUN Test Vectors | conformance (RFC 5769 vectors decoded + verified byte-exact) |
 | 6062 | TURN TCP allocations | parsed by the codec; client/server flow not implemented |
 
 A per-feature checklist with covered/partial/gap status lives in
@@ -102,35 +121,26 @@ A per-feature checklist with covered/partial/gap status lives in
 
 - `include/stt/core/` — `Protocol` concept, `result`/`Error`, byte spans,
   bounds-checked `Cursor`/`Writer`, big-endian codec, `TransportAddress` with
-  MAPPED-ADDRESS / XOR-MAPPED-ADDRESS value codecs and `operator<=>`, `Clock`
-  concept + `FakeClock`.
+  MAPPED-ADDRESS / XOR-MAPPED-ADDRESS value codecs and `operator<=>`, `Clock`.
 - `include/stt/crypto/` — `CryptoProvider` concept, `NullCrypto` (tests),
   `OpenSSLCrypto` (default backend).
 - `include/stt/stun/` — STUN message/attribute codec, message-type encoding
-  (RFC 8489 App. A), MESSAGE-INTEGRITY / -SHA256 / FINGERPRINT helpers,
-  short-term and long-term auth key derivation, RFC 7983 demux. Exposes
-  `decode_header` + `for_each_attr` so TURN reuses them. `uri.hpp` parses
-  `stun:`/`stuns:` URIs (RFC 7064) and defines the sans-IO `StunDiscovery`
-  machine + `DnsResolver` concept for §8 DNS discovery.
-- `include/stt/turn/` — TURN (RFC 8656) message + attribute codec (CHANNEL-NUMBER,
-  LIFETIME, XOR-PEER-ADDRESS, DATA, XOR-RELAYED-ADDRESS,
-  REQUESTED-ADDRESS-FAMILY, EVEN-PORT, REQUESTED-TRANSPORT, DONT-FRAGMENT,
-  RESERVATION-TOKEN, CONNECTION-ID, ADDITIONAL-ADDRESS-FAMILY, ADDRESS-ERROR-CODE,
-  ICMP), ChannelData framing, and the sans-IO `TurnClient` state machine
-  (Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data with
-  long-term auth retry, permission/channel/allocation refresh timers);
-  reuses the STUN header/TLV codec.
-- `src/openssl_crypto.cpp` — OpenSSL 3.0 backend: HMAC-SHA1/SHA256 and
-  SHA-256/MD5 via libcrypto, plus in-house CRC-32 (poly 0xEDB88320).
-- `tests/` — doctest unit + integration tests (doctest is vendored under
-  `third_party/`).
+  (RFC 8489 App. A), MESSAGE-INTEGRITY / -SHA256 / FINGERPRINT helpers, short- and
+  long-term auth key derivation, RFC 7983 demux, `uri.hpp` (STUN URI parsing +
+  `StunDiscovery`/`DnsResolver`). Exposes `decode_header` + `for_each_attr` so TURN
+  reuses them.
+- `include/stt/turn/` — TURN message + attribute codec, ChannelData framing, and the
+  sans-IO `TurnClient` and `TurnServer` state machines; reuses the STUN header/TLV codec.
+- `include/stt/transport/` — `blocking_udp.hpp`: the blocking-UDP adapter (`UdpSocket`,
+  address conversions, `run_blocking_client`/`run_blocking_server`).
+- `src/openssl_crypto.cpp` — OpenSSL 3.0 backend: HMAC-SHA1/SHA256 and SHA-256/MD5 via
+  libcrypto, plus in-house CRC-32 (poly 0xEDB88320).
+- `tests/` — doctest unit + integration tests (doctest is vendored under `third_party/`).
 - `fuzz/` — libFuzzer targets (`stun_decode_fuzz`, `turn_decode_fuzz`,
   `channel_data_fuzz`); gated behind `-DSTT_BUILD_FUZZ=ON` (Clang only).
+- `examples/` — blocking-UDP STUN binding client + server + a loopback integration test
+  (`stun_loopback_test`), all driven by `stt::transport`.
 - `docs/` — `conformance.md`: the RFC conformance matrix checklist.
-- `examples/` — blocking-UDP STUN binding client + server + a loopback
-  integration test (`stun_loopback_test`), all driven by `stt::transport`.
-- `include/stt/transport/` — `blocking_udp.hpp`: the blocking-UDP adapter
-  (`UdpSocket`, address conversions, `run_blocking_client`/`run_blocking_server`).
 
 ## Build
 
@@ -142,61 +152,54 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-Options: `-DSTT_WARNINGS_AS_ERRORS=ON` (default), `-DSTT_BUILD_TESTS=ON`,
-`-DSTT_BUILD_EXAMPLES=ON` (blocking-UDP STUN client/server + loopback test),
-`-DSTT_CRYPTO=openssl` (default; `none` disables the OpenSSL backend),
-`-DSTT_BUILD_FUZZ=OFF`.
+### Options
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `STT_WARNINGS_AS_ERRORS` | `ON` | `-Wall -Wextra -Wpedantic -Werror` |
+| `STT_BUILD_TESTS` | `ON` | doctest unit + integration suites |
+| `STT_BUILD_EXAMPLES` | `OFF` | blocking-UDP STUN client/server + loopback test |
+| `STT_BUILD_FUZZ` | `OFF` | libFuzzer targets (Clang only; ASan+UBSan folded in) |
+| `STT_SANITIZERS` | `OFF` | whole-build ASan + UBSan |
+| `STT_CRYPTO` | `openssl` | crypto backend; `none` disables the OpenSSL backend |
 
 Build and run everything (unit tests + loopback integration):
+
 ```sh
 cmake -S . -B build -DSTT_BUILD_EXAMPLES=ON
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-Run the STUN server and query it from the client over loopback:
+Fuzz + sanitizers (Clang):
+
 ```sh
-./build/examples/stun_server 3478 &
-./build/examples/stun_binding_client 127.0.0.1 3478   # -> srflx = 127.0.0.1:<port>
+cmake -S . -B build-clang -DCMAKE_CXX_COMPILER=clang++ \
+      -DSTT_BUILD_FUZZ=ON -DSTT_SANITIZERS=ON
+cmake --build build-clang -j
+ctest --test-dir build-clang --output-on-failure   # includes short fuzz regression runs
 ```
 
 Supported toolchains: GCC 13+, Clang 17+, MSVC 2022 17.6+.
 
-## Testing
+### Install + pkg-config
 
-Sans-IO makes the protocol logic trivially testable, so tests are first-class
-and run with no sockets under a fake clock:
+```sh
+cmake -S . -B build && cmake --build build -j
+cmake --install build          # installs headers + exported stt:: targets + stt.pc
+pkg-config --cflags --libs stunturn-cpp
+```
 
-- **Codec round-trips**: `encode(decode(x)) == x` across the attribute set
-  and both address families.
-- **RFC conformance vectors**: RFC 5769 (STUN) and RFC 8489 Appendix B.1
-  (long-term auth with MESSAGE-INTEGRITY-SHA256 + USERHASH) decoded and
-  re-encoded byte-exact. The B.1 vector uses the erratum-corrected form
-  (verified erratum EID 6268: the original had a wrong message-length field
-  and was missing the required PASSWORD-ALGORITHM attribute).
-- **State-machine integration**: `TurnClient` is driven with canned server
-  datagrams and a `FakeClock` — Allocate success/401-reauth/300-alternate/
-  timeout, Refresh+Delete, CreatePermission success+440, ChannelBind,
-  Send/Data, ChannelData send+receive, and the permission/channel/
-  allocation refresh/expiry timers.
-- **TURN server integration**: `TurnServerAgent` is driven with canned client
-  messages, a fake relay adapter (records `ServerAction`s, replays
-  `TurnServerEvent`s), and a fake clock — Allocate success with
-  XOR-RELAYED-ADDRESS + deferred relay bind, 437/440/441/442/443/486/508,
-  CreatePermission/ChannelBind, Send indication → SendToPeer, ChannelData,
-  peer Data indication / ChannelData relay, retransmission idempotency,
-  401/441 long-term auth, and allocation/permission expiry.
-- **Loopback integration**: `stun_loopback_test` runs the blocking-UDP STUN
-  server in a thread and a Binding client in the main thread over real
-  loopback UDP with OpenSSL crypto, asserting the server-reflexive address
-  matches the client's local address. Registered with ctest under
-  `-DSTT_BUILD_EXAMPLES=ON`.
-- **Crypto vectors**: HMAC-SHA1 (RFC 2202), HMAC-SHA256 (RFC 4231), SHA-256,
-  MD5, CRC-32 (`0xCBF43926`) verified against OpenSSL.
+Consuming via CMake `find_package`:
 
-## Quick example
+```cmake
+find_package(stt CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE stt::stun stt::turn stt::crypto::openssl)
+```
 
-Decode a STUN Binding request and read its USERNAME:
+## Usage
+
+### Decode / encode a STUN message
 
 ```cpp
 #include "stt/stun/codec.hpp"
@@ -209,7 +212,39 @@ if (r) {
 }
 ```
 
-Drive a TURN client (sans-IO; adapter calls handle_*/poll_*):
+### STUN Binding client over blocking UDP
+
+`examples/stun_binding_client.cpp` resolves a server, runs one Binding transaction
+(with FINGERPRINT) over the blocking-UDP loop, and prints the server-reflexive address:
+
+```sh
+./build/examples/stun_binding_client stun.l.google.com 19302   # -> srflx = <your-addr>:<port>
+```
+
+The sans-IO core + adapter split:
+
+```cpp
+stt::stun::StunClientTransaction<> client;
+stt::stun::StunClientCmd cmd;
+cmd.server = server_addr;
+cmd.fingerprint = true;
+client.handle_write(std::move(cmd));
+// run_blocking_client() drains client.poll_write() -> sendto(server),
+// waits for a response -> client.handle_read(), retransmits on timeout,
+// and returns the final StunClientEvent (Success/Error/AlternateServer/Timeout).
+```
+
+### STUN Binding server over blocking UDP
+
+`examples/stun_server.cpp` binds a UDP port and answers Binding requests with
+XOR-MAPPED-ADDRESS (idempotent via the agent's 40 s transaction cache):
+
+```sh
+./build/examples/stun_server 3478 &
+./build/examples/stun_binding_client 127.0.0.1 3478   # -> srflx = 127.0.0.1:<port>
+```
+
+### TURN client (sans-IO; adapter drives handle_*/poll_*)
 
 ```cpp
 stt::turn::TurnClient<> tc{server_addr, creds};
@@ -220,31 +255,90 @@ tc.handle_write({.kind = stt::turn::TurnClientCmd::Kind::Allocate});
 // adapter drains tc.poll_read() -> Allocated event with relayed/srflx/lifetime
 ```
 
+### TURN server (sans-IO; adapter executes ServerActions)
+
+```cpp
+stt::turn::TurnServerAgent<> server{&creds};
+// adapter reads a client datagram -> server.handle_read({from, bytes})
+// adapter drains server.poll_write() -> sendto(client)   (responses)
+// adapter drains server.poll_read()  -> execute ServerAction (AllocateRelaySocket,
+//   InstallPermission, BindChannel, SendToPeer, FreeRelaySocket, ...)
+// adapter feeds results back -> server.handle_event(RelaySocketBound{...})
+```
+
+### STUN URI + DNS discovery
+
+```cpp
+auto uri = stt::stun::parse_stun_uri("stun:stun.example.org").value();
+// uri.host == "stun.example.org", uri.port == 3478, uri.secure == false
+
+stt::stun::StunDiscovery discovery;
+discovery.handle_write({stt::stun::StunDiscoveryCmd::Kind::Start, uri});
+// adapter polls discovery.poll_event() -> ResolveRequest{uri}, resolves it via a
+// DnsResolver (getaddrinfo / SRV), and pushes back:
+discovery.handle_read({{resolved_addr}, stt::core::Error{}});
+auto out = discovery.poll_read();   // -> Discovered{addresses}
+```
+
+## Testing
+
+Sans-IO makes the protocol logic trivially testable, so tests are first-class and run
+with no sockets under a fake clock:
+
+- **Codec round-trips**: `encode(decode(x)) == x` across the attribute set and both
+  address families.
+- **RFC conformance vectors**: RFC 5769 (STUN) and RFC 8489 Appendix B.1 (long-term auth
+  with MESSAGE-INTEGRITY-SHA256 + USERHASH) decoded and re-encoded byte-exact. The B.1
+  vector uses the erratum-corrected form (verified erratum EID 6268: the original had a
+  wrong message-length field and was missing the required PASSWORD-ALGORITHM attribute).
+- **State-machine integration**: `TurnClient` driven with canned server datagrams and a
+  fake clock — Allocate success/401-reauth/300-alternate/timeout, Refresh+Delete,
+  CreatePermission success+440, ChannelBind, Send/Data, ChannelData send+receive, and
+  the permission/channel/allocation refresh/expiry timers.
+- **TURN server integration**: `TurnServerAgent` driven with canned client messages, a
+  fake relay adapter (records `ServerAction`s, replays `TurnServerEvent`s), and a fake
+  clock — Allocate success with XOR-RELAYED-ADDRESS + deferred relay bind,
+  437/440/441/442/443/486/508, CreatePermission/ChannelBind, Send indication →
+  SendToPeer, ChannelData, peer Data indication / ChannelData relay, retransmission
+  idempotency, 401/441 long-term auth, and allocation/permission expiry.
+- **STUN URI + discovery**: parser cases and the `StunDiscovery` machine driven with a
+  `FakeDnsResolver`.
+- **Loopback integration**: `stun_loopback_test` runs the blocking-UDP STUN server in a
+  thread and a Binding client in the main thread over real loopback UDP with OpenSSL
+  crypto, asserting the server-reflexive address matches the client's local address.
+- **Crypto vectors**: HMAC-SHA1 (RFC 2202), HMAC-SHA256 (RFC 4231), SHA-256, MD5,
+  CRC-32 (`0xCBF43926`) verified against OpenSSL.
+- **Fuzz**: libFuzzer on `stun::decode`, `turn::decode`, and `turn::decode_channel_data`
+  to ensure no panics/OOB on arbitrary input (mirrors the RFC's "silently discard"
+  requirement).
+
+10 ctest entries pass on GCC 13.3 and Clang 17 under `-Wall -Wextra -Wpedantic -Werror`;
+the Clang build adds 3 fuzz regression runs (13 total). An ASan+UBSan build is green with
+no sanitizer trips. clang-format and clang-tidy are clean.
+
 ## Conformance notes
 
-- **MESSAGE-INTEGRITY** (HMAC-SHA1) and **FINGERPRINT** (CRC-32 ⊕
-  `0x5354554E`) are computed over `[0, attr_start)` excluding the
-  attribute's own TLV header, with the message length field patched to point
-  to the end of the attribute and clamped to `0xFFFF` (RFC 8489 §9.2.3).
-- **MESSAGE-INTEGRITY-SHA256** uses the body-length (excluding the 20-byte
-  header) convention, confirmed against the erratum-corrected RFC 8489 B.1
-  vector.
-- **PASSWORD-ALGORITHM** value is 4 bytes (algorithm + reserved) per RFC 8489
-  §14.12 — a detail the original B.1 vector got wrong.
+- **MESSAGE-INTEGRITY** (HMAC-SHA1) and **FINGERPRINT** (CRC-32 ⊕ `0x5354554E`) are
+  computed over `[0, attr_start)` excluding the attribute's own TLV header, with the
+  message length field patched to point to the end of the attribute and clamped to
+  `0xFFFF` (RFC 8489 §9.2.3).
+- **MESSAGE-INTEGRITY-SHA256** uses the body-length (excluding the 20-byte header)
+  convention, confirmed against the erratum-corrected RFC 8489 B.1 vector.
+- **PASSWORD-ALGORITHM** value is 4 bytes (algorithm + reserved) per RFC 8489 §14.12 — a
+  detail the original B.1 vector got wrong.
 - **ICMP** attribute (RFC 8656 §18.13) wire layout is
-  `Reserved(2) + ICMP Type(1) + ICMP Code(1) + Error Data(var)` — the
-  byte order was caught by a full-text RFC read, not by self-consistent
-  round-trip tests alone.
+  `Reserved(2) + ICMP Type(1) + ICMP Code(1) + Error Data(var)` — the byte order was
+  caught by a full-text RFC read, not by self-consistent round-trip tests alone.
 - **TransportAddress** has `operator<=>` so it can key the permissions map.
 
 ## Milestones
 
-- M0 core + crypto interface — done
-- M1 STUN codec + auth — done
-- M3-prereq TURN message structures + codec — done
-- M3 TURN client state machine — done
+- **M0** core + crypto interface — done
+- **M1** STUN codec + auth (RFC 8489) — done
 - **M2** STUN client + server state machines + blocking-UDP transport adapter & examples — done
-- **M2.5** STUN URI parsing + sans-IO DNS discovery interface — done
+- **M2.5** STUN URI parsing + sans-IO DNS discovery interface (RFC 7064) — done
+- **M3-prereq** TURN message structures + codec (RFC 8656) — done
+- **M3** TURN client state machine (RFC 8656) — done
 - **M4** TURN server state machine (RFC 8656) — done
 - **M5** hardening — fuzz + sanitizers + clang-tidy + packaging — done
 
