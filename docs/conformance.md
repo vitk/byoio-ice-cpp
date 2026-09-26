@@ -90,3 +90,4 @@ unit/integration tests; gaps are noted explicitly.
 | Code coverage instrumentation + report (`-DSTT_COVERAGE=ON`, `stt-coverage` target) | covered |
 | CMake install + pkg-config (`stt.pc`) | covered |
 | Blocking-UDP transport adapter + loopback integration test | covered (M2) |
+| coturn interop test (full TURN lifecycle against a real coturn server) | covered |
