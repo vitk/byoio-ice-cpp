@@ -7,18 +7,18 @@
 #include <vector>
 
 #include "doctest.h"
-#include "stt/core/bytes.hpp"
-#include "stt/core/transport_address.hpp"
-#include "stt/stun/attr.hpp"
-#include "stt/stun/codec.hpp"
-#include "stt/stun/message.hpp"
-#include "stt/turn/attr.hpp"
-#include "stt/turn/client.hpp"
-#include "stt/turn/codec.hpp"
+#include "byoio/core/bytes.hpp"
+#include "byoio/core/transport_address.hpp"
+#include "byoio/stun/attr.hpp"
+#include "byoio/stun/codec.hpp"
+#include "byoio/stun/message.hpp"
+#include "byoio/turn/attr.hpp"
+#include "byoio/turn/client.hpp"
+#include "byoio/turn/codec.hpp"
 
-using namespace stt::core;
-using namespace stt::stun;
-using namespace stt::turn;
+using namespace byoio::core;
+using namespace byoio::stun;
+using namespace byoio::turn;
 
 namespace {
 
@@ -48,10 +48,10 @@ public:
     std::array<std::byte, 16> md5(ByteSpan) const noexcept { return {}; }
     std::uint32_t crc32(ByteSpan) const noexcept { return 0; }
 };
-static_assert(stt::crypto::CryptoProvider<StubCrypto>);
+static_assert(byoio::crypto::CryptoProvider<StubCrypto>);
 
 using Client = TurnClient<StubCrypto>;
-static_assert(stt::core::Protocol<Client, RawDatagram, TurnClientCmd, TurnClientSignal>);
+static_assert(byoio::core::Protocol<Client, RawDatagram, TurnClientCmd, TurnClientSignal>);
 
 TransportAddress server = TransportAddress::ipv4({198, 51, 100, 1}, 3478);
 const Client::Credentials creds{"alice", "example.org", "secret", ""};
@@ -133,7 +133,7 @@ Bytes make_alloc_success(TxnId txn, TransportAddress relayed, TransportAddress s
     m.attrs.push_back({kAttrXorRelayedAddress, TurnAttrValue{XorRelayedAddress{relayed}}});
     m.attrs.push_back(shared_attr(kAttrXorMappedAddress, AttrValue{XorMappedAddr{srflx}}));
     m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{lifetime}}});
-    return stt::turn::encode(m);
+    return byoio::turn::encode(m);
 }
 
 // Build a canned error response with the given transaction id and error code.
@@ -150,7 +150,7 @@ Bytes make_error(TxnId txn, std::uint16_t method, std::uint16_t code, std::strin
     if (!nonce.empty()) {
         m.attrs.push_back(shared_attr(kAttrNonce, AttrValue{TextAttr{nonce}}));
     }
-    return stt::turn::encode(m);
+    return byoio::turn::encode(m);
 }
 
 // Build a canned CreatePermission success response (no attrs).
@@ -159,7 +159,7 @@ Bytes make_createperm_success(TxnId txn) {
     m.method = kMethodCreatePermission;
     m.cls = MsgClass::Success;
     m.txn_id = txn;
-    return stt::turn::encode(m);
+    return byoio::turn::encode(m);
 }
 
 // Build a canned ChannelBind success response.
@@ -168,7 +168,7 @@ Bytes make_channelbind_success(TxnId txn) {
     m.method = kMethodChannelBind;
     m.cls = MsgClass::Success;
     m.txn_id = txn;
-    return stt::turn::encode(m);
+    return byoio::turn::encode(m);
 }
 
 // Build a canned Data indication.
@@ -179,7 +179,7 @@ Bytes make_data_indication(TxnId txn, TransportAddress peer, Bytes data) {
     m.txn_id = txn;
     m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{peer}}});
     m.attrs.push_back({kAttrData, TurnAttrValue{Data{data}}});
-    return stt::turn::encode(m);
+    return byoio::turn::encode(m);
 }
 
 // Build canned ChannelData bytes.
@@ -187,12 +187,12 @@ Bytes make_channel_data(std::uint16_t channel, Bytes data) {
     ChannelData cd;
     cd.channel = channel;
     cd.data = std::move(data);
-    return stt::turn::encode_channel_data(cd);
+    return byoio::turn::encode_channel_data(cd);
 }
 
 // Extract the transaction id from a STUN-formatted request (for correlating responses).
 TxnId txn_of(ByteSpan bytes) {
-    auto r = stt::turn::decode(bytes);
+    auto r = byoio::turn::decode(bytes);
     REQUIRE(r);
     return r.value().txn_id;
 }
@@ -249,7 +249,7 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         // until the 401 challenge.  Sending MESSAGE-INTEGRITY here would make a
         // real server reject with 400 instead of challenging with 401.
         {
-            auto r = stt::turn::decode(to_span(out.bytes));
+            auto r = byoio::turn::decode(to_span(out.bytes));
             REQUIRE(r);
             const auto& m = r.value();
             CHECK(!has_attr(m, kAttrUsername));
@@ -270,7 +270,7 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         // The re-issued Allocate must carry bare USERNAME (RFC 5389 §15.4),
         // REALM, NONCE, and MESSAGE-INTEGRITY.
         {
-            auto r = stt::turn::decode(to_span(out2.bytes));
+            auto r = byoio::turn::decode(to_span(out2.bytes));
             REQUIRE(r);
             const auto& m = r.value();
             CHECK(text_attr_of(m, kAttrUsername) == "alice");
@@ -302,8 +302,8 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         m.cls = MsgClass::Error;
         m.txn_id = txn;
         m.attrs.push_back(shared_attr(kAttrErrorCode, AttrValue{ErrorCode{300, "Try Alternate"}}));
-        m.attrs.push_back(shared_attr(stt::stun::kAttrAlternateServer, AttrValue{MappedAddr{alt}}));
-        h.deliver(stt::turn::encode(m));
+        m.attrs.push_back(shared_attr(byoio::stun::kAttrAlternateServer, AttrValue{MappedAddr{alt}}));
+        h.deliver(byoio::turn::encode(m));
 
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
@@ -365,7 +365,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
             m.cls = MsgClass::Success;
             m.txn_id = txn2;
             m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{1800}}});
-            return stt::turn::encode(m);
+            return byoio::turn::encode(m);
         }());
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
@@ -392,7 +392,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
             m.cls = MsgClass::Success;
             m.txn_id = txn2;
             m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{0}}});
-            return stt::turn::encode(m);
+            return byoio::turn::encode(m);
         }());
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
@@ -484,7 +484,7 @@ TEST_SUITE("TurnClient sans-IO: data send and receive") {
         TransportAddress peer = TransportAddress::ipv4({203, 0, 113, 9}, 9000);
         h.send(make_cmd(TurnClientCmd::Kind::SendTo, peer, 0, from_hex("deadbeef")));
         const auto o = h.drain_one();
-        auto r = stt::turn::decode(to_span(o.bytes));
+        auto r = byoio::turn::decode(to_span(o.bytes));
         REQUIRE(r);
         CHECK(r.value().method == kMethodSend);
         CHECK(r.value().cls == MsgClass::Indication);
@@ -510,8 +510,8 @@ TEST_SUITE("TurnClient sans-IO: data send and receive") {
 
         h.send(make_cmd(TurnClientCmd::Kind::SendDataChannel, peer, 0x4100, from_hex("cafebabe")));
         const auto o = h.drain_one();
-        CHECK(stt::turn::is_channel_data(to_span(o.bytes)));
-        auto cd = stt::turn::decode_channel_data(to_span(o.bytes));
+        CHECK(byoio::turn::is_channel_data(to_span(o.bytes)));
+        auto cd = byoio::turn::decode_channel_data(to_span(o.bytes));
         REQUIRE(cd);
         CHECK(cd.value().channel == 0x4100);
         CHECK(cd.value().data == from_hex("cafebabe"));
@@ -611,7 +611,7 @@ TEST_SUITE("TurnClient sans-IO: retransmission and timers") {
         // Advance 240s: permission refresh should fire.
         h.advance(std::chrono::seconds(240));
         const auto out3 = h.drain_one();
-        auto r = stt::turn::decode(to_span(out3.bytes));
+        auto r = byoio::turn::decode(to_span(out3.bytes));
         REQUIRE(r);
         CHECK(r.value().method == kMethodCreatePermission);
     }
@@ -629,7 +629,7 @@ TEST_SUITE("TurnClient sans-IO: retransmission and timers") {
         // Advance 540s (600-60): allocation refresh should fire.
         h.advance(std::chrono::seconds(540));
         const auto out2 = h.drain_one();
-        auto r = stt::turn::decode(to_span(out2.bytes));
+        auto r = byoio::turn::decode(to_span(out2.bytes));
         REQUIRE(r);
         CHECK(r.value().method == kMethodRefresh);
     }
@@ -709,7 +709,7 @@ TEST_SUITE("TurnClient sans-IO: 438 Stale Nonce and lifecycle edges") {
         h.advance(std::chrono::seconds(540));
         bool found_channel_bind = false;
         while (auto o = h.tc.poll_write()) {
-            auto r = stt::turn::decode(to_span(o->bytes));
+            auto r = byoio::turn::decode(to_span(o->bytes));
             if (r && r.value().method == kMethodChannelBind) found_channel_bind = true;
         }
         CHECK(found_channel_bind);
@@ -764,7 +764,7 @@ TEST_SUITE("TurnClient sans-IO: 438 Stale Nonce and lifecycle edges") {
         h.send(make_cmd(TurnClientCmd::Kind::Allocate, {}, 0, {}, 300, kFamilyIpv4,
                         0x0123456789ABCDEFULL));
         const auto out = h.drain_one();
-        auto r = stt::turn::decode(to_span(out.bytes));
+        auto r = byoio::turn::decode(to_span(out.bytes));
         REQUIRE(r);
         bool has_family = false, has_lifetime = false, has_token = false;
         for (const auto& a : r.value().attrs) {

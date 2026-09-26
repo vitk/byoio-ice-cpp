@@ -3,7 +3,7 @@
 //
 // Usage: stun-binding-client <host> <port> [family=4|6]
 //
-// A thin adapter over stt::stun::StunClientTransaction: resolve the server,
+// A thin adapter over byoio::stun::StunClientTransaction: resolve the server,
 // open a UDP socket, run one Binding transaction (with FINGERPRINT) over the
 // blocking-UDP loop, and print the result.  No protocol logic here — the
 // state machine owns retransmission, response correlation, and decoding.
@@ -14,13 +14,13 @@
 #include <string>
 #include <string_view>
 
-#include "stt/core/transport_address.hpp"
-#include "stt/stun/client.hpp"
-#include "stt/transport/blocking_udp.hpp"
+#include "byoio/core/transport_address.hpp"
+#include "byoio/stun/client.hpp"
+#include "byoio/transport/blocking_udp.hpp"
 
-using namespace stt::core;
-using namespace stt::stun;
-using namespace stt::transport;
+using namespace byoio::core;
+using namespace byoio::stun;
+using namespace byoio::transport;
 
 int main(int argc, char** argv) {
     if (argc < 3) {

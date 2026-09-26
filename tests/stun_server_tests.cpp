@@ -8,19 +8,19 @@
 #include <vector>
 
 #include "doctest.h"
-#include "stt/core/bytes.hpp"
-#include "stt/core/transport_address.hpp"
-#include "stt/crypto/openssl_crypto.hpp"
-#include "stt/stun/attr.hpp"
-#include "stt/stun/auth.hpp"
-#include "stt/stun/codec.hpp"
-#include "stt/stun/integrity.hpp"
-#include "stt/stun/message.hpp"
-#include "stt/stun/retx.hpp"
-#include "stt/stun/server.hpp"
+#include "byoio/core/bytes.hpp"
+#include "byoio/core/transport_address.hpp"
+#include "byoio/crypto/openssl_crypto.hpp"
+#include "byoio/stun/attr.hpp"
+#include "byoio/stun/auth.hpp"
+#include "byoio/stun/codec.hpp"
+#include "byoio/stun/integrity.hpp"
+#include "byoio/stun/message.hpp"
+#include "byoio/stun/retx.hpp"
+#include "byoio/stun/server.hpp"
 
-using namespace stt::core;
-using namespace stt::stun;
+using namespace byoio::core;
+using namespace byoio::stun;
 
 namespace {
 
@@ -48,7 +48,7 @@ public:
     std::array<std::byte, 16> md5(ByteSpan) const noexcept { return {}; }
     std::uint32_t crc32(ByteSpan) const noexcept { return 0; }
 };
-static_assert(stt::crypto::CryptoProvider<StubCrypto>);
+static_assert(byoio::crypto::CryptoProvider<StubCrypto>);
 
 using Server = StunServerAgent<StubCrypto>;
 
@@ -112,7 +112,7 @@ Bytes make_binding_request_unknown_attr(TxnId txn, std::uint16_t attr_type) {
 
 // ---- Long-term auth / MESSAGE-INTEGRITY mirroring (real OpenSSLCrypto) ----
 
-using RealServer = StunServerAgent<stt::crypto::OpenSSLCrypto>;
+using RealServer = StunServerAgent<byoio::crypto::OpenSSLCrypto>;
 
 struct RealTestAccess {
     static void set_now(TimePoint t) { RealServer::now() = t; }
@@ -124,7 +124,7 @@ public:
     [[nodiscard]] std::optional<Bytes> long_term_key(std::string_view username,
                                                      std::string_view realm) const override {
         if (username == "alice:example.org") {
-            stt::crypto::OpenSSLCrypto crypto;
+            byoio::crypto::OpenSSLCrypto crypto;
             return long_term_key_md5("alice", realm, "secret", crypto);
         }
         return std::nullopt;
@@ -142,7 +142,7 @@ Bytes make_authed_binding_request(TxnId txn, std::string_view username, std::str
     m.attrs.push_back({kAttrRealm, TextAttr{std::string{realm}}});
     m.attrs.push_back({kAttrNonce, TextAttr{std::string{nonce}}});
     Bytes enc = encode(m);
-    stt::crypto::OpenSSLCrypto crypto;
+    byoio::crypto::OpenSSLCrypto crypto;
     auto key = long_term_key_md5(username, realm, password, crypto);
     (void)add_message_integrity(enc, to_span(key), crypto);
     return enc;
@@ -301,7 +301,7 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
         CHECK(resp.cls == MsgClass::Success);
         CHECK(has_integrity(resp));
         // Verify the mirrored integrity with the same ha1 key.
-        stt::crypto::OpenSSLCrypto crypto;
+        byoio::crypto::OpenSSLCrypto crypto;
         auto key = long_term_key_md5("alice", "example.org", "secret", crypto);
         auto v = verify_message_integrity(to_span(o->bytes), to_span(key), crypto);
         REQUIRE(v.has_value());

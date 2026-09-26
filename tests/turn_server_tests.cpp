@@ -8,19 +8,19 @@
 #include <vector>
 
 #include "doctest.h"
-#include "stt/core/bytes.hpp"
-#include "stt/core/transport_address.hpp"
-#include "stt/stun/attr.hpp"
-#include "stt/stun/codec.hpp"
-#include "stt/stun/integrity.hpp"
-#include "stt/stun/message.hpp"
-#include "stt/turn/attr.hpp"
-#include "stt/turn/codec.hpp"
-#include "stt/turn/server.hpp"
+#include "byoio/core/bytes.hpp"
+#include "byoio/core/transport_address.hpp"
+#include "byoio/stun/attr.hpp"
+#include "byoio/stun/codec.hpp"
+#include "byoio/stun/integrity.hpp"
+#include "byoio/stun/message.hpp"
+#include "byoio/turn/attr.hpp"
+#include "byoio/turn/codec.hpp"
+#include "byoio/turn/server.hpp"
 
-using namespace stt::core;
-using namespace stt::stun;
-using namespace stt::turn;
+using namespace byoio::core;
+using namespace byoio::stun;
+using namespace byoio::turn;
 
 namespace {
 
@@ -50,10 +50,10 @@ public:
     std::array<std::byte, 16> md5(ByteSpan) const noexcept { return {}; }
     std::uint32_t crc32(ByteSpan) const noexcept { return 0; }
 };
-static_assert(stt::crypto::CryptoProvider<StubCrypto>);
+static_assert(byoio::crypto::CryptoProvider<StubCrypto>);
 
 using Server = TurnServerAgent<StubCrypto>;
-static_assert(stt::core::Protocol<Server, TurnServerDatagram, std::monostate, TurnServerEvent>);
+static_assert(byoio::core::Protocol<Server, TurnServerDatagram, std::monostate, TurnServerEvent>);
 
 // Test access to the injectable clock.
 struct TestAccess {
@@ -89,7 +89,7 @@ Bytes make_allocate(TxnId txn, std::uint8_t proto = kProtoUdp,
         m.attrs.push_back(
             {kAttrRequestedAddressFamily, TurnAttrValue{RequestedAddressFamily{*family}}});
     }
-    return stt::turn::encode(m);
+    return byoio::turn::encode(m);
 }
 
 Bytes make_refresh(TxnId txn, std::uint32_t lifetime) {
@@ -98,7 +98,7 @@ Bytes make_refresh(TxnId txn, std::uint32_t lifetime) {
     m.cls = MsgClass::Request;
     m.txn_id = txn;
     m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{lifetime}}});
-    return stt::turn::encode(m);
+    return byoio::turn::encode(m);
 }
 
 Bytes make_create_permission(TxnId txn, TransportAddress p) {
@@ -107,7 +107,7 @@ Bytes make_create_permission(TxnId txn, TransportAddress p) {
     m.cls = MsgClass::Request;
     m.txn_id = txn;
     m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{p}}});
-    return stt::turn::encode(m);
+    return byoio::turn::encode(m);
 }
 
 Bytes make_channel_bind(TxnId txn, std::uint16_t channel, TransportAddress p) {
@@ -117,7 +117,7 @@ Bytes make_channel_bind(TxnId txn, std::uint16_t channel, TransportAddress p) {
     m.txn_id = txn;
     m.attrs.push_back({kAttrChannelNumber, TurnAttrValue{ChannelNumber{channel}}});
     m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{p}}});
-    return stt::turn::encode(m);
+    return byoio::turn::encode(m);
 }
 
 Bytes make_send_indication(TxnId txn, TransportAddress p, Bytes data) {
@@ -127,14 +127,14 @@ Bytes make_send_indication(TxnId txn, TransportAddress p, Bytes data) {
     m.txn_id = txn;
     m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{p}}});
     m.attrs.push_back({kAttrData, TurnAttrValue{Data{data}}});
-    return stt::turn::encode(m);
+    return byoio::turn::encode(m);
 }
 
 Bytes make_channel_data_msg(std::uint16_t channel, Bytes data) {
     ChannelData cd;
     cd.channel = channel;
     cd.data = std::move(data);
-    return stt::turn::encode_channel_data(cd);
+    return byoio::turn::encode_channel_data(cd);
 }
 
 // A CreatePermission request with no XOR-PEER-ADDRESS (malformed).
@@ -143,7 +143,7 @@ Bytes make_create_permission_no_peer(TxnId txn) {
     m.method = kMethodCreatePermission;
     m.cls = MsgClass::Request;
     m.txn_id = txn;
-    return stt::turn::encode(m);
+    return byoio::turn::encode(m);
 }
 
 // A request with an unrecognized method (hits the dispatch default -> 400).
@@ -152,7 +152,7 @@ Bytes make_unknown_method_request(TxnId txn) {
     m.method = 0x0001;  // Binding — valid STUN, not handled by the TURN server
     m.cls = MsgClass::Request;
     m.txn_id = txn;
-    return stt::turn::encode(m);
+    return byoio::turn::encode(m);
 }
 
 // A Data indication from the client (method=Data, cls=Indication).  The server
@@ -162,7 +162,7 @@ Bytes make_data_indication_from_client(TxnId txn) {
     m.method = kMethodData;
     m.cls = MsgClass::Indication;
     m.txn_id = txn;
-    return stt::turn::encode(m);
+    return byoio::turn::encode(m);
 }
 
 // A Send indication with no XOR-PEER-ADDRESS.
@@ -172,7 +172,7 @@ Bytes make_send_no_peer(TxnId txn, Bytes data) {
     m.cls = MsgClass::Indication;
     m.txn_id = txn;
     m.attrs.push_back({kAttrData, TurnAttrValue{Data{data}}});
-    return stt::turn::encode(m);
+    return byoio::turn::encode(m);
 }
 
 // A Send indication with a peer but empty DATA.
@@ -182,7 +182,7 @@ Bytes make_send_empty_data(TxnId txn, TransportAddress p) {
     m.cls = MsgClass::Indication;
     m.txn_id = txn;
     m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{p}}});
-    return stt::turn::encode(m);
+    return byoio::turn::encode(m);
 }
 
 // An integrity-protected Allocate (long-term creds).  `key` is the ha1 the
@@ -198,7 +198,7 @@ Bytes make_authed_allocate(TxnId txn, std::string username, std::string realm, s
     m.attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{std::move(username)}}));
     m.attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{std::move(realm)}}));
     m.attrs.push_back(shared_attr(kAttrNonce, AttrValue{TextAttr{std::move(nonce)}}));
-    Bytes enc = stt::turn::encode(m);
+    Bytes enc = byoio::turn::encode(m);
     (void)add_message_integrity(enc, key, crypto);
     return enc;
 }
@@ -206,7 +206,7 @@ Bytes make_authed_allocate(TxnId txn, std::string username, std::string realm, s
 // ---- response inspection ----
 
 TurnMessage decode_resp(ByteSpan b) {
-    auto r = stt::turn::decode(b);
+    auto r = byoio::turn::decode(b);
     REQUIRE(r);
     return r.value();
 }
@@ -661,8 +661,8 @@ TEST_SUITE("TurnServerAgent: peer -> client data") {
 
         h.peer_datagram(relayed, peer, from_hex("cafebabe"));
         const auto out = h.drain_one();
-        CHECK(stt::turn::is_channel_data(to_span(out.bytes)));
-        auto cd = stt::turn::decode_channel_data(to_span(out.bytes));
+        CHECK(byoio::turn::is_channel_data(to_span(out.bytes)));
+        auto cd = byoio::turn::decode_channel_data(to_span(out.bytes));
         REQUIRE(cd);
         CHECK(cd.value().channel == 0x4100);
         CHECK(cd.value().data == from_hex("cafebabe"));

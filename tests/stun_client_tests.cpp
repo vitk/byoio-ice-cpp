@@ -8,16 +8,16 @@
 #include <vector>
 
 #include "doctest.h"
-#include "stt/core/bytes.hpp"
-#include "stt/core/transport_address.hpp"
-#include "stt/stun/attr.hpp"
-#include "stt/stun/client.hpp"
-#include "stt/stun/codec.hpp"
-#include "stt/stun/message.hpp"
-#include "stt/stun/retx.hpp"
+#include "byoio/core/bytes.hpp"
+#include "byoio/core/transport_address.hpp"
+#include "byoio/stun/attr.hpp"
+#include "byoio/stun/client.hpp"
+#include "byoio/stun/codec.hpp"
+#include "byoio/stun/message.hpp"
+#include "byoio/stun/retx.hpp"
 
-using namespace stt::core;
-using namespace stt::stun;
+using namespace byoio::core;
+using namespace byoio::stun;
 
 namespace {
 
@@ -30,7 +30,7 @@ public:
     std::array<std::byte, 16> md5(ByteSpan) const noexcept { return {}; }
     std::uint32_t crc32(ByteSpan) const noexcept { return 0; }
 };
-static_assert(stt::crypto::CryptoProvider<StubCrypto>);
+static_assert(byoio::crypto::CryptoProvider<StubCrypto>);
 
 using Client = StunClientTransaction<StubCrypto>;
 static_assert(Protocol<Client, RawDatagram, StunClientCmd, std::monostate>);

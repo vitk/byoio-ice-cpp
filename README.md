@@ -1,4 +1,4 @@
-# stunturn-cpp
+# byoio-ice-cpp
 
 A sans-IO implementation of **STUN** (RFC 8489) and **TURN** (RFC 8656) in modern C++20,
 built on the sans-IO protocol pattern from [webrtc-rs/sansio](https://github.com/webrtc-rs/sansio).
@@ -40,7 +40,7 @@ duplicating it.
   socket bind.
 - **Pluggable crypto**: `CryptoProvider` concept (HMAC-SHA1/SHA256, SHA-256, MD5,
   CRC-32); `OpenSSLCrypto` default backend, `NullCrypto`/stub for tests.
-- **Blocking-UDP adapter + examples**: `stt::transport` ships a header-only blocking
+- **Blocking-UDP adapter + examples**: `byoio::transport` ships a header-only blocking
   UDP adapter and example STUN client/server plus a loopback integration test.
 - **Hardening**: libFuzzer targets, ASan/UBSan build option, clang-tidy config, CMake
   install + pkg-config.
@@ -48,7 +48,7 @@ duplicating it.
 ## Sans-IO
 
 Protocol logic is a pure state machine: push bytes/events in, poll bytes/events out —
-no sockets, threads, or async runtime. The `stt::core::Protocol` concept mirrors
+no sockets, threads, or async runtime. The `byoio::core::Protocol` concept mirrors
 sansio's `Protocol<Rin, Win, Ein>` trait; I/O is provided by a separate, swappable
 adapter that runs the loop:
 
@@ -82,12 +82,12 @@ unambiguous.
 ```mermaid
 flowchart LR
   subgraph "sans-IO core (no sockets)"
-    CORE["stt::core<br/>Protocol concept, result/Error,<br/>Cursor/Writer, TransportAddress, Clock"]
-    CRYPTO["stt::crypto<br/>CryptoProvider concept<br/>NullCrypto · OpenSSLCrypto"]
+    CORE["byoio::core<br/>Protocol concept, result/Error,<br/>Cursor/Writer, TransportAddress, Clock"]
+    CRYPTO["byoio::crypto<br/>CryptoProvider concept<br/>NullCrypto · OpenSSLCrypto"]
   end
   subgraph "protocol layers"
-    STUN["stt::stun<br/>RFC 8489<br/>codec + auth + demux + URI/discovery"]
-    TURN["stt::turn<br/>RFC 8656<br/>codec + TurnClient + TurnServer"]
+    STUN["byoio::stun<br/>RFC 8489<br/>codec + auth + demux + URI/discovery"]
+    TURN["byoio::turn<br/>RFC 8656<br/>codec + TurnClient + TurnServer"]
   end
   CORE --> CRYPTO
   CRYPTO --> STUN
@@ -100,22 +100,22 @@ flowchart LR
 ```
 
 Dependencies flow `core` ← `crypto` ← `stun` ← `turn`; nothing in core or the protocol
-layers includes OS socket headers — all I/O is an adapter concern. `stt::transport` is a
+layers includes OS socket headers — all I/O is an adapter concern. `byoio::transport` is a
 header-only blocking-UDP adapter that depends on the protocol layers but nothing depends
 on it.
 
 ## Namespaces
 
-All code lives under the `stt::` root namespace (short for **STUN/TURN**). The
-namespaces mirror the dependency layers:
+All code lives under the `byoio::` root namespace (short for **B**ring **Y**our **O**wn **I**/**O**,
+the sans-IO design principle this library follows). The namespaces mirror the dependency layers:
 
 | Namespace | Role |
 | --- | --- |
-| `stt::core` | Sans-IO primitives: `Protocol` concept, `result`/`Error`, byte spans, bounds-checked `Cursor`/`Writer`, big-endian codec, `TransportAddress`, `Clock` |
-| `stt::crypto` | `CryptoProvider` concept (HMAC-SHA1/SHA256, SHA-256, MD5, CRC-32); `NullCrypto` for tests, `OpenSSLCrypto` default backend |
-| `stt::stun` | STUN (RFC 8489): message/attribute codec, message-type encoding, MESSAGE-INTEGRITY / -SHA256 / FINGERPRINT, short- and long-term auth key derivation, RFC 7983 demux, `stun:`/`stuns:` URI parsing + sans-IO `StunDiscovery`/`DnsResolver` |
-| `stt::turn` | TURN (RFC 8656): message + attribute codec, ChannelData framing, and the sans-IO `TurnClient` and `TurnServer` state machines (Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data; server enforces 401/437/440/441/442/443/486/508 and allocation/permission/channel expiry) |
-| `stt::transport` | Blocking-UDP I/O adapter (examples/integration only): `UdpSocket`, `TransportAddress`↔`sockaddr`, `getaddrinfo` resolve, and `run_blocking_client`/`run_blocking_server` loop drivers that run a sans-IO machine over a real socket with retransmission timers via `poll_timeout` + `poll(2)` |
+| `byoio::core` | Sans-IO primitives: `Protocol` concept, `result`/`Error`, byte spans, bounds-checked `Cursor`/`Writer`, big-endian codec, `TransportAddress`, `Clock` |
+| `byoio::crypto` | `CryptoProvider` concept (HMAC-SHA1/SHA256, SHA-256, MD5, CRC-32); `NullCrypto` for tests, `OpenSSLCrypto` default backend |
+| `byoio::stun` | STUN (RFC 8489): message/attribute codec, message-type encoding, MESSAGE-INTEGRITY / -SHA256 / FINGERPRINT, short- and long-term auth key derivation, RFC 7983 demux, `stun:`/`stuns:` URI parsing + sans-IO `StunDiscovery`/`DnsResolver` |
+| `byoio::turn` | TURN (RFC 8656): message + attribute codec, ChannelData framing, and the sans-IO `TurnClient` and `TurnServer` state machines (Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data; server enforces 401/437/440/441/442/443/486/508 and allocation/permission/channel expiry) |
+| `byoio::transport` | Blocking-UDP I/O adapter (examples/integration only): `UdpSocket`, `TransportAddress`↔`sockaddr`, `getaddrinfo` resolve, and `run_blocking_client`/`run_blocking_server` loop drivers that run a sans-IO machine over a real socket with retransmission timers via `poll_timeout` + `poll(2)` |
 
 ## Supported RFCs
 
@@ -133,29 +133,29 @@ A per-feature checklist with covered/partial/gap status lives in
 
 ## Layout
 
-- `include/stt/core/` — `Protocol` concept, `result`/`Error`, byte spans,
+- `include/byoio/core/` — `Protocol` concept, `result`/`Error`, byte spans,
   bounds-checked `Cursor`/`Writer`, big-endian codec, `TransportAddress` with
   MAPPED-ADDRESS / XOR-MAPPED-ADDRESS value codecs and `operator<=>`, `Clock`.
-- `include/stt/crypto/` — `CryptoProvider` concept, `NullCrypto` (tests),
+- `include/byoio/crypto/` — `CryptoProvider` concept, `NullCrypto` (tests),
   `OpenSSLCrypto` (default backend).
-- `include/stt/stun/` — STUN message/attribute codec, message-type encoding
+- `include/byoio/stun/` — STUN message/attribute codec, message-type encoding
   (RFC 8489 App. A), MESSAGE-INTEGRITY / -SHA256 / FINGERPRINT helpers, short- and
   long-term auth key derivation, RFC 7983 demux, `uri.hpp` (STUN URI parsing +
   `StunDiscovery`/`DnsResolver`). Exposes `decode_header` + `for_each_attr` so TURN
   reuses them.
-- `include/stt/turn/` — TURN message + attribute codec, ChannelData framing, and the
+- `include/byoio/turn/` — TURN message + attribute codec, ChannelData framing, and the
   sans-IO `TurnClient` and `TurnServer` state machines; reuses the STUN header/TLV codec.
-- `include/stt/transport/` — `blocking_udp.hpp`: the blocking-UDP adapter (`UdpSocket`,
+- `include/byoio/transport/` — `blocking_udp.hpp`: the blocking-UDP adapter (`UdpSocket`,
   address conversions, `run_blocking_client`/`run_blocking_server`).
 - `src/openssl_crypto.cpp` — OpenSSL 3.0 backend: HMAC-SHA1/SHA256 and SHA-256/MD5 via
   libcrypto, plus in-house CRC-32 (poly 0xEDB88320).
 - `tests/` — doctest unit + integration tests (doctest is vendored under `third_party/`).
 - `fuzz/` — libFuzzer targets (`stun_decode_fuzz`, `turn_decode_fuzz`,
-  `channel_data_fuzz`); gated behind `-DSTT_BUILD_FUZZ=ON` (Clang only).
+  `channel_data_fuzz`); gated behind `-DBYOIO_BUILD_FUZZ=ON` (Clang only).
 - `examples/` — blocking-UDP STUN binding client + server + a loopback integration test
   (`stun_loopback_test`), a self-contained TURN echo loopback test (`turn_echo`) that
   runs the full client+server stack with no external server, plus a coturn TURN
-  integration test (`turn_coturn_test`), all driven by `stt::transport`.
+  integration test (`turn_coturn_test`), all driven by `byoio::transport`.
 - `docs/` — `conformance.md`: the RFC conformance matrix checklist.
 
 ## Build
@@ -172,18 +172,18 @@ ctest --test-dir build --output-on-failure
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `STT_WARNINGS_AS_ERRORS` | `ON` | `-Wall -Wextra -Wpedantic -Werror` |
-| `STT_BUILD_TESTS` | `ON` | doctest unit + integration suites |
-| `STT_BUILD_EXAMPLES` | `OFF` | blocking-UDP STUN client/server + loopback test |
-| `STT_BUILD_FUZZ` | `OFF` | libFuzzer targets (Clang only; ASan+UBSan folded in) |
-| `STT_SANITIZERS` | `OFF` | whole-build ASan + UBSan |
-| `STT_COVERAGE` | `OFF` | code coverage instrumentation + `stt-coverage` report target |
-| `STT_CRYPTO` | `openssl` | crypto backend; `none` disables the OpenSSL backend |
+| `BYOIO_WARNINGS_AS_ERRORS` | `ON` | `-Wall -Wextra -Wpedantic -Werror` |
+| `BYOIO_BUILD_TESTS` | `ON` | doctest unit + integration suites |
+| `BYOIO_BUILD_EXAMPLES` | `OFF` | blocking-UDP STUN client/server + loopback test |
+| `BYOIO_BUILD_FUZZ` | `OFF` | libFuzzer targets (Clang only; ASan+UBSan folded in) |
+| `BYOIO_SANITIZERS` | `OFF` | whole-build ASan + UBSan |
+| `BYOIO_COVERAGE` | `OFF` | code coverage instrumentation + `byoio-coverage` report target |
+| `BYOIO_CRYPTO` | `openssl` | crypto backend; `none` disables the OpenSSL backend |
 
 Build and run everything (unit tests + loopback integration):
 
 ```sh
-cmake -S . -B build -DSTT_BUILD_EXAMPLES=ON
+cmake -S . -B build -DBYOIO_BUILD_EXAMPLES=ON
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
@@ -192,7 +192,7 @@ Fuzz + sanitizers (Clang):
 
 ```sh
 cmake -S . -B build-clang -DCMAKE_CXX_COMPILER=clang++ \
-      -DSTT_BUILD_FUZZ=ON -DSTT_SANITIZERS=ON
+      -DBYOIO_BUILD_FUZZ=ON -DBYOIO_SANITIZERS=ON
 cmake --build build-clang -j
 ctest --test-dir build-clang --output-on-failure   # includes short fuzz regression runs
 ```
@@ -200,9 +200,9 @@ ctest --test-dir build-clang --output-on-failure   # includes short fuzz regress
 Code coverage report (Clang source-based; GCC gcov fallback):
 
 ```sh
-cmake -S . -B build-cov -DCMAKE_CXX_COMPILER=clang++ -DSTT_COVERAGE=ON
+cmake -S . -B build-cov -DCMAKE_CXX_COMPILER=clang++ -DBYOIO_COVERAGE=ON
 cmake --build build-cov -j
-cmake --build build-cov --target stt-coverage   # ctest + llvm-profdata merge + llvm-cov report
+cmake --build build-cov --target byoio-coverage   # ctest + llvm-profdata merge + llvm-cov report
 # HTML report: build-cov/coverage-report/index.html
 ```
 
@@ -212,15 +212,15 @@ Supported toolchains: GCC 13+, Clang 17+, MSVC 2022 17.6+.
 
 ```sh
 cmake -S . -B build && cmake --build build -j
-cmake --install build          # installs headers + exported stt:: targets + stt.pc
-pkg-config --cflags --libs stt
+cmake --install build          # installs headers + exported byoio:: targets + byoio.pc
+pkg-config --cflags --libs byoio
 ```
 
 Consuming via CMake `find_package`:
 
 ```cmake
-find_package(stt CONFIG REQUIRED)
-target_link_libraries(my_app PRIVATE stt::stun stt::turn stt::crypto::openssl)
+find_package(byoio CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE byoio::stun byoio::turn byoio::crypto::openssl)
 ```
 
 ## Usage
@@ -228,10 +228,10 @@ target_link_libraries(my_app PRIVATE stt::stun stt::turn stt::crypto::openssl)
 ### Decode / encode a STUN message
 
 ```cpp
-#include "stt/stun/codec.hpp"
+#include "byoio/stun/codec.hpp"
 
 auto buf = /* 20-byte STUN datagram from the wire */;
-auto r = stt::stun::decode(stt::core::to_span(buf));
+auto r = byoio::stun::decode(byoio::core::to_span(buf));
 if (r) {
   const auto& m = r.value();
   // m.method, m.cls, m.txn_id, m.attrs ...
@@ -250,8 +250,8 @@ if (r) {
 The sans-IO core + adapter split:
 
 ```cpp
-stt::stun::StunClientTransaction<> client;
-stt::stun::StunClientCmd cmd;
+byoio::stun::StunClientTransaction<> client;
+byoio::stun::StunClientCmd cmd;
 cmd.server = server_addr;
 cmd.fingerprint = true;
 client.handle_write(std::move(cmd));
@@ -274,9 +274,9 @@ XOR-MAPPED-ADDRESS (idempotent via the agent's 40 s transaction cache):
 ### TURN client (sans-IO; adapter drives handle_*/poll_*)
 
 ```cpp
-stt::turn::TurnClient<> tc{server_addr, creds};
+byoio::turn::TurnClient<> tc{server_addr, creds};
 
-tc.handle_write({.kind = stt::turn::TurnClientCmd::Kind::Allocate});
+tc.handle_write({.kind = byoio::turn::TurnClientCmd::Kind::Allocate});
 // adapter drains tc.poll_write() -> sendto(server)
 // adapter reads response -> tc.handle_read(dg)
 // adapter drains tc.poll_read() -> Allocated event with relayed/srflx/lifetime
@@ -285,7 +285,7 @@ tc.handle_write({.kind = stt::turn::TurnClientCmd::Kind::Allocate});
 ### TURN server (sans-IO; adapter executes ServerActions)
 
 ```cpp
-stt::turn::TurnServerAgent<> server{&creds};
+byoio::turn::TurnServerAgent<> server{&creds};
 // adapter reads a client datagram -> server.handle_read({from, bytes})
 // adapter drains server.poll_write() -> sendto(client)   (responses)
 // adapter drains server.poll_read()  -> execute ServerAction (AllocateRelaySocket,
@@ -296,14 +296,14 @@ stt::turn::TurnServerAgent<> server{&creds};
 ### STUN URI + DNS discovery
 
 ```cpp
-auto uri = stt::stun::parse_stun_uri("stun:stun.example.org").value();
+auto uri = byoio::stun::parse_stun_uri("stun:stun.example.org").value();
 // uri.host == "stun.example.org", uri.port == 3478, uri.secure == false
 
-stt::stun::StunDiscovery discovery;
-discovery.handle_write({stt::stun::StunDiscoveryCmd::Kind::Start, uri});
+byoio::stun::StunDiscovery discovery;
+discovery.handle_write({byoio::stun::StunDiscoveryCmd::Kind::Start, uri});
 // adapter polls discovery.poll_event() -> ResolveRequest{uri}, resolves it via a
 // DnsResolver (getaddrinfo / SRV), and pushes back:
-discovery.handle_read({{resolved_addr}, stt::core::Error{}});
+discovery.handle_read({{resolved_addr}, byoio::core::Error{}});
 auto out = discovery.poll_read();   // -> Discovered{addresses}
 ```
 
@@ -343,7 +343,7 @@ with no sockets under a fake clock:
 - **coturn interop**: `turn_coturn_test` exercises the full TURN allocation lifecycle
   (Allocate/401-reauth, CreatePermission, ChannelBind, client→peer ChannelData,
   peer→client DataFromPeer, Refresh, Delete) against a real coturn server with real
-  OpenSSL HMAC.  Env-configurable (`STT_COTURN_HOST/PORT/USER/PASS/REALM`); skips
+  OpenSSL HMAC.  Env-configurable (`BYOIO_COTURN_HOST/PORT/USER/PASS/REALM`); skips
   (ctest exit 77) if coturn is not reachable.
   See [Running the coturn interop test](#running-the-coturn-interop-test) below.
 - **Crypto vectors**: HMAC-SHA1 (RFC 2202), HMAC-SHA256 (RFC 4231), SHA-256, MD5,
@@ -351,13 +351,13 @@ with no sockets under a fake clock:
 - **Fuzz**: libFuzzer on `stun::decode`, `turn::decode`, and `turn::decode_channel_data`
   to ensure no panics/OOB on arbitrary input (mirrors the RFC's "silently discard"
   requirement).
-- **Coverage**: `-DSTT_COVERAGE=ON` instruments the build (Clang source-based via
-  `-fprofile-instr-generate -fcoverage-mapping`, GCC gcov fallback) and the `stt-coverage`
+- **Coverage**: `-DBYOIO_COVERAGE=ON` instruments the build (Clang source-based via
+  `-fprofile-instr-generate -fcoverage-mapping`, GCC gcov fallback) and the `byoio-coverage`
   target runs ctest, merges profiles, and emits a text + HTML line/region/branch report.
   Current library-header coverage is ~95% lines / ~80% branches.
 
 The base build has 9 doctest unit/integration suites; the Clang build adds 3
-libFuzzer regression runs. With `-DSTT_BUILD_EXAMPLES=ON` the build adds the
+libFuzzer regression runs. With `-DBYOIO_BUILD_EXAMPLES=ON` the build adds the
 `stun_loopback_test`, `turn_echo`, and `turn_coturn_test` entries (`turn_coturn_test`
 skips with exit 77 if no coturn is reachable; `turn_echo` is self-contained). An
 ASan+UBSan build is green with no sanitizer trips. clang-format is clean.
@@ -381,12 +381,12 @@ Then run the test against it:
 ```sh
 ctest -R turn_coturn_test --output-on-failure
 # or directly:
-STT_COTURN_PORT=13478 ./build/examples/turn_coturn_test
+BYOIO_COTURN_PORT=13478 ./build/examples/turn_coturn_test
 ```
 
 If coturn is not reachable the test skips (ctest exit 77). Override the endpoint
-and credentials via `STT_COTURN_HOST`, `STT_COTURN_PORT`, `STT_COTURN_USER`,
-`STT_COTURN_PASS`, and `STT_COTURN_REALM`.
+and credentials via `BYOIO_COTURN_HOST`, `BYOIO_COTURN_PORT`, `BYOIO_COTURN_USER`,
+`BYOIO_COTURN_PASS`, and `BYOIO_COTURN_REALM`.
 
 ## Conformance notes
 

@@ -1,4 +1,4 @@
-# clang-tidy config for stunturn-cpp.  Focused, low-noise rule set for a
+# clang-tidy config for byoio-ice-cpp.  Focused, low-noise rule set for a
 # header-only C++20 sans-IO library.  Run: `clang-tidy -p build include/...`.
 # `WarningsAsErrors` is empty so tidy is advisory, not CI-fatal (see docs).
 Checks: >
@@ -18,5 +18,5 @@ Checks: >
   -performance-enum-size,
   -performance-unnecessary-value-param
 WarningsAsErrors: ''
-HeaderFilterRegex: 'include/stt/.*\.hpp'
+HeaderFilterRegex: 'include/byoio/.*\.hpp'
 FormatStyle: file

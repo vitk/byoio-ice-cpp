@@ -8,18 +8,18 @@
 #include <vector>
 
 #include "doctest.h"
-#include "stt/core/bytes.hpp"
-#include "stt/crypto/openssl_crypto.hpp"
-#include "stt/stun/attr.hpp"
-#include "stt/stun/auth.hpp"
-#include "stt/stun/codec.hpp"
-#include "stt/stun/integrity.hpp"
-#include "stt/stun/message.hpp"
-#include "stt/stun/retx.hpp"
+#include "byoio/core/bytes.hpp"
+#include "byoio/crypto/openssl_crypto.hpp"
+#include "byoio/stun/attr.hpp"
+#include "byoio/stun/auth.hpp"
+#include "byoio/stun/codec.hpp"
+#include "byoio/stun/integrity.hpp"
+#include "byoio/stun/message.hpp"
+#include "byoio/stun/retx.hpp"
 
-using namespace stt::core;
-using namespace stt::stun;
-using stt::crypto::OpenSSLCrypto;
+using namespace byoio::core;
+using namespace byoio::stun;
+using byoio::crypto::OpenSSLCrypto;
 
 namespace {
 

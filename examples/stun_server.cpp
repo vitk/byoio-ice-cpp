@@ -2,7 +2,7 @@
 //
 // Usage: stun-server [port=3478] [family=4|6]
 //
-// Binds a UDP socket, runs stt::stun::StunServerAgent over the blocking-UDP
+// Binds a UDP socket, runs byoio::stun::StunServerAgent over the blocking-UDP
 // loop, and answers Binding requests with XOR-MAPPED-ADDRESS = the request's
 // source address (RFC 8489).  Retransmissions are answered idempotently from
 // the agent's 40s transaction-id cache.  No protocol logic here — the agent
@@ -14,13 +14,13 @@
 #include <cstdlib>
 #include <string>
 
-#include "stt/core/transport_address.hpp"
-#include "stt/stun/server.hpp"
-#include "stt/transport/blocking_udp.hpp"
+#include "byoio/core/transport_address.hpp"
+#include "byoio/stun/server.hpp"
+#include "byoio/transport/blocking_udp.hpp"
 
-using namespace stt::core;
-using namespace stt::stun;
-using namespace stt::transport;
+using namespace byoio::core;
+using namespace byoio::stun;
+using namespace byoio::transport;
 
 int main(int argc, char** argv) {
     const std::uint16_t port = argc >= 2 ? static_cast<std::uint16_t>(std::atoi(argv[1])) : 3478;

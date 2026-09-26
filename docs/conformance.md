@@ -1,4 +1,4 @@
-# RFC Conformance Matrix — stunturn-cpp
+# RFC Conformance Matrix — byoio-ice-cpp
 
 A checklist of protocol coverage against the implemented RFCs, per milestone.
 "Covered" means the behavior is implemented in the sans-IO core and exercised by
@@ -90,10 +90,10 @@ unit/integration tests; gaps are noted explicitly.
 | Feature | Status |
 | --- | --- |
 | libFuzzer targets: stun_decode, turn_decode, channel_data | covered |
-| AddressSanitizer + UndefinedBehaviorSanitizer build (`-DSTT_SANITIZERS=ON`) | covered |
+| AddressSanitizer + UndefinedBehaviorSanitizer build (`-DBYOIO_SANITIZERS=ON`) | covered |
 | clang-tidy config + clean run | covered |
-| Code coverage instrumentation + report (`-DSTT_COVERAGE=ON`, `stt-coverage` target) | covered |
-| CMake install + pkg-config (`stt.pc`) | covered |
+| Code coverage instrumentation + report (`-DBYOIO_COVERAGE=ON`, `byoio-coverage` target) | covered |
+| CMake install + pkg-config (`byoio.pc`) | covered |
 | Blocking-UDP transport adapter + loopback integration test | covered (M2) |
 | coturn interop test (full TURN lifecycle against a real coturn server) | covered |
 | TURN echo loopback (full client+server stack, real relay adapter, no external server) | covered |
