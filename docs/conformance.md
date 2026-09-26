@@ -52,7 +52,7 @@ unit/integration tests; gaps are noted explicitly.
 | EVEN-PORT reservation (R bit, paired relayed ports) | §18.7 | partial: codec parses; server/client do not act on the R bit | — |
 | DONT-FRAGMENT (DF bit on relayed Send) | §18.9/§11.1 | partial: codec parses; server does not forward DF to the relay adapter; client has no field to request it | — |
 | RESERVATION-TOKEN (even-port pair reservation) | §18.10 | partial: codec parses; client stores the field but server does not pair reserved ports | — |
-| 403 Forbidden (access control / allocation rejection) | §19 | not covered: error code defined; no policy mechanism to reject allocations | — |
+| 403 Forbidden (access control / allocation rejection) | §19 | partial: client surfaces a received 403 (with REASON-PHRASE) as an Error event; server has no policy mechanism to generate it | — |
 | Nonce rotation / expiry (438 Stale Nonce generation) | §9.2 | not covered: server uses a static nonce; no nonce refresh/expiry | — |
 | IPv4↔IPv6 packet translation | §13 | not covered | — |
 | Dual-address-family allocations (ADDITIONAL-ADDRESS-FAMILY) | §3.2.2 | not covered | — |

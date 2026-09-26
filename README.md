@@ -318,9 +318,10 @@ with no sockets under a fake clock:
   vector uses the erratum-corrected form (verified erratum EID 6268: the original had a
   wrong message-length field and was missing the required PASSWORD-ALGORITHM attribute).
 - **State-machine integration**: `TurnClient` driven with canned server datagrams and a
-  fake clock — Allocate success/401-reauth/300-alternate/timeout, Refresh+Delete,
+  fake clock — Allocate success/401-reauth/300-alternate/403-forbidden/timeout, Refresh+Delete,
   CreatePermission success+440, ChannelBind, Send/Data, ChannelData send+receive, and
-  the permission/channel/allocation refresh/expiry timers.
+  the permission/channel/allocation refresh/expiry timers. Generic errors carry the
+  server's REASON-PHRASE (e.g. a 403 "Forbidden IP") into the `Error::message`.
 - **TURN server integration**: `TurnServerAgent` driven with canned client messages, a
   fake relay adapter (records `ServerAction`s, replays `TurnServerEvent`s), and a fake
   clock — Allocate success with XOR-RELAYED-ADDRESS + deferred relay bind,
