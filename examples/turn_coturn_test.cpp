@@ -323,9 +323,8 @@ int main() {
         }
         if (ev2->kind == TurnClientEvent::Kind::Error ||
             ev2->kind == TurnClientEvent::Kind::PermissionError) {
-            return fail((std::string("got TURN error code ") +
-                         std::to_string(ev2->error.code) + ": " +
-                         ev2->error.message.value_or("(no detail)"))
+            return fail((std::string("got TURN error code ") + std::to_string(ev2->error.code) +
+                         ": " + ev2->error.message.value_or("(no detail)"))
                             .c_str());
         }
         ev = ev2;
