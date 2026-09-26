@@ -658,10 +658,14 @@ private:
 
     result<void, Error> handle_error(Pending& p, const TurnMessage& msg) {
         std::uint16_t code = 0;
+        std::optional<std::string> reason;
         for (const auto& a : msg.attrs) {
             if (a.type == kAttrErrorCode) {
                 if (const auto* sv = std::get_if<AttrValue>(&a.value)) {
-                    if (const auto* e = std::get_if<stt::stun::ErrorCode>(sv)) code = e->code;
+                    if (const auto* e = std::get_if<stt::stun::ErrorCode>(sv)) {
+                        code = e->code;
+                        if (!e->reason.empty()) reason = e->reason;
+                    }
                 }
             }
         }
@@ -678,14 +682,15 @@ private:
                 auto ek = (p.method == kMethodCreatePermission)
                               ? TurnClientEvent::Kind::PermissionError
                               : TurnClientEvent::Kind::Error;
-                emit(TurnClientEvent{ek,
-                                     {},
-                                     {},
-                                     0,
-                                     p.peer,
-                                     p.channel,
-                                     {},
-                                     Error{ErrorCategory::Transaction, code, "TURN error"}});
+                emit(TurnClientEvent{
+                    ek,
+                    {},
+                    {},
+                    0,
+                    p.peer,
+                    p.channel,
+                    {},
+                    Error{ErrorCategory::Transaction, code, reason.value_or("TURN error")}});
                 return {};
         }
     }
