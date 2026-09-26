@@ -15,6 +15,7 @@
 #include "stt/stun/codec.hpp"
 #include "stt/stun/integrity.hpp"
 #include "stt/stun/message.hpp"
+#include "stt/stun/retx.hpp"
 
 using namespace stt::core;
 using namespace stt::stun;
@@ -432,6 +433,74 @@ TEST_SUITE("STUN attribute decode size guards") {
     }
     TEST_CASE("XOR-MAPPED-ADDRESS too short -> error") {
         CHECK(!decode(to_span(stun_msg_with_attr(kAttrXorMappedAddress, zbytes(2)))).has_value());
+    }
+}
+
+TEST_SUITE("RetxPolicy and RetxState") {
+    TEST_CASE("interval grows with backoff factor") {
+        RetxPolicy p;
+        p.rto = std::chrono::milliseconds(500);
+        p.backoff_factor = 2.0;
+        CHECK(p.interval(0) == std::chrono::milliseconds(500));
+        CHECK(p.interval(1) == std::chrono::milliseconds(1000));
+        CHECK(p.interval(2) == std::chrono::milliseconds(2000));
+    }
+
+    TEST_CASE("total_until sums intervals 0..n") {
+        RetxPolicy p;
+        p.rto = std::chrono::milliseconds(500);
+        p.backoff_factor = 2.0;
+        // total_until(0) = interval(0) = 500ms
+        CHECK(p.total_until(0) == std::chrono::milliseconds(500));
+        // total_until(2) = 500 + 1000 + 2000 = 3500ms
+        CHECK(p.total_until(2) == std::chrono::milliseconds(3500));
+    }
+
+    TEST_CASE("on_timeout before the deadline fires no retransmission") {
+        RetxState rs{RetxPolicy{}};
+        rs.arm(TimePoint{});
+        CHECK(rs.active());
+        // 200ms < 500ms RTO -> no retransmission.
+        CHECK(!rs.on_timeout(TimePoint{} + std::chrono::milliseconds(200)));
+        CHECK(rs.active());
+        CHECK(!rs.given_up());
+    }
+
+    TEST_CASE("on_timeout at the deadline fires a retransmission") {
+        RetxState rs{RetxPolicy{}};
+        rs.arm(TimePoint{});
+        CHECK(rs.on_timeout(TimePoint{} + std::chrono::milliseconds(500)));
+        CHECK(rs.active());
+    }
+
+    TEST_CASE("cancel clears the active state") {
+        RetxState rs{RetxPolicy{}};
+        rs.arm(TimePoint{});
+        CHECK(rs.active());
+        rs.cancel();
+        CHECK(!rs.active());
+        CHECK(!rs.given_up());
+    }
+
+    TEST_CASE("default-constructed RetxState is inactive") {
+        RetxState rs;
+        CHECK(!rs.active());
+        CHECK(!rs.given_up());
+        CHECK(!rs.next_deadline().has_value());
+    }
+
+    TEST_CASE("max_total_time cap causes give-up") {
+        RetxPolicy p;
+        p.rto = std::chrono::milliseconds(100);
+        p.max_total_time = std::chrono::milliseconds(250);
+        RetxState rs{p};
+        rs.arm(TimePoint{});
+        // First timeout at 100ms: fires (now-start=100 < 250).
+        CHECK(rs.on_timeout(TimePoint{} + std::chrono::milliseconds(100)));
+        // Second timeout at 300ms: now-start=300 >= 250 -> give up, no retx.
+        CHECK(!rs.on_timeout(TimePoint{} + std::chrono::milliseconds(300)));
+        CHECK(rs.given_up());
+        CHECK(!rs.active());
     }
 }
 
