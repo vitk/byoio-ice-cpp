@@ -9,7 +9,6 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # ---- Options ----
 option(STT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
 option(STT_BUILD_TESTS "Build unit tests" ON)
-option(STT_BUILD_TRANSPORT "Build transport adapters (M2+)" OFF)
 option(STT_BUILD_EXAMPLES "Build blocking-UDP examples + loopback test (M2)" OFF)
 option(STT_BUILD_FUZZ "Build fuzz targets (M5, Clang only)" OFF)
 option(STT_SANITIZERS "Build with Address+Undefined sanitizers" OFF)
@@ -48,6 +47,7 @@ target_include_directories(stt_core INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>)
 target_compile_features(stt_core INTERFACE cxx_std_20)
+set_target_properties(stt_core PROPERTIES EXPORT_NAME core)
 
 # ---- stt::crypto (header-only: CryptoProvider concept + NullCrypto) ----
 add_library(stt_crypto INTERFACE)
@@ -57,6 +57,7 @@ target_include_directories(stt_crypto INTERFACE
     $<INSTALL_INTERFACE:include>)
 target_link_libraries(stt_crypto INTERFACE stt::core)
 target_compile_features(stt_crypto INTERFACE cxx_std_20)
+set_target_properties(stt_crypto PROPERTIES EXPORT_NAME crypto)
 
 # ---- stt::stun (header-only: STUN codec + auth, RFC 8489) ----
 add_library(stt_stun INTERFACE)
@@ -66,6 +67,7 @@ target_include_directories(stt_stun INTERFACE
     $<INSTALL_INTERFACE:include>)
 target_link_libraries(stt_stun INTERFACE stt::core stt::crypto)
 target_compile_features(stt_stun INTERFACE cxx_std_20)
+set_target_properties(stt_stun PROPERTIES EXPORT_NAME stun)
 
 # ---- stt::turn (header-only: TURN codec, RFC 8656) ----
 add_library(stt_turn INTERFACE)
@@ -75,6 +77,7 @@ target_include_directories(stt_turn INTERFACE
     $<INSTALL_INTERFACE:include>)
 target_link_libraries(stt_turn INTERFACE stt::stun)
 target_compile_features(stt_turn INTERFACE cxx_std_20)
+set_target_properties(stt_turn PROPERTIES EXPORT_NAME turn)
 
 # ---- OpenSSL crypto backend ----
 if(STT_CRYPTO STREQUAL "openssl")
@@ -85,6 +88,7 @@ if(STT_CRYPTO STREQUAL "openssl")
         PUBLIC stt::crypto
         PRIVATE OpenSSL::Crypto)
     target_compile_features(stt_openssl_crypto PUBLIC cxx_std_20)
+    set_target_properties(stt_openssl_crypto PROPERTIES EXPORT_NAME crypto::openssl)
 endif()
 
 # ---- Tests ----
@@ -107,8 +111,9 @@ if(STT_BUILD_FUZZ)
     add_subdirectory(fuzz)
 endif()
 
-# ---- Install + pkg-config ----
+# ---- Install + pkg-config + CMake package config ----
 include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
 install(TARGETS stt_core stt_crypto stt_stun stt_turn
         EXPORT sttTargets
         INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
@@ -124,6 +129,19 @@ install(EXPORT sttTargets
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/stt)
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+
+# Package config so consumers can find_package(stt CONFIG REQUIRED).
+configure_package_config_file(cmake/sttConfig.cmake.in
+        ${CMAKE_CURRENT_BINARY_DIR}/sttConfig.cmake
+        INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/stt)
+write_basic_package_version_file(
+        ${CMAKE_CURRENT_BINARY_DIR}/sttConfigVersion.cmake
+        VERSION ${PROJECT_VERSION}
+        COMPATIBILITY SameMajorVersion)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/sttConfig.cmake
+              ${CMAKE_CURRENT_BINARY_DIR}/sttConfigVersion.cmake
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/stt)
+
 configure_file(cmake/stt.pc.in stt.pc @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/stt.pc
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
