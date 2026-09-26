@@ -17,3 +17,11 @@ target_link_libraries(stun_loopback_test PRIVATE stt::stun stt::crypto::openssl)
 target_compile_features(stun_loopback_test PRIVATE cxx_std_20)
 target_link_libraries(stun_loopback_test PRIVATE Threads::Threads)
 add_test(NAME stun_loopback_test COMMAND stun_loopback_test)
+
+# TURN integration test against a real coturn server (env-configurable via
+# STT_COTURN_HOST/PORT/USER/PASS/REALM; skips with exit 77 if coturn is
+# not reachable).  Uses the TURN client + blocking-UDP adapter + real OpenSSL.
+add_executable(turn_coturn_test turn_coturn_test.cpp)
+target_link_libraries(turn_coturn_test PRIVATE stt::turn stt::crypto::openssl)
+target_compile_features(turn_coturn_test PRIVATE cxx_std_20)
+add_test(NAME turn_coturn_test COMMAND turn_coturn_test)

@@ -202,9 +202,9 @@ private:
         m.method = kMethodBinding;
         m.txn_id = txn_id_ = new_txn();
         if (cmd_.username) {
-            std::string u = *cmd_.username;
-            if (!cmd_.realm.empty()) u += ":" + cmd_.realm;
-            AttrValue av{TextAttr{std::move(u)}};
+            // RFC 5389 §15.4: USERNAME is the bare username; the realm is
+            // carried separately in REALM (learned from the 401 challenge).
+            AttrValue av{TextAttr{*cmd_.username}};
             m.attrs.push_back({kAttrUsername, std::move(av)});
         }
         Bytes key;

@@ -381,12 +381,21 @@ private:
         return pending_[id];
     }
 
-    // Encode a TURN request with long-term MESSAGE-INTEGRITY and enqueue it.
+    // Encode a TURN request and enqueue it.  Before the 401 challenge (nonce
+    // empty) the request carries no auth attrs.  After the challenge, add
+    // USERNAME/REALM/NONCE + MESSAGE-INTEGRITY (RFC 8489 §9.2).
     result<void, Error> send_request(Pending& p, const TurnMessage& msg) {
-        Bytes encoded = stt::turn::encode(msg);
-        // Patch in MESSAGE-INTEGRITY using the long-term ha1 key.
-        if (auto r = add_message_integrity(encoded, current_key(), crypto_provider_); !r)
-            return r.error();
+        TurnMessage m = msg;
+        if (!creds_.nonce.empty()) {
+            replace_text_attr(m, kAttrUsername, creds_.username);
+            replace_text_attr(m, kAttrRealm, creds_.realm);
+            replace_text_attr(m, kAttrNonce, creds_.nonce);
+        }
+        Bytes encoded = stt::turn::encode(m);
+        if (!creds_.nonce.empty()) {
+            if (auto r = add_message_integrity(encoded, current_key(), crypto_provider_); !r)
+                return r.error();
+        }
         p.encoded = encoded;
         p.retx.arm(now());
         enqueue_outbound(encoded);
@@ -718,8 +727,15 @@ private:
         if (!decoded) return decoded.error();
         auto& m = decoded.value();
         m.txn_id = new_id;
-        // Add/replace USERNAME, REALM, NONCE.
-        replace_text_attr(m, kAttrUsername, creds_.username + ":" + creds_.realm);
+        // Strip any existing MESSAGE-INTEGRITY from the decoded message (it was
+        // computed over the old txn id / nonce and must not be re-encoded).
+        m.attrs.erase(std::remove_if(m.attrs.begin(), m.attrs.end(),
+                                      [](const TurnAttr& a) { return a.type == kAttrMessageIntegrity; }),
+                      m.attrs.end());
+        // Add/replace USERNAME, REALM, NONCE.  Per RFC 5389 §15.4 the USERNAME
+        // is the bare username (e.g. "alice"), not "alice:realm" — the realm is
+        // carried separately in REALM.
+        replace_text_attr(m, kAttrUsername, creds_.username);
         replace_text_attr(m, kAttrRealm, creds_.realm);
         replace_text_attr(m, kAttrNonce, creds_.nonce);
         p.txn_id = new_id;
