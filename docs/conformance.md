@@ -96,3 +96,4 @@ unit/integration tests; gaps are noted explicitly.
 | CMake install + pkg-config (`stt.pc`) | covered |
 | Blocking-UDP transport adapter + loopback integration test | covered (M2) |
 | coturn interop test (full TURN lifecycle against a real coturn server) | covered |
+| TURN echo loopback (full client+server stack, real relay adapter, no external server) | covered |
