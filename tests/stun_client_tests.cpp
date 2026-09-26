@@ -159,6 +159,32 @@ TEST_SUITE("StunClientTransaction: Binding flow") {
         const auto txn2 = txn_of(to_span(out2.bytes));
         CHECK(txn2 != txn);
 
+        // The re-issued request must carry bare USERNAME (RFC 5389 §15.4),
+        // not "alice:example.org" — the realm is carried separately in REALM.
+        {
+            auto r = decode(to_span(out2.bytes));
+            REQUIRE(r);
+            const auto& m = r.value();
+            const TextAttr* uname = nullptr;
+            bool has_realm = false, has_nonce = false, has_integrity = false;
+            for (const auto& a : m.attrs) {
+                if (a.type == kAttrUsername) {
+                    if (const auto* t = std::get_if<TextAttr>(&a.value)) uname = t;
+                } else if (a.type == kAttrRealm) {
+                    has_realm = true;
+                } else if (a.type == kAttrNonce) {
+                    has_nonce = true;
+                } else if (a.type == kAttrMessageIntegrity) {
+                    has_integrity = true;
+                }
+            }
+            REQUIRE(uname != nullptr);
+            CHECK(uname->s == "alice");  // bare, not "alice:example.org"
+            CHECK(has_realm);
+            CHECK(has_nonce);
+            CHECK(has_integrity);
+        }
+
         TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
         h.deliver(make_binding_success(txn2, srflx));
         const auto ev = h.poll_event();
