@@ -557,6 +557,8 @@ private:
                 return handle_permission_success(p, msg);
             case kMethodChannelBind:
                 return handle_channel_bind_success(p, msg);
+            default:
+                break;  // unknown method -> no-op (fallthrough to return {})
         }
         return {};
     }

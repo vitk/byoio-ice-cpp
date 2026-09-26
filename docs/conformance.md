@@ -1,0 +1,91 @@
+# RFC Conformance Matrix — stunturn-cpp
+
+A checklist of protocol coverage against the implemented RFCs, per milestone.
+"Covered" means the behavior is implemented in the sans-IO core and exercised by
+unit/integration tests; gaps are noted explicitly.
+
+## RFC 8489 — STUN (Session Traversal Utilities for NAT)
+
+| Feature | Section | Status | Milestone |
+| --- | --- | --- | --- |
+| 20-byte header, magic cookie, txn-id (96 bits) | §5 | covered | M1 |
+| Message-type encode/decode (method × class, App. A parity) | §5 | covered | M1 |
+| MAPPED-ADDRESS / XOR-MAPPED-ADDRESS (v4 + v6) | §14.1–14.2 | covered | M1 |
+| USERNAME, REALM, NONCE, SOFTWARE, ALTERNATE-SERVER, ALTERNATE-DOMAIN | §14 | covered | M1 |
+| ERROR-CODE (300/400/401/420/438/500/508), UNKNOWN-ATTRIBUTES | §14.8–14.10 | covered | M1 |
+| MESSAGE-INTEGRITY (HMAC-SHA1), length-clamp subtlety | §9.2.3/15.4 | covered | M1 |
+| MESSAGE-INTEGRITY-SHA256 (4..32 B), FINGERPRINT (CRC-32 ⊕ 0x5354554E) | §14.5–14.7 | covered | M1 |
+| USERHASH, PASSWORD-ALGORITHMS, PASSWORD-ALGORITHM | §14.3–14.12 | covered | M1 |
+| Short-term credentials (key = password) | §9.1.1 | covered | M1 |
+| Long-term credentials (ha1 = MD5(user:realm:pw); 401 challenge; 438 stale nonce) | §9.2 | covered | M1 |
+| RFC 5769 test vectors decoded + re-encoded byte-exact | — | covered | M1 |
+| RFC 8489 Appendix B.1 long-term-auth vector (erratum EID 6268 corrected) | App. B | covered | M1 |
+| Retransmission policy (RTO 500ms, backoff, Rm=16, give-up) | §7.2.1 | covered | M2 |
+| StunClientTransaction: success/error/401-reauth/300-alternate/timeout | §6 | covered | M2 |
+| StunServerAgent: Binding, 40s txn-id cache (retransmission idempotency) | §6.3.1 | covered | M2 |
+| Server 420 on unknown comprehension-required attrs; 400 unknown method | §6.3.1 | covered | M2 |
+| `stun:`/`stuns:` URI parsing (RFC 7064), default ports 3478/5349 | §8 | covered | M2.5 |
+| Sans-IO DnsResolver interface + StunDiscovery machine | §8 | covered | M2.5 |
+| Bid-down prevention (PASSWORD-ALGORITHMS in 401; refuse downgrade) | §9.2.1 | partial: 401 challenge issued; full bid-down enforcement not yet | — |
+| DNS SRV discovery (`_stun._udp`/`_stuns._tcp`) | §8 | interface only (adapter implements) | M2.5 |
+
+## RFC 8656 — TURN (Traversal Using Relays around NAT)
+
+| Feature | Section | Status | Milestone |
+| --- | --- | --- | --- |
+| TURN message codec (STUN-formatted; TurnAttr/TurnAttrValue) | §2 | covered | M2.5 |
+| CHANNEL-NUMBER, LIFETIME, XOR-PEER-ADDRESS, DATA, XOR-RELAYED-ADDRESS | §18 | covered | M2.5 |
+| REQUESTED-TRANSPORT, REQUESTED-ADDRESS-FAMILY, EVEN-PORT, DONT-FRAGMENT, RESERVATION-TOKEN | §18 | covered | M2.5 |
+| CONNECTION-ID (RFC 6062), ADDITIONAL-ADDRESS-FAMILY, ADDRESS-ERROR-CODE, ICMP | §18 | covered | M2.5 |
+| ChannelData framing (0x4000–0x4FFF, 4-byte header, 4-byte padding) | §12.4 | covered | M2.5 |
+| TurnClient: Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data | §7–§12 | covered | M3 |
+| Long-term auth retry on 401/438; 300 Try Alternate | §9 | covered | M3 |
+| Permission (300s) / channel (600s) / allocation refresh+expiry timers | §8/§9/§12 | covered | M3 |
+| Data indication vs ChannelData receive; prefer channels after bind | §11–§12 | covered | M3 |
+| TurnServerAgent: relay-action model (ServerAction/ServerEvent) | §7.5 | covered | M4 |
+| Allocate deferred until relay socket bound (RelaySocketBound) | §7 | covered | M4 |
+| Error codes 401/437/440/441/442/443/486/508 | §19 | covered | M4 |
+| Allocation quota; 437 Allocation Mismatch (5-tuple reuse) | §3.2.3 | covered | M4 |
+| Peer→client relay: ChannelData when bound, else Data indication | §11/§12 | covered | M4 |
+| ICMP error relay (Data indication + ICMP attr) | §11/§18.13 | covered | M4 |
+| Allocation/permission/channel expiry → FreeRelaySocket | §6/§9/§12 | covered | M4 |
+| IPv4↔IPv6 packet translation (§13) | §13 | not covered | — |
+| Dual-address-family allocations (ADDITIONAL-ADDRESS-FAMILY) | §3.2.2 | not covered | — |
+| RFC 6062 TCP allocations (Connect/ConnectionBind/ConnectionAttempt) | — | codec parses; state machine not covered | — |
+
+## RFC 7983 — Multiplexing (STUN/DTLS/SRTP/ZRTP/ChannelData)
+
+| Feature | Status | Milestone |
+| --- | --- | --- |
+| `classify(first byte)` demux (Stun/ChannelData/Dtls/Srtp/Zrtp/Unknown) | covered | M1 |
+| ChannelData demux (0x40–0x4F) vs STUN (first two bits 00 + magic cookie) | covered | M2.5 |
+
+## RFC 7064 — STUN URI
+
+| Feature | Status | Milestone |
+| --- | --- | --- |
+| `stun:` / `stuns:` scheme parsing, case-insensitive | covered | M2.5 |
+| Default ports (3478 / 5349) | covered | M2.5 |
+| IPv4 / bracketed IPv6 literal hosts | covered | M2.5 |
+
+## Optional / out of scope
+
+| RFC | Feature | Status |
+| --- | --- | --- |
+| 5780 | NAT behavior discovery (CHANGE-REQUEST, RESPONSE-PORT, PADDING, OTHER-ADDRESS) | not covered (optional v1.2) |
+| 7635 | OAuth / third-party authorization (ACCESS-TOKEN) | not covered (optional) |
+| 8445 | ICE | not implemented; transaction timers parameterizable for ICE `Ta`/`Tr` |
+| 7982 | TRANSACTION_TRANSMIT_COUNTER | not covered (optional) |
+| 6679 | ECN for ICE | not covered (optional) |
+| 8016 | STUN mobility | not covered (optional) |
+| 3489 | Legacy RFC 3489 backward-compat | not covered (non-goal) |
+
+## Hardening (M5)
+
+| Feature | Status |
+| --- | --- |
+| libFuzzer targets: stun_decode, turn_decode, channel_data | covered |
+| AddressSanitizer + UndefinedBehaviorSanitizer build (`-DSTT_SANITIZERS=ON`) | covered |
+| clang-tidy config + clean run | covered |
+| CMake install + pkg-config (`stt.pc`) | covered |
+| Blocking-UDP transport adapter + loopback integration test | covered (M2) |

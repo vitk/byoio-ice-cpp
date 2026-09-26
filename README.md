@@ -18,11 +18,12 @@ so it reuses the STUN message codec rather than duplicating it.
 
 - **M0** core + crypto interface — done
 - **M1** STUN codec + auth (RFC 8489) — done
-- **M2.5** TURN message structures + codec (RFC 8656) — done
+- **M3-prereq** TURN message structures + codec (RFC 8656) — done
 - **M3** TURN client state machine (RFC 8656) — done
 - **M2** STUN client + server state machines + blocking-UDP transport adapter & examples — done
+- **M2.5** STUN URI parsing + sans-IO DNS discovery interface (RFC 8489 §8 / RFC 7064) — done
 - **M4** TURN server state machine (RFC 8656) — done
-- M5 hardening / fuzz / packaging
+- **M5** hardening — fuzz + sanitizers + clang-tidy + packaging — done
 
 ## Sans-IO
 
@@ -88,10 +89,14 @@ terse so call sites read as `stt::stun::decode(...)` rather than
 | RFC | Title | Coverage |
 | --- | --- | --- |
 | 8489 | Session Traversal Utilities for NAT (STUN) | M1 — full codec + auth (short- and long-term, MESSAGE-INTEGRITY/SHA256, USERHASH, PASSWORD-ALGORITHMS, FINGERPRINT) |
-| 8656 | Traversal Using Relays around NAT (TURN) | M2.5 codec + M3 client + M4 server (Allocate/Refresh/Permissions/Channels/Send/Data; 401/437/440/441/442/443/486/508; allocation/permission/channel expiry) |
+| 8656 | Traversal Using Relays around NAT (TURN) | M3-prereq codec + M3 client + M4 server (Allocate/Refresh/Permissions/Channels/Send/Data; 401/437/440/441/442/443/486/508; allocation/permission/channel expiry) |
 | 7983 | Multiplexing Scheme Updates for SRTP/DTLS | demux `classify(first byte)` — STUN vs ChannelData vs DTLS/SRTP/ZRTP |
+| 7064 | STUN URI | M2.5 — `stun:`/`stuns:` parsing (default ports 3478/5349, IPv4/bracketed IPv6) + sans-IO `StunDiscovery`/`DnsResolver` |
 | 5769 | STUN Test Vectors | M1 conformance (RFC 5769 vectors decoded + verified byte-exact) |
-| 6062 | TURN TCP allocations | parsed by the codec; client/server flow is M4 |
+| 6062 | TURN TCP allocations | parsed by the codec; client/server flow not implemented |
+
+A per-feature checklist with covered/partial/gap status lives in
+[`docs/conformance.md`](docs/conformance.md).
 
 ## Layout
 
@@ -104,7 +109,9 @@ terse so call sites read as `stt::stun::decode(...)` rather than
 - `include/stt/stun/` — STUN message/attribute codec, message-type encoding
   (RFC 8489 App. A), MESSAGE-INTEGRITY / -SHA256 / FINGERPRINT helpers,
   short-term and long-term auth key derivation, RFC 7983 demux. Exposes
-  `decode_header` + `for_each_attr` so TURN reuses them.
+  `decode_header` + `for_each_attr` so TURN reuses them. `uri.hpp` parses
+  `stun:`/`stuns:` URIs (RFC 7064) and defines the sans-IO `StunDiscovery`
+  machine + `DnsResolver` concept for §8 DNS discovery.
 - `include/stt/turn/` — TURN (RFC 8656) message + attribute codec (CHANNEL-NUMBER,
   LIFETIME, XOR-PEER-ADDRESS, DATA, XOR-RELAYED-ADDRESS,
   REQUESTED-ADDRESS-FAMILY, EVEN-PORT, REQUESTED-TRANSPORT, DONT-FRAGMENT,
@@ -117,7 +124,9 @@ terse so call sites read as `stt::stun::decode(...)` rather than
   SHA-256/MD5 via libcrypto, plus in-house CRC-32 (poly 0xEDB88320).
 - `tests/` — doctest unit + integration tests (doctest is vendored under
   `third_party/`).
-- `fuzz/` — libFuzzer targets (M5).
+- `fuzz/` — libFuzzer targets (`stun_decode_fuzz`, `turn_decode_fuzz`,
+  `channel_data_fuzz`); gated behind `-DSTT_BUILD_FUZZ=ON` (Clang only).
+- `docs/` — `conformance.md`: the RFC conformance matrix checklist.
 - `examples/` — blocking-UDP STUN binding client + server + a loopback
   integration test (`stun_loopback_test`), all driven by `stt::transport`.
 - `include/stt/transport/` — `blocking_udp.hpp`: the blocking-UDP adapter
@@ -232,11 +241,12 @@ tc.handle_write({.kind = stt::turn::TurnClientCmd::Kind::Allocate});
 
 - M0 core + crypto interface — done
 - M1 STUN codec + auth — done
-- M2.5 TURN message structures + codec — done
+- M3-prereq TURN message structures + codec — done
 - M3 TURN client state machine — done
 - **M2** STUN client + server state machines + blocking-UDP transport adapter & examples — done
+- **M2.5** STUN URI parsing + sans-IO DNS discovery interface — done
 - **M4** TURN server state machine (RFC 8656) — done
-- M5 hardening / fuzz / packaging
+- **M5** hardening — fuzz + sanitizers + clang-tidy + packaging — done
 
 ## License
 

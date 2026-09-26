@@ -1,0 +1,22 @@
+# clang-tidy config for stunturn-cpp.  Focused, low-noise rule set for a
+# header-only C++20 sans-IO library.  Run: `clang-tidy -p build include/...`.
+# `WarningsAsErrors` is empty so tidy is advisory, not CI-fatal (see docs).
+Checks: >
+  -*,
+  bugprone-*,
+  performance-*,
+  modernize-use-default-member-init,
+  modernize-use-nullptr,
+  modernize-use-override,
+  modernize-use-using,
+  readability-redundant-string-cstr,
+  readability-simplify-boolean-expr,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-narrowing-conversions,
+  -performance-no-int-to-ptr,
+  -bugprone-unchecked-optional-access,
+  -performance-enum-size,
+  -performance-unnecessary-value-param
+WarningsAsErrors: ''
+HeaderFilterRegex: 'include/stt/.*\.hpp'
+FormatStyle: file
