@@ -65,3 +65,11 @@ target_link_libraries(byoio_ice_candidate_tests PRIVATE byoio::ice byoio_doctest
 target_compile_features(byoio_ice_candidate_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_ice_candidate_tests COMMAND byoio_ice_candidate_tests)
 byoio_coverage_track(byoio_ice_candidate_tests)
+
+# M7: ICE STUN attributes + connectivity-check message building/parsing +
+# role-conflict resolution (RFC 8445 §7).
+add_executable(byoio_ice_check_tests ice_check_tests.cpp)
+target_link_libraries(byoio_ice_check_tests PRIVATE byoio::ice byoio::crypto::openssl byoio_doctest)
+target_compile_features(byoio_ice_check_tests PRIVATE cxx_std_20)
+add_test(NAME byoio_ice_check_tests COMMAND byoio_ice_check_tests)
+byoio_coverage_track(byoio_ice_check_tests)
