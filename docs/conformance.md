@@ -73,17 +73,54 @@ unit/integration tests; gaps are noted explicitly.
 | Default ports (3478 / 5349) | covered | M2.5 |
 | IPv4 / bracketed IPv6 literal hosts | covered | M2.5 |
 
+## RFC 8445 — ICE (Interactive Connectivity Establishment)
+
+| Feature | Section | Status | Milestone |
+| --- | --- | --- | --- |
+| Candidate model (type/address/base/related-address/component/foundation) | §5.1.1 | covered | M6 |
+| Priority formula (type pref × 2^24 + local pref × 2^8 + (256-component)) | §5.1.2.1 | covered | M6 |
+| Foundation assignment (`FoundationTable`, keyed by type+base+server) | §5.1.1.3 | covered | M6 |
+| Forming candidate pairs (component + address-family match) | §6.1.2.2 | covered | M6 |
+| Pair priority formula (2^32·MIN(G,D) + 2·MAX(G,D) + tiebreak) | §6.1.2.3 | covered | M6 |
+| Pruning redundant pairs (shared local base + remote candidate) | §6.1.2.4 | covered | M6 |
+| PRIORITY, USE-CANDIDATE, ICE-CONTROLLED, ICE-CONTROLLING STUN attributes | §7.1.1–§7.1.3 | covered | M7 |
+| 487 Role Conflict error code | §19 | covered (via generic ERROR-CODE) | M7 |
+| Connectivity-check request/response building + parsing, short-term credentials (`peer-ufrag:local-ufrag`) | §7.1.2/§7.2.2 | covered | M7 |
+| Non-symmetric transport address discard | §7.2.5.2.1 | covered | M7 |
+| `CheckClientTransaction`: per-pair check with retransmission (reuses `RetxPolicy`/`RetxState`) | §7.2 | covered | M7 |
+| Checklist initial state computation (frozen algorithm, foundation grouping) | §6.1.4.1 | covered | M8 |
+| Ordinary check selection (Waiting-first, Frozen fallback) + triggered-check queue | §6.1.4.2/§7.2.5.4 | covered | M8 |
+| Success-triggered unfreezing of same-foundation pairs | §7.2.5.3.3 | covered (within one checklist; cross-checklist propagation is the caller's job — see `unfreeze_foundation()`) | M8 |
+| `IceAgent`: Ta pacing, per-pair check dispatch | §6.1.4.2/§14.2 | covered | M8 |
+| Server-side inbound check processing (validate, respond) | §7.3.1 | covered | M8 |
+| Peer-reflexive candidate learning (unrecognized source → new remote candidate + pair) | §7.3.1.3/§7.3.1.4 | covered | M8 |
+| Role conflict detection + repair (tiebreaker comparison, role switch, re-trigger) | §7.3.1.1/§7.2.5.2.4 | covered | M7 (message-level) / M8 (agent wiring) |
+| Regular nomination (controlling side nominates first valid pair per component) | §8.1.1 | covered | M8 |
+| Updating nominated flag on the controlled side | §7.3.1.5 | covered | M8 |
+| Concluding ICE / updating states (abandon non-nominated Waiting/Frozen pairs) | §8.1.2 | covered | M8 |
+| Checklist state (Running/Completed/Failed) | §6.1.2.1/§8 | covered | M8 |
+| Multi-stream sessions (multiple checklists, cross-checklist foundation coordination) | §6.1.4.1 | not covered: one `IceAgent` runs exactly one checklist; running multiple streams means running multiple `IceAgent`s and manually propagating `unfreeze_foundation()` | — |
+| Trickle ICE (incremental candidate exchange, end-of-candidates) | RFC 8838 | not covered: all candidates must be added before `Start()` | M9 |
+| SDP candidate-attribute string parse/format (`a=candidate:...`) | RFC 8839 §5.1 | not covered | M9 |
+| ICE-lite mode | §4.2/§7.2.2 | not covered | M10 |
+| Consent freshness (periodic post-completion Binding checks) | RFC 7675 | not covered | M10 |
+| ICE restart | §9 | not covered | M10 |
+| mDNS-obfuscated host candidates | RFC 8828 | not covered | M11 |
+| Candidate gathering: host (interface enumeration), server-reflexive (`StunClientTransaction`/`StunDiscovery`), relay (`TurnClient`) wired into `IceAgent` | §5.1.1 (Full ICE) | not covered: `IceAgent` takes already-gathered `Candidate`s via `add_local_candidate`/`add_remote_candidate` | M11 |
+| Aggressive nomination | §8.1.1.2 | not covered (regular nomination only) | — |
+
 ## Optional / out of scope
 
 | RFC | Feature | Status |
 | --- | --- | --- |
 | 5780 | NAT behavior discovery (CHANGE-REQUEST, RESPONSE-PORT, PADDING, OTHER-ADDRESS) | not covered (optional v1.2) |
 | 7635 | OAuth / third-party authorization (ACCESS-TOKEN) | not covered (optional) |
-| 8445 | ICE | not implemented; transaction timers parameterizable for ICE `Ta`/`Tr` |
+| 6544 | ICE-TCP and pseudo-TCP candidates | not covered (out of scope; see plan) |
 | 7982 | TRANSACTION_TRANSMIT_COUNTER | not covered (optional) |
 | 6679 | ECN for ICE | not covered (optional) |
 | 8016 | STUN mobility | not covered (optional) |
 | 3489 | Legacy RFC 3489 backward-compat | not covered (non-goal) |
+| — | Legacy pre-RFC8445 (Google/MSN) ICE variants | not covered (non-goal) |
 
 ## Hardening (M5)
 

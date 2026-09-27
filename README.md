@@ -38,6 +38,17 @@ duplicating it.
   401/437/440/441/442/443/486/508, allocation quota, and allocation/permission/channel
   expiry. The Allocate success response is deferred until the adapter reports the relay
   socket bind.
+- **ICE (RFC 8445), core + orchestration (M6-M8)**: candidate model + RFC 8445 §5.1.2
+  priority/foundation math; pairing + pruning (§6.1.2); the `Checklist` scheduler
+  (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks); PRIORITY/USE-CANDIDATE/
+  ICE-CONTROL(LED|LING) STUN attributes; `CheckClientTransaction` (per-pair
+  connectivity check with retransmission); and `IceAgent` -- Ta-paced checks,
+  inbound-check (server-side) handling, peer-reflexive candidate learning,
+  role-conflict detection/repair, and regular nomination + concluding ICE.
+  Trickle ICE, SDP candidate-attribute strings, ICE-lite, consent freshness,
+  restart, and candidate *gathering* (wiring `IceAgent` to real STUN/TURN/
+  interface enumeration) are not yet implemented -- see
+  [`docs/conformance.md`](docs/conformance.md).
 - **Pluggable crypto**: `CryptoProvider` concept (HMAC-SHA1/SHA256, SHA-256, MD5,
   CRC-32); `OpenSSLCrypto` default backend, `NullCrypto`/stub for tests.
 - **Blocking-UDP adapter + examples**: `byoio::transport` ships a header-only blocking
@@ -88,21 +99,27 @@ flowchart LR
   subgraph "protocol layers"
     STUN["byoio::stun<br/>RFC 8489<br/>codec + auth + demux + URI/discovery"]
     TURN["byoio::turn<br/>RFC 8656<br/>codec + TurnClient + TurnServer"]
+    ICE["byoio::ice<br/>RFC 8445 (M6-M8)<br/>Checklist + CheckClientTransaction + IceAgent"]
   end
   CORE --> CRYPTO
   CRYPTO --> STUN
   STUN --> TURN
+  STUN --> ICE
+  TURN --> ICE
   subgraph "adapter (owns sockets)"
     ADP["I/O adapter<br/>sync · async · embedded"]
   end
   TURN -.push/pull.-> ADP
+  ICE -.push/pull.-> ADP
   ADP -.datagrams.-> TURN
+  ADP -.datagrams.-> ICE
 ```
 
-Dependencies flow `core` ← `crypto` ← `stun` ← `turn`; nothing in core or the protocol
-layers includes OS socket headers — all I/O is an adapter concern. `byoio::transport` is a
-header-only blocking-UDP adapter that depends on the protocol layers but nothing depends
-on it.
+Dependencies flow `core` ← `crypto` ← `stun` ← `turn`, with `ice` depending on both `stun`
+(connectivity checks) and `turn` (relay candidates, not yet wired up); nothing in core or
+the protocol layers includes OS socket headers — all I/O is an adapter concern.
+`byoio::transport` is a header-only blocking-UDP adapter that depends on the protocol
+layers but nothing depends on it.
 
 ## Namespaces
 
@@ -115,6 +132,7 @@ the sans-IO design principle this library follows). The namespaces mirror the de
 | `byoio::crypto` | `CryptoProvider` concept (HMAC-SHA1/SHA256, SHA-256, MD5, CRC-32); `NullCrypto` for tests, `OpenSSLCrypto` default backend |
 | `byoio::stun` | STUN (RFC 8489): message/attribute codec, message-type encoding, MESSAGE-INTEGRITY / -SHA256 / FINGERPRINT, short- and long-term auth key derivation, RFC 7983 demux, `stun:`/`stuns:` URI parsing + sans-IO `StunDiscovery`/`DnsResolver` |
 | `byoio::turn` | TURN (RFC 8656): message + attribute codec, ChannelData framing, and the sans-IO `TurnClient` and `TurnServer` state machines (Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data; server enforces 401/437/440/441/442/443/486/508 and allocation/permission/channel expiry) |
+| `byoio::ice` | ICE (RFC 8445, M6-M8): candidate model + priority/foundation (§5.1), pairing/pruning (§6.1.2), the `Checklist` scheduler (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks), new STUN attributes (PRIORITY/USE-CANDIDATE/ICE-CONTROL(LED\|LING)) added to `byoio::stun::attr`, `CheckClientTransaction` (per-pair check with retransmission), and `IceAgent` (Ta pacing, inbound checks, peer-reflexive learning, role conflict, nomination) |
 | `byoio::transport` | Blocking-UDP I/O adapter (examples/integration only): `UdpSocket`, `TransportAddress`↔`sockaddr`, `getaddrinfo` resolve, and `run_blocking_client`/`run_blocking_server` loop drivers that run a sans-IO machine over a real socket with retransmission timers via `poll_timeout` + `poll(2)` |
 
 ## Supported RFCs
@@ -127,6 +145,7 @@ the sans-IO design principle this library follows). The namespaces mirror the de
 | 7064 | STUN URI | `stun:`/`stuns:` parsing (default ports 3478/5349, IPv4/bracketed IPv6) + sans-IO `StunDiscovery`/`DnsResolver` |
 | 5769 | STUN Test Vectors | conformance (RFC 5769 vectors decoded + verified byte-exact) |
 | 6062 | TURN TCP allocations | parsed by the codec; client/server flow not implemented |
+| 8445 | Interactive Connectivity Establishment (ICE) | core algorithms + orchestration (M6-M8): candidate model/priority/foundation, pairing/pruning, `Checklist` frozen/triggered-check scheduling, connectivity checks (client+server), role conflict, peer-reflexive learning, regular nomination, concluding ICE. Not yet: trickle (RFC 8838), ICE-lite, consent freshness (RFC 7675), restart, candidate gathering wired to real STUN/TURN/interfaces |
 
 A per-feature checklist with covered/partial/gap status lives in
 [`docs/conformance.md`](docs/conformance.md).
@@ -145,6 +164,14 @@ A per-feature checklist with covered/partial/gap status lives in
   reuses them.
 - `include/byoio/turn/` — TURN message + attribute codec, ChannelData framing, and the
   sans-IO `TurnClient` and `TurnServer` state machines; reuses the STUN header/TLV codec.
+- `include/byoio/ice/` — ICE (RFC 8445, M6-M8): `candidate.hpp` (`Candidate`,
+  priority/foundation), `candidate_pair.hpp` (`CandidatePair`, pair priority, `IceRole`),
+  `checklist.hpp` (`form_pairs`/`prune_pairs` + the stateful `Checklist` scheduler),
+  `check.hpp` (connectivity-check message building/parsing + role-conflict resolution),
+  `check_transaction.hpp` (`CheckClientTransaction`, per-pair check with retransmission),
+  `agent.hpp` (`IceAgent`, the orchestration layer). New PRIORITY/USE-CANDIDATE/
+  ICE-CONTROL(LED|LING) attributes live in `byoio/stun/attr.hpp` alongside the existing
+  STUN attributes, since ICE checks are plain STUN Binding messages.
 - `include/byoio/transport/` — `blocking_udp.hpp`: the blocking-UDP adapter (`UdpSocket`,
   address conversions, `run_blocking_client`/`run_blocking_server`).
 - `src/openssl_crypto.cpp` — OpenSSL 3.0 backend: HMAC-SHA1/SHA256 and SHA-256/MD5 via
@@ -220,7 +247,7 @@ Consuming via CMake `find_package`:
 
 ```cmake
 find_package(byoio CONFIG REQUIRED)
-target_link_libraries(my_app PRIVATE byoio::stun byoio::turn byoio::crypto::openssl)
+target_link_libraries(my_app PRIVATE byoio::stun byoio::turn byoio::ice byoio::crypto::openssl)
 ```
 
 ## Usage
@@ -307,6 +334,29 @@ discovery.handle_read({{resolved_addr}, byoio::core::Error{}});
 auto out = discovery.poll_read();   // -> Discovered{addresses}
 ```
 
+### ICE agent (sans-IO; adapter drives handle_*/poll_*)
+
+Candidates must be gathered by the application/adapter today (M6-M8 cover the
+core/orchestration algorithms, not gathering) and added before `Start`:
+
+```cpp
+byoio::ice::IceAgentConfig cfg;
+cfg.local = {"aufrag", "apwd"};
+cfg.remote = {"bufrag", "bpwd"};   // learned out of band (e.g. SDP)
+cfg.role = byoio::ice::IceRole::Controlling;
+cfg.tiebreaker = /* random */ 0x1122334455667788ull;
+
+byoio::ice::IceAgent<> agent{cfg};
+agent.handle_write(byoio::ice::add_local_candidate(host_candidate));
+agent.handle_write(byoio::ice::add_remote_candidate(peer_candidate));
+agent.handle_write(byoio::ice::start_ice_checks());
+
+// adapter loop: drains agent.poll_write() -> sendto(out.local, out.to),
+// delivers received datagrams -> agent.handle_read({local, from, bytes}),
+// drives agent.handle_timeout(now) off agent.poll_timeout(), and drains
+// agent.poll_event() for Nominated{component, local, remote} / Completed / Failed.
+```
+
 ## Testing
 
 Sans-IO makes the protocol logic trivially testable, so tests are first-class and run
@@ -331,6 +381,13 @@ with no sockets under a fake clock:
   idempotency, 401/441 long-term auth, and allocation/permission expiry.
 - **STUN URI + discovery**: parser cases and the `StunDiscovery` machine driven with a
   `FakeDnsResolver`.
+- **ICE**: candidate priority/foundation worked examples and pair-priority formula checks;
+  checklist forming/pruning; the `Checklist` scheduler's frozen-algorithm initial states,
+  ordinary/triggered check selection, success-triggered unfreezing, and state transitions;
+  `CheckClientTransaction` driven with canned peer responses and a fake clock (success,
+  role conflict vs. generic error, retransmission, timeout); and full two-`IceAgent`
+  (controlling+controlled) end-to-end convergence, including a both-sides-Controlling
+  role-conflict scenario and a responder learning its peer as a peer-reflexive candidate.
 - **Loopback integration**: `stun_loopback_test` runs the blocking-UDP STUN server in a
   thread and a Binding client in the main thread over real loopback UDP with OpenSSL
   crypto, asserting the server-reflexive address matches the client's local address.
@@ -356,9 +413,9 @@ with no sockets under a fake clock:
   target runs ctest, merges profiles, and emits a text + HTML line/region/branch report.
   Current library-header coverage is ~95% lines / ~80% branches.
 
-The base build has 9 doctest unit/integration suites; the Clang build adds 3
-libFuzzer regression runs. With `-DBYOIO_BUILD_EXAMPLES=ON` the build adds the
-`stun_loopback_test`, `turn_echo`, and `turn_coturn_test` entries (`turn_coturn_test`
+The base build has 14 doctest unit/integration suites (9 STUN/TURN + 5 ICE); the Clang
+build adds 3 libFuzzer regression runs. With `-DBYOIO_BUILD_EXAMPLES=ON` the build adds
+the `stun_loopback_test`, `turn_echo`, and `turn_coturn_test` entries (`turn_coturn_test`
 skips with exit 77 if no coturn is reachable; `turn_echo` is self-contained). An
 ASan+UBSan build is green with no sanitizer trips. clang-format is clean.
 clang-tidy is advisory (config in `.clang-tidy`); wire it into CI to verify
@@ -413,6 +470,12 @@ and credentials via `BYOIO_COTURN_HOST`, `BYOIO_COTURN_PORT`, `BYOIO_COTURN_USER
 - **M3** TURN client state machine (RFC 8656) — done
 - **M4** TURN server state machine (RFC 8656) — done
 - **M5** hardening — fuzz + sanitizers + clang-tidy + packaging — done
+- **M6** ICE candidate model + priority/foundation math + pairing/pruning (RFC 8445 §5.1/§6.1.2) — done
+- **M7** ICE STUN attributes (PRIORITY/USE-CANDIDATE/ICE-CONTROL(LED|LING)) + connectivity-check messages + `CheckClientTransaction` + role-conflict resolution (RFC 8445 §7) — done
+- **M8** `IceAgent` orchestration — `Checklist` frozen/triggered-check scheduling, Ta pacing, peer-reflexive learning, role conflict, regular nomination + concluding ICE (RFC 8445 §6.1.4/§7/§8) — done
+- **M9** trickle ICE (RFC 8838) + SDP candidate-attribute string parse/format (RFC 8839) — planned
+- **M10** consent freshness (RFC 7675) + ICE restart (§9) + ICE-lite mode — planned
+- **M11** mDNS candidates (RFC 8828) + candidate gathering wired to `StunDiscovery`/`TurnClient`/interface enumeration + hardening (fuzz, ASan/UBSan, interop) — planned
 
 ## License
 
