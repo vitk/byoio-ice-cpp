@@ -1,0 +1,253 @@
+// byoio::ice — stateful per-pair connectivity check transaction (client
+// side), RFC 8445 §7.2.
+//
+// Sends one Binding request with retransmission (reusing
+// byoio::stun::RetxPolicy/RetxState, the same machinery StunClientTransaction
+// and TurnClient use), correlates the response by transaction id, and emits
+// a terminal Success/Error/RoleConflict/Timeout event.
+//
+// This drives exactly one check. Running many of these concurrently across
+// a checklist with Ta pacing (RFC 8445 §14.2), and deciding what a
+// RoleConflict event means for the *whole* session (switching role,
+// regenerating the tiebreaker, re-issuing on every affected pair), is the
+// IceAgent's job (a later milestone) — a role conflict is session-wide, not
+// pair-local, so it cannot be resolved inside a single pair's transaction.
+// This class only detects and reports it.
+//
+// The server side of a connectivity check has no equivalent state machine:
+// RFC 8445 §7.3 processing is stateless per request (validate, respond) —
+// see byoio::ice::parse_inbound_check / build_check_success_response /
+// build_role_conflict_response in check.hpp.
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <deque>
+#include <optional>
+#include <string>
+#include <variant>
+
+#include "byoio/core/bytes.hpp"
+#include "byoio/core/concepts.hpp"
+#include "byoio/core/error.hpp"
+#include "byoio/core/result.hpp"
+#include "byoio/core/transport_address.hpp"
+#include "byoio/crypto/openssl_crypto.hpp"
+#include "byoio/ice/candidate_pair.hpp"
+#include "byoio/ice/check.hpp"
+#include "byoio/stun/attr.hpp"
+#include "byoio/stun/client.hpp"
+#include "byoio/stun/codec.hpp"
+#include "byoio/stun/message.hpp"
+#include "byoio/stun/retx.hpp"
+
+namespace byoio::ice {
+
+using byoio::core::Bytes;
+using byoio::core::Error;
+using byoio::core::ErrorCategory;
+using byoio::core::result;
+using byoio::core::to_span;
+using byoio::core::TransportAddress;
+using byoio::stun::Clock;
+using byoio::stun::kDefaultRetxPolicy;
+using byoio::stun::RawDatagram;
+using byoio::stun::RetxPolicy;
+using byoio::stun::RetxState;
+using byoio::stun::TimePoint;
+using byoio::stun::TxnId;
+
+// Command to start (or restart, e.g. for a nominating re-check) one
+// connectivity check transaction.
+struct CheckCmd {
+    TransportAddress target;  // remote candidate address to check
+    std::string local_ufrag;
+    IceCredentials peer;  // peer's ufrag + password
+    std::uint32_t priority = 0;
+    IceRole role = IceRole::Controlling;
+    std::uint64_t tiebreaker = 0;
+    bool use_candidate = false;  // regular nomination: set on the nominating check
+};
+
+struct CheckEvent {
+    enum class Kind { Success, Error, RoleConflict, Timeout } kind;
+    TransportAddress mapped;       // Success: XOR-MAPPED-ADDRESS (peer-reflexive candidate input)
+    std::uint16_t error_code = 0;  // Error/RoleConflict
+    Error error{};
+};
+
+// Unlike stun::Outbound/turn::Outbound (which target one fixed server known
+// to the whole transaction), each check transaction's outbound datagram
+// carries its own destination since a caller may run many of these
+// concurrently against different candidate pairs; named distinctly so it
+// doesn't collide with those when both namespaces are opened at once.
+struct CheckOutbound {
+    Bytes bytes;
+    TransportAddress to;
+};
+
+// Protocol<Rin=RawDatagram, Win=CheckCmd, Ein=std::monostate,
+//   Rout=CheckEvent, Wout=CheckOutbound, Eout=CheckEvent, Error=Error, Time=TimePoint>.
+template <class CP = byoio::crypto::OpenSSLCrypto>
+class CheckClientTransaction {
+public:
+    using rin_type = RawDatagram;
+    using win_type = CheckCmd;
+    using ein_type = std::monostate;
+    using rout_type = CheckEvent;
+    using wout_type = CheckOutbound;
+    using eout_type = CheckEvent;
+    using error_type = Error;
+    using time_type = TimePoint;
+
+    CheckClientTransaction() = default;
+    explicit CheckClientTransaction(RetxPolicy rp) : retx_policy_(rp), retx_(retx_policy_) {}
+
+    result<void, Error> handle_write(CheckCmd cmd) {
+        cmd_ = std::move(cmd);
+        done_ = false;
+        return send_request();
+    }
+
+    result<void, Error> handle_read(RawDatagram dg) {
+        if (done_) return {};
+        // RFC 8445 §7.2.5.2.1: a response from an address other than the one
+        // the request was sent to is a non-symmetric transport address and
+        // MUST be discarded.
+        if (dg.from != cmd_.target) return {};
+        if (!byoio::stun::is_stun(to_span(dg.data))) return {};
+        auto r = byoio::stun::decode(to_span(dg.data));
+        if (!r) return {};
+        const auto& msg = r.value();
+        if (msg.txn_id != txn_id_) return {};
+        retx_.cancel();
+        done_ = true;
+        if (msg.cls == byoio::stun::MsgClass::Success) return handle_success(msg);
+        if (msg.cls == byoio::stun::MsgClass::Error) return handle_error(msg);
+        return {};
+    }
+
+    result<void, Error> handle_event(std::monostate) { return {}; }
+
+    result<void, Error> handle_timeout(TimePoint t) {
+        if (done_) return {};
+        if (retx_.on_timeout(t)) {
+            outbound_.push_back(CheckOutbound{encoded_, cmd_.target});
+        }
+        if (retx_.given_up()) {
+            done_ = true;
+            emit(CheckEvent{
+                CheckEvent::Kind::Timeout, {}, 0, Error{ErrorCategory::Transaction, 0, "timeout"}});
+        }
+        return {};
+    }
+
+    std::optional<CheckEvent> poll_read() {
+        if (results_.empty()) return std::nullopt;
+        auto e = std::move(results_.front());
+        results_.pop_front();
+        return e;
+    }
+    std::optional<CheckOutbound> poll_write() {
+        if (outbound_.empty()) return std::nullopt;
+        auto o = std::move(outbound_.front());
+        outbound_.pop_front();
+        return o;
+    }
+    std::optional<CheckEvent> poll_event() { return poll_read(); }
+    std::optional<TimePoint> poll_timeout() {
+        if (done_) return std::nullopt;
+        return retx_.next_deadline();
+    }
+    result<void, Error> close() {
+        retx_.cancel();
+        done_ = true;
+        return {};
+    }
+
+    [[nodiscard]] bool done() const noexcept { return done_; }
+    [[nodiscard]] const TxnId& txn_id() const noexcept { return txn_id_; }
+
+    // Injectable clock for deterministic tests; defaults to steady_clock::now.
+    static TimePoint& now() {
+        static TimePoint t = Clock::now();
+        return t;
+    }
+
+private:
+    TxnId new_txn() noexcept {
+        static std::uint8_t n = 1;
+        TxnId t{};
+        std::generate(t.begin(), t.end(), []() { return std::byte{n++}; });
+        return t;
+    }
+
+    void emit(CheckEvent e) { results_.push_back(std::move(e)); }
+
+    result<void, Error> send_request() {
+        txn_id_ = new_txn();
+        auto built = build_check_request(txn_id_, cmd_.local_ufrag, cmd_.peer, cmd_.priority,
+                                         cmd_.role, cmd_.tiebreaker, cmd_.use_candidate, crypto_);
+        if (!built) return built.error();
+        encoded_ = std::move(built.value());
+        retx_.arm(now());
+        outbound_.push_back(CheckOutbound{encoded_, cmd_.target});
+        return {};
+    }
+
+    result<void, Error> handle_success(const byoio::stun::StunMessage& msg) {
+        CheckEvent ev{CheckEvent::Kind::Success, {}, 0, Error{}};
+        for (const auto& a : msg.attrs) {
+            if (a.type == byoio::stun::kAttrXorMappedAddress) {
+                if (const auto* x = std::get_if<byoio::stun::XorMappedAddr>(&a.value)) {
+                    ev.mapped = x->addr;
+                }
+            }
+        }
+        emit(ev);
+        return {};
+    }
+
+    result<void, Error> handle_error(const byoio::stun::StunMessage& msg) {
+        std::uint16_t code = 0;
+        std::optional<std::string> reason;
+        for (const auto& a : msg.attrs) {
+            if (a.type == byoio::stun::kAttrErrorCode) {
+                if (const auto* e = std::get_if<byoio::stun::ErrorCode>(&a.value)) {
+                    code = e->code;
+                    if (!e->reason.empty()) reason = e->reason;
+                }
+            }
+        }
+        if (code == byoio::stun::kErrRoleConflict) {
+            emit(CheckEvent{
+                CheckEvent::Kind::RoleConflict,
+                {},
+                code,
+                Error{ErrorCategory::Transaction, code, reason.value_or("Role Conflict")}});
+            return {};
+        }
+        emit(CheckEvent{
+            CheckEvent::Kind::Error,
+            {},
+            code,
+            Error{ErrorCategory::Transaction, code, reason.value_or("ICE check error")}});
+        return {};
+    }
+
+    CheckCmd cmd_;
+    RetxPolicy retx_policy_ = kDefaultRetxPolicy;
+    TxnId txn_id_{};
+    Bytes encoded_;
+    RetxState retx_{retx_policy_};
+    std::deque<CheckOutbound> outbound_;
+    std::deque<CheckEvent> results_;
+    bool done_ = false;
+    CP crypto_{};
+};
+
+static_assert(byoio::core::Protocol<CheckClientTransaction<byoio::crypto::OpenSSLCrypto>,
+                                    RawDatagram, CheckCmd, std::monostate>);
+
+}  // namespace byoio::ice

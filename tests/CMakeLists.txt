@@ -73,3 +73,11 @@ target_link_libraries(byoio_ice_check_tests PRIVATE byoio::ice byoio::crypto::op
 target_compile_features(byoio_ice_check_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_ice_check_tests COMMAND byoio_ice_check_tests)
 byoio_coverage_track(byoio_ice_check_tests)
+
+# M7: stateful per-pair connectivity check transaction (RFC 8445 §7.2) with
+# retransmission, built on top of the message layer above.
+add_executable(byoio_ice_check_transaction_tests ice_check_transaction_tests.cpp)
+target_link_libraries(byoio_ice_check_transaction_tests PRIVATE byoio::ice byoio::crypto::openssl byoio_doctest)
+target_compile_features(byoio_ice_check_transaction_tests PRIVATE cxx_std_20)
+add_test(NAME byoio_ice_check_transaction_tests COMMAND byoio_ice_check_transaction_tests)
+byoio_coverage_track(byoio_ice_check_transaction_tests)
