@@ -38,18 +38,22 @@ duplicating it.
   401/437/440/441/442/443/486/508, allocation quota, and allocation/permission/channel
   expiry. The Allocate success response is deferred until the adapter reports the relay
   socket bind.
-- **ICE (RFC 8445), core + orchestration (M6-M10)**: candidate model + RFC 8445 §5.1.2
-  priority/foundation math; pairing + pruning (§6.1.2); the `Checklist` scheduler
-  (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks); PRIORITY/USE-CANDIDATE/
-  ICE-CONTROL(LED|LING) STUN attributes; `CheckClientTransaction` (per-pair
-  connectivity check with retransmission); `IceAgent` -- Ta-paced checks,
-  inbound-check (server-side) handling, peer-reflexive candidate learning,
-  role-conflict detection/repair, and regular nomination + concluding ICE;
-  trickle ICE (RFC 8838) and SDP candidate-attribute strings (RFC 8839 §5.1);
-  ICE-lite mode (RFC 8445 §4.2); consent freshness (RFC 7675); and ICE restart
-  (RFC 8445 §9). Candidate *gathering* (wiring `IceAgent` to real STUN/TURN/
-  interface enumeration) and mDNS candidates are not yet implemented -- see
-  [`docs/conformance.md`](docs/conformance.md).
+- **ICE (RFC 8445), core + orchestration + gathering (M6-M11)**: candidate model +
+  RFC 8445 §5.1.2 priority/foundation math; pairing + pruning (§6.1.2); the
+  `Checklist` scheduler (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks);
+  PRIORITY/USE-CANDIDATE/ICE-CONTROL(LED|LING) STUN attributes;
+  `CheckClientTransaction` (per-pair connectivity check with retransmission);
+  `IceAgent` -- Ta-paced checks, inbound-check (server-side) handling,
+  peer-reflexive candidate learning, role-conflict detection/repair, and regular
+  nomination + concluding ICE; trickle ICE (RFC 8838) and SDP candidate-attribute
+  strings (RFC 8839 §5.1); ICE-lite mode (RFC 8445 §4.2); consent freshness
+  (RFC 7675); ICE restart (RFC 8445 §9); `CandidateGatherer` -- host
+  (adapter-supplied interface list), server-reflexive (`StunClientTransaction`),
+  and relay (`TurnClient`) candidate gathering, decoupled from `IceAgent` and
+  pairing naturally with a trickle-enabled agent; and RFC 8828 mDNS-obfuscated
+  host candidates (opt-in `CandidateGatherer::mdns`, `MdnsRegistrar`/
+  `MdnsResolver` adapter concepts). See [`docs/conformance.md`](docs/conformance.md)
+  for the full per-feature status.
 - **Pluggable crypto**: `CryptoProvider` concept (HMAC-SHA1/SHA256, SHA-256, MD5,
   CRC-32); `OpenSSLCrypto` default backend, `NullCrypto`/stub for tests.
 - **Blocking-UDP adapter + examples**: `byoio::transport` ships a header-only blocking
@@ -117,8 +121,8 @@ flowchart LR
 ```
 
 Dependencies flow `core` ← `crypto` ← `stun` ← `turn`, with `ice` depending on both `stun`
-(connectivity checks) and `turn` (relay candidates, not yet wired up); nothing in core or
-the protocol layers includes OS socket headers — all I/O is an adapter concern.
+(connectivity checks) and `turn` (relay candidates, via `CandidateGatherer`); nothing in
+core or the protocol layers includes OS socket headers — all I/O is an adapter concern.
 `byoio::transport` is a header-only blocking-UDP adapter that depends on the protocol
 layers but nothing depends on it.
 
@@ -133,7 +137,7 @@ the sans-IO design principle this library follows). The namespaces mirror the de
 | `byoio::crypto` | `CryptoProvider` concept (HMAC-SHA1/SHA256, SHA-256, MD5, CRC-32); `NullCrypto` for tests, `OpenSSLCrypto` default backend |
 | `byoio::stun` | STUN (RFC 8489): message/attribute codec, message-type encoding, MESSAGE-INTEGRITY / -SHA256 / FINGERPRINT, short- and long-term auth key derivation, RFC 7983 demux, `stun:`/`stuns:` URI parsing + sans-IO `StunDiscovery`/`DnsResolver` |
 | `byoio::turn` | TURN (RFC 8656): message + attribute codec, ChannelData framing, and the sans-IO `TurnClient` and `TurnServer` state machines (Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data; server enforces 401/437/440/441/442/443/486/508 and allocation/permission/channel expiry) |
-| `byoio::ice` | ICE (RFC 8445, M6-M10): candidate model + priority/foundation (§5.1), pairing/pruning (§6.1.2), the `Checklist` scheduler (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks), new STUN attributes (PRIORITY/USE-CANDIDATE/ICE-CONTROL(LED\|LING)) added to `byoio::stun::attr`, `CheckClientTransaction` (per-pair check with retransmission), and `IceAgent` (Ta pacing, inbound checks, peer-reflexive learning, role conflict, nomination, trickle, ICE-lite, consent freshness, ICE restart) |
+| `byoio::ice` | ICE (RFC 8445, M6-M11): candidate model + priority/foundation (§5.1), pairing/pruning (§6.1.2), the `Checklist` scheduler (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks), new STUN attributes (PRIORITY/USE-CANDIDATE/ICE-CONTROL(LED\|LING)) added to `byoio::stun::attr`, `CheckClientTransaction` (per-pair check with retransmission), `IceAgent` (Ta pacing, inbound checks, peer-reflexive learning, role conflict, nomination, trickle, ICE-lite, consent freshness, ICE restart), `CandidateGatherer` (host/srflx/relay gathering, RFC 8828 mDNS opt-in), and SDP candidate-attribute parse/format (RFC 8839 §5.1, with opt-in mDNS `.local` support) |
 | `byoio::transport` | Blocking-UDP I/O adapter (examples/integration only): `UdpSocket`, `TransportAddress`↔`sockaddr`, `getaddrinfo` resolve, and `run_blocking_client`/`run_blocking_server` loop drivers that run a sans-IO machine over a real socket with retransmission timers via `poll_timeout` + `poll(2)` |
 
 ## Supported RFCs
@@ -146,10 +150,11 @@ the sans-IO design principle this library follows). The namespaces mirror the de
 | 7064 | STUN URI | `stun:`/`stuns:` parsing (default ports 3478/5349, IPv4/bracketed IPv6) + sans-IO `StunDiscovery`/`DnsResolver` |
 | 5769 | STUN Test Vectors | conformance (RFC 5769 vectors decoded + verified byte-exact) |
 | 6062 | TURN TCP allocations | parsed by the codec; client/server flow not implemented |
-| 8445 | Interactive Connectivity Establishment (ICE) | core algorithms + orchestration (M6-M10): candidate model/priority/foundation, pairing/pruning, `Checklist` frozen/triggered-check scheduling, connectivity checks (client+server), role conflict, peer-reflexive learning, regular nomination, concluding ICE, ICE-lite (§4.2/§8.2.1), ICE restart (§9). Not yet: candidate gathering wired to real STUN/TURN/interfaces, the both-lite (§8.2.2) case, aggressive nomination |
-| 8838 | Trickle ICE | `IceAgent` supports post-`Start()` incremental candidate addition + pairing/pruning and local/remote end-of-candidates signaling (M9b), opt-in via `IceAgentConfig::trickle` |
-| 8839 | SDP Offer/Answer for ICE | `parse_candidate_attribute()`/`format_candidate_attribute()` for the `a=candidate:...` line grammar (§5.1, M9a); no SDP document parsing |
+| 8445 | Interactive Connectivity Establishment (ICE) | core algorithms + orchestration + gathering (M6-M11): candidate model/priority/foundation, pairing/pruning, `Checklist` frozen/triggered-check scheduling, connectivity checks (client+server), role conflict, peer-reflexive learning, regular nomination, concluding ICE, ICE-lite (§4.2/§8.2.1), ICE restart (§9), `CandidateGatherer` (host/srflx/relay, §5.1.1). Not yet: the both-lite (§8.2.2) case, aggressive nomination |
+| 8838 | Trickle ICE | `IceAgent` supports post-`Start()` incremental candidate addition + pairing/pruning and local/remote end-of-candidates signaling (M9b), opt-in via `IceAgentConfig::trickle`; `CandidateGatherer` is a natural trickle producer |
+| 8839 | SDP Offer/Answer for ICE | `parse_candidate_attribute()`/`format_candidate_attribute()` for the `a=candidate:...` line grammar (§5.1, M9a), with opt-in RFC 8828 mDNS `.local` name support (M11c); no SDP document parsing |
 | 7675 | STUN Usage for Consent Freshness | `IceAgent` sends periodic post-completion Binding checks per component and reports `ConsentLost` after 30s (configurable) without a valid response, opt-in via `IceAgentConfig::consent` |
+| 8828 | mDNS candidates in ICE | `CandidateGatherer::mdns` opt-in assigns a random `<uuid>.local` name per host candidate + `MdnsRegistrar` adapter concept; `MdnsResolver` concept + `parse_candidate_attribute(..., allow_mdns=true)` for the receiving side (resolution itself is the application's job, M11c) |
 
 A per-feature checklist with covered/partial/gap status lives in
 [`docs/conformance.md`](docs/conformance.md).
@@ -168,15 +173,19 @@ A per-feature checklist with covered/partial/gap status lives in
   reuses them.
 - `include/byoio/turn/` — TURN message + attribute codec, ChannelData framing, and the
   sans-IO `TurnClient` and `TurnServer` state machines; reuses the STUN header/TLV codec.
-- `include/byoio/ice/` — ICE (RFC 8445, M6-M10): `candidate.hpp` (`Candidate`,
-  priority/foundation), `candidate_pair.hpp` (`CandidatePair`, pair priority, `IceRole`),
-  `checklist.hpp` (`form_pairs`/`prune_pairs` + the stateful `Checklist` scheduler,
-  including the ICE-lite-only `next_triggered_check()`), `check.hpp` (connectivity-check
-  message building/parsing + role-conflict resolution), `check_transaction.hpp`
-  (`CheckClientTransaction`, per-pair check with retransmission), `agent.hpp`
-  (`IceAgent`, the orchestration layer: trickle (RFC 8838), ICE-lite (§4.2), consent
-  freshness (RFC 7675), and ICE restart (§9)), `sdp_candidate.hpp` (RFC 8839 §5.1
-  `a=candidate:...` string parse/format). New PRIORITY/USE-CANDIDATE/
+- `include/byoio/ice/` — ICE (RFC 8445, M6-M11): `candidate.hpp` (`Candidate`,
+  priority/foundation, optional `mdns_name`), `candidate_pair.hpp` (`CandidatePair`,
+  pair priority, `IceRole`), `checklist.hpp` (`form_pairs`/`prune_pairs` + the stateful
+  `Checklist` scheduler, including the ICE-lite-only `next_triggered_check()`),
+  `check.hpp` (connectivity-check message building/parsing + role-conflict resolution),
+  `check_transaction.hpp` (`CheckClientTransaction`, per-pair check with
+  retransmission), `agent.hpp` (`IceAgent`, the orchestration layer: trickle
+  (RFC 8838), ICE-lite (§4.2), consent freshness (RFC 7675), and ICE restart (§9)),
+  `gather.hpp` (`CandidateGatherer`: host/srflx/relay candidate gathering,
+  `InterfaceEnumerator` adapter concept, RFC 8828 mDNS opt-in), `mdns.hpp`
+  (`MdnsRegistrar`/`MdnsResolver` adapter concepts + `generate_mdns_name()`),
+  `sdp_candidate.hpp` (RFC 8839 §5.1 `a=candidate:...` string parse/format, with
+  opt-in mDNS `.local` name support). New PRIORITY/USE-CANDIDATE/
   ICE-CONTROL(LED|LING) attributes live in `byoio/stun/attr.hpp` alongside the existing
   STUN attributes, since ICE checks are plain STUN Binding messages.
 - `include/byoio/transport/` — `blocking_udp.hpp`: the blocking-UDP adapter (`UdpSocket`,
@@ -188,8 +197,11 @@ A per-feature checklist with covered/partial/gap status lives in
   `channel_data_fuzz`); gated behind `-DBYOIO_BUILD_FUZZ=ON` (Clang only).
 - `examples/` — blocking-UDP STUN binding client + server + a loopback integration test
   (`stun_loopback_test`), a self-contained TURN echo loopback test (`turn_echo`) that
-  runs the full client+server stack with no external server, plus a coturn TURN
-  integration test (`turn_coturn_test`), all driven by `byoio::transport`.
+  runs the full client+server stack with no external server, a coturn TURN
+  integration test (`turn_coturn_test`), a self-contained ICE echo loopback test
+  (`ice_echo`: `CandidateGatherer` + two `IceAgent`s over real loopback UDP), and a
+  libnice interop test (`ice_nice_interop_test`, skips if libnice isn't available),
+  all driven by `byoio::transport`.
 - `docs/` — `conformance.md`: the RFC conformance matrix checklist.
 
 ## Build
@@ -341,16 +353,42 @@ discovery.handle_read({{resolved_addr}, byoio::core::Error{}});
 auto out = discovery.poll_read();   // -> Discovered{addresses}
 ```
 
+### Candidate gathering (sans-IO; adapter drives handle_*/poll_*)
+
+`CandidateGatherer` turns an adapter-supplied interface list (and, if
+configured, STUN/TURN servers) into `Candidate`s, decoupled from `IceAgent`:
+the application drains its output and feeds `IceAgent` itself.
+
+```cpp
+byoio::ice::GatherConfig gcfg;
+gcfg.stun_servers = {{stun_server_addr}};
+gcfg.turn_servers = {{turn_server_addr, "user", "pass"}};
+// gcfg.mdns = true;  // RFC 8828: obfuscate host candidates behind .local names
+
+byoio::ice::CandidateGatherer<> gatherer{gcfg};
+gatherer.handle_write(byoio::ice::start_gathering());
+// adapter drains gatherer.poll_event() -> EnumerateInterfaces (call getifaddrs()) /
+// RegisterMdnsName (publish "<name>.local" via mDNS), and pushes interfaces back:
+gatherer.handle_write(byoio::ice::supply_interfaces({{iface_addr}}));
+
+// adapter loop: drains gatherer.poll_write() -> sendto(out.local, out.to) for the
+// internal StunClientTransaction/TurnClient traffic, delivers responses via
+// gatherer.handle_read({local, from, bytes}), drives gatherer.handle_timeout(now),
+// and drains gatherer.poll_read() for GatheredCandidate{Candidate|Complete} --
+// feed each Candidate into agent.handle_write(add_local_candidate(c)), and once
+// Complete arrives, call agent.handle_write(local_candidates_done()).
+```
+
 ### ICE agent (sans-IO; adapter drives handle_*/poll_*)
 
-Candidates must be gathered by the application/adapter today (M6-M10 cover
-core/orchestration, trickle, ICE-lite, consent, and restart -- not gathering).
 By default all candidates are added before `Start`; set
-`IceAgentConfig::trickle = true` to keep adding candidates afterward and
-signal `local_candidates_done()`/`remote_candidates_done()` once each side's
-generation is complete (RFC 8838). Set `IceAgentConfig::lite = true` for an
-ICE-lite agent, `consent = true` for RFC 7675 consent freshness, and send
-`restart_ice(new_local, new_remote)` for an RFC 8445 §9 ICE restart:
+`IceAgentConfig::trickle = true` to keep adding candidates afterward (the
+natural pairing for `CandidateGatherer`, which produces candidates
+incrementally) and signal `local_candidates_done()`/`remote_candidates_done()`
+once each side's generation is complete (RFC 8838). Set
+`IceAgentConfig::lite = true` for an ICE-lite agent, `consent = true` for
+RFC 7675 consent freshness, and send `restart_ice(new_local, new_remote)` for
+an RFC 8445 §9 ICE restart:
 
 ```cpp
 byoio::ice::IceAgentConfig cfg;
@@ -410,11 +448,25 @@ with no sockets under a fake clock:
   consent freshness (healthy periodic checks vs. `ConsentLost` once the peer goes
   silent past the timeout); ICE restart (state reset under fresh credentials followed
   by a second convergence, including resetting an in-flight ordinary/consent check
-  without crashing); and robustness to malformed/unexpected input at the `IceAgent`
+  without crashing); robustness to malformed/unexpected input at the `IceAgent`
   level (non-STUN/undecodable datagrams, an unrecognized transaction id, a
   non-role-conflict error response, and a check that times out with no response --
   each correctly ignored or failing just the affected pair without disrupting the
-  rest of the checklist).
+  rest of the checklist); and a Succeeded-but-unnominated pair correctly reporting
+  Running rather than a premature Failed (the controlled side never self-nominates,
+  so the checklist can't yet tell "waiting for the peer's nomination" from "nothing
+  left to try").
+- **Candidate gathering**: `CandidateGatherer` driven with a fake interface list and a
+  fake clock -- host candidates from adapter-supplied interfaces (loopback/link-local
+  filtering, opt-in), server-reflexive candidates from canned STUN Binding responses
+  (success, error, a server that never responds still lets `Complete` fire once given
+  up, multiple interfaces each getting their own candidate), relay candidates from
+  canned TURN Allocate responses (success with srflx as the related address, error, a
+  slow TURN server not blocking a STUN server's candidate), and RFC 8828 mDNS name
+  assignment (opt-in, distinct names per interface, no `RegisterMdnsName` request when
+  disabled). Separately, `generate_mdns_name()`/`has_mdns_suffix()` are tested directly
+  for format/determinism/uniqueness, and `sdp_candidate.hpp`'s mDNS parsing/formatting
+  is tested for round-trips and correct rejection of non-`.local` FQDNs.
 - **Loopback integration**: `stun_loopback_test` runs the blocking-UDP STUN server in a
   thread and a Binding client in the main thread over real loopback UDP with OpenSSL
   crypto, asserting the server-reflexive address matches the client's local address.
@@ -430,6 +482,15 @@ with no sockets under a fake clock:
   OpenSSL HMAC.  Env-configurable (`BYOIO_COTURN_HOST/PORT/USER/PASS/REALM`); skips
   (ctest exit 77) if coturn is not reachable.
   See [Running the coturn interop test](#running-the-coturn-interop-test) below.
+- **ICE echo loopback**: `ice_echo` gathers a host candidate on each side via
+  `CandidateGatherer` from a real loopback UDP socket, exchanges candidates/credentials
+  in-process, and runs two `IceAgent`s (trickle-enabled) to Completed over real
+  loopback UDP -- the ICE analog of `turn_echo`. Self-contained, no external server.
+- **libnice interop**: `ice_nice_interop_test` spawns libnice's `sdp-example` binary as
+  a subprocess (not a build dependency -- see [Conformance notes](#conformance-notes)),
+  exchanges base64-encoded RFC 8839 SDP over its stdin/stdout, and converges with it
+  over loopback UDP. Skips (ctest exit 77) if libnice's `sdp-example` isn't found; set
+  `BYOIO_NICE_AGENT` to its path to run it for real.
 - **Crypto vectors**: HMAC-SHA1 (RFC 2202), HMAC-SHA256 (RFC 4231), SHA-256, MD5,
   CRC-32 (`0xCBF43926`) verified against OpenSSL.
 - **Fuzz**: libFuzzer on `stun::decode`, `turn::decode`, and `turn::decode_channel_data`
@@ -446,14 +507,14 @@ with no sockets under a fake clock:
   `ice_check_transaction_tests` and indirectly via `IceAgent` in `ice_agent_tests`),
   not untested behavior.
 
-The base build has 15 doctest unit/integration suites (9 STUN/TURN + 6 ICE) -- the
-`ice_agent`/`ice_checklist_scheduler` suites gained ICE-lite, consent freshness, ICE
-restart, and `next_triggered_check()` test cases in M10 without adding new top-level
-ctest entries; the Clang build adds 3 libFuzzer regression runs. With
-`-DBYOIO_BUILD_EXAMPLES=ON` the build adds the `stun_loopback_test`, `turn_echo`, and
-`turn_coturn_test` entries (`turn_coturn_test` skips with exit 77 if no coturn is
-reachable; `turn_echo` is self-contained). An ASan+UBSan build is green with no
-sanitizer trips. clang-format is clean.
+The base build has 17 doctest unit/integration suites (9 STUN/TURN + 8 ICE) -- M11
+added `byoio_ice_gather_tests` and `byoio_ice_mdns_tests`; the Clang build adds 3
+libFuzzer regression runs. With `-DBYOIO_BUILD_EXAMPLES=ON` the build adds the
+`stun_loopback_test`, `turn_echo`, `turn_coturn_test`, `ice_echo`, and
+`ice_nice_interop_test` entries (`turn_coturn_test`/`ice_nice_interop_test` skip via
+`SKIP_RETURN_CODE 77` if coturn/libnice aren't reachable; `turn_echo`/`ice_echo` are
+self-contained). An ASan+UBSan build is green with no sanitizer trips. clang-format is
+clean.
 clang-tidy is advisory (config in `.clang-tidy`); wire it into CI to verify
 automatically.
 
@@ -495,6 +556,14 @@ and credentials via `BYOIO_COTURN_HOST`, `BYOIO_COTURN_PORT`, `BYOIO_COTURN_USER
   `Reserved(2) + ICMP Type(1) + ICMP Code(1) + Error Data(var)` — the byte order was
   caught by a full-text RFC read, not by self-consistent round-trip tests alone.
 - **TransportAddress** has `operator<=>` so it can key the permissions map.
+- **libnice** is used only as an external interop test partner (`ice_nice_interop_test`
+  spawns its `sdp-example` binary as a subprocess), never as a build dependency -- its
+  GLib-mainloop/callback I/O model doesn't fit this library's push/pull sans-IO
+  `Protocol` concept, and pulling in GLib would break the project's zero-heavy-deps
+  design. The exchange itself follows libnice's own `sdp-example.c` protocol
+  (base64-encoded RFC 8839 SDP over stdin/stdout) but has not been run against a real
+  libnice build in this repository's development environment; verify it yourself with
+  `BYOIO_NICE_AGENT` pointed at a built `sdp-example` before relying on it in CI.
 
 ## Milestones
 
@@ -511,7 +580,10 @@ and credentials via `BYOIO_COTURN_HOST`, `BYOIO_COTURN_PORT`, `BYOIO_COTURN_USER
 - **M8** `IceAgent` orchestration — `Checklist` frozen/triggered-check scheduling, Ta pacing, peer-reflexive learning, role conflict, regular nomination + concluding ICE (RFC 8445 §6.1.4/§7/§8) — done
 - **M9** trickle ICE (RFC 8838) + SDP candidate-attribute string parse/format (RFC 8839 §5.1) — done
 - **M10** consent freshness (RFC 7675) + ICE restart (RFC 8445 §9) + ICE-lite mode (§4.2) — done
-- **M11** mDNS candidates (RFC 8828) + candidate gathering wired to `StunDiscovery`/`TurnClient`/interface enumeration + hardening (fuzz, ASan/UBSan, interop) — planned
+- **M11a** `CandidateGatherer` host candidates from an adapter-supplied interface list (RFC 8445 §5.1.1) — done
+- **M11b** `CandidateGatherer` server-reflexive (`StunClientTransaction`) + relay (`TurnClient`) candidates + `ice_echo` loopback example — done
+- **M11c** RFC 8828 mDNS-obfuscated host candidates (`MdnsRegistrar`/`MdnsResolver`, `CandidateGatherer::mdns`, SDP `.local` support) — done
+- **M11d** hardening (ASan/UBSan pass) + docs + libnice interop test (`ice_nice_interop_test`, skip-if-unavailable) — done
 
 ## License
 

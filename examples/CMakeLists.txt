@@ -25,6 +25,7 @@ add_executable(turn_coturn_test turn_coturn_test.cpp)
 target_link_libraries(turn_coturn_test PRIVATE byoio::turn byoio::crypto::openssl)
 target_compile_features(turn_coturn_test PRIVATE cxx_std_20)
 add_test(NAME turn_coturn_test COMMAND turn_coturn_test)
+set_tests_properties(turn_coturn_test PROPERTIES SKIP_RETURN_CODE 77)
 
 # TURN echo loopback integration: runs our own TurnServerAgent (with a real relay
 # adapter) in a thread and a TurnClient in the main thread over loopback UDP with
@@ -45,3 +46,15 @@ add_executable(ice_echo ice_echo.cpp)
 target_link_libraries(ice_echo PRIVATE byoio::ice byoio::crypto::openssl)
 target_compile_features(ice_echo PRIVATE cxx_std_20)
 add_test(NAME ice_echo COMMAND ice_echo)
+
+# libnice interop test (M11d): spawns libnice's sdp-example binary as an
+# external interop partner (not a build dependency -- see the ICE plan's
+# "build natively vs. wrap a dependency" decision) and converges with our
+# IceAgent over loopback UDP via an SDP exchange. Skips (ctest exit 77) if
+# libnice's sdp-example isn't found; set BYOIO_NICE_AGENT to its path to
+# run it for real.
+add_executable(ice_nice_interop_test ice_nice_interop_test.cpp)
+target_link_libraries(ice_nice_interop_test PRIVATE byoio::ice byoio::crypto::openssl)
+target_compile_features(ice_nice_interop_test PRIVATE cxx_std_20)
+add_test(NAME ice_nice_interop_test COMMAND ice_nice_interop_test)
+set_tests_properties(ice_nice_interop_test PROPERTIES SKIP_RETURN_CODE 77)

@@ -104,8 +104,8 @@ unit/integration tests; gaps are noted explicitly.
 | ICE-lite: reply 487 instead of switching to Controlling on a role-conflict instruction | §4.2 (defensive) | covered | M10 |
 | Both-peers-lite case (no checks at all; pick highest-priority pair directly) | §8.2.2 | not covered | — |
 | ICE restart (fresh ufrag/pwd, full state reset) | §9 | covered via `restart_ice()`, opt-in call; simplified vs. the RFC's "run old and new checklists side by side" model -- the caller keeps using the last known selected pair until a new one is nominated | M10 |
-| mDNS-obfuscated host candidates | RFC 8828 | not covered | M11 |
-| Candidate gathering: host (interface enumeration), server-reflexive (`StunClientTransaction`/`StunDiscovery`), relay (`TurnClient`) wired into `IceAgent` | §5.1.1 (Full ICE) | not covered: `IceAgent` takes already-gathered `Candidate`s via `add_local_candidate`/`add_remote_candidate` | M11 |
+| mDNS-obfuscated host candidates | RFC 8828 | covered: `CandidateGatherer`'s `mdns` opt-in assigns a random `<uuid>.local` name per host candidate and emits a `RegisterMdnsName` request for the adapter; `parse_candidate_attribute()`'s `allow_mdns` parameter accepts an unresolved `.local` remote candidate (resolving it is the application's job, via an `MdnsResolver`) | M11c |
+| Candidate gathering: host (`InterfaceEnumerator`), server-reflexive (`StunClientTransaction`), relay (`TurnClient`) composed by a new `CandidateGatherer` | §5.1.1 (Full ICE) | covered: `CandidateGatherer` is decoupled from `IceAgent` -- the application drains `GatheredCandidate`s and feeds them into `add_local_candidate()`/`local_candidates_done()` itself, pairing naturally with a trickle-enabled agent | M11a/M11b |
 | Aggressive nomination | §8.1.1.2 | not covered (regular nomination only) | — |
 
 ## RFC 8838 — Trickle ICE
@@ -141,7 +141,7 @@ unit/integration tests; gaps are noted explicitly.
 | `raddr`/`rport` (related address) | covered | M9 |
 | IPv4 literal connection-address | covered | M9 |
 | IPv6 literal connection-address (`::` compression) | covered; no embedded IPv4 tail (e.g. `::ffff:192.0.2.1`) | M9 |
-| FQDN / mDNS (`.local`) connection-address | not covered: rejected as an unsupported non-literal address | — |
+| FQDN / mDNS (`.local`) connection-address | covered (opt-in): `parse_candidate_attribute(s, allow_mdns=true)` accepts a `.local` name unresolved (`Candidate::mdns_name`); rejected by default (`allow_mdns=false`, preserving M9 behavior). Non-`.local` FQDNs are still rejected either way | M11c |
 | Non-UDP transport (TCP candidates, RFC 6544) | not covered: rejected (this library only gathers UDP) | — |
 | Unknown extension attributes (`*(SP name SP value)` tail) | covered: accepted and ignored | M9 |
 | `ice-ufrag`/`ice-pwd`/`ice-lite`/`ice-mismatch`/`ice-options` SDP attributes | not covered: these are bare tokens, not part of the candidate line, and need no dedicated parser | — |
@@ -172,3 +172,11 @@ unit/integration tests; gaps are noted explicitly.
 | Blocking-UDP transport adapter + loopback integration test | covered (M2) |
 | coturn interop test (full TURN lifecycle against a real coturn server) | covered |
 | TURN echo loopback (full client+server stack, real relay adapter, no external server) | covered |
+
+## Hardening (M11d)
+
+| Feature | Status |
+| --- | --- |
+| ASan/UBSan pass over all M11 candidate-gathering/mDNS code | covered |
+| `ice_echo` loopback integration (`CandidateGatherer` + two `IceAgent`s, real UDP, no external server) | covered |
+| libnice interop test (`ice_nice_interop_test`, spawns libnice's `sdp-example` as a subprocess, exchanges RFC 8839 SDP, converges over loopback) | partial: skips (ctest exit 77) when libnice's `sdp-example` isn't found (`BYOIO_NICE_AGENT` env var to point at a built binary); the exchange path itself has not been run against a real libnice build in this environment |
