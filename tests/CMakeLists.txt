@@ -81,3 +81,11 @@ target_link_libraries(byoio_ice_check_transaction_tests PRIVATE byoio::ice byoio
 target_compile_features(byoio_ice_check_transaction_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_ice_check_transaction_tests COMMAND byoio_ice_check_transaction_tests)
 byoio_coverage_track(byoio_ice_check_transaction_tests)
+
+# M8: Checklist scheduler -- RFC 8445 §6.1.4 frozen algorithm + §7.2.5.4
+# triggered-check queue. Pure data-structure milestone, no networking.
+add_executable(byoio_ice_checklist_scheduler_tests ice_checklist_scheduler_tests.cpp)
+target_link_libraries(byoio_ice_checklist_scheduler_tests PRIVATE byoio::ice byoio_doctest)
+target_compile_features(byoio_ice_checklist_scheduler_tests PRIVATE cxx_std_20)
+add_test(NAME byoio_ice_checklist_scheduler_tests COMMAND byoio_ice_checklist_scheduler_tests)
+byoio_coverage_track(byoio_ice_checklist_scheduler_tests)

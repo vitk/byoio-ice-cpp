@@ -1,9 +1,16 @@
 // byoio::ice — forming and pruning checklists of candidate pairs
-// (RFC 8445 §6.1.2).
+// (RFC 8445 §6.1.2), plus the stateful Checklist scheduler (§6.1.4 frozen
+// algorithm, §7.2.5.4 triggered checks).
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <deque>
 #include <map>
+#include <optional>
+#include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -59,5 +66,184 @@ namespace byoio::ice {
     for (const auto& [key, idx] : best_index) pruned.push_back(std::move(pairs[idx]));
     return pruned;
 }
+
+// RFC 8445 §6.1.2.1 "Checklist State": Running (still has work to do),
+// Completed (a nominated, succeeded pair exists for every component),
+// Failed (nothing left to try and no component was ever satisfied).
+enum class ChecklistState : std::uint8_t { Running, Completed, Failed };
+
+// One checklist: the ordered candidate pairs for one media stream (or, for
+// a single-stream agent, the whole session), plus the RFC 8445 §6.1.4
+// frozen scheduling algorithm and the §7.2.5.4 triggered-check queue that
+// together decide which pair IceAgent should check next.
+//
+// RFC 8445 groups pairs by foundation *across all of a session's
+// checklists* both when computing initial states (§6.1.4.1) and when
+// unfreezing after a success (§7.2.5.3.3). This class only coordinates
+// within its own pairs; a caller running more than one checklist (multiple
+// media streams) is responsible for calling unfreeze_foundation() on every
+// sibling Checklist when one of them succeeds.
+class Checklist {
+public:
+    // Take ownership of already formed+pruned pairs (see form_pairs() /
+    // prune_pairs()) and run the RFC 8445 §6.1.4.1 initial state
+    // computation: pairs are sorted by priority (descending, for ordinary
+    // check selection), all start Frozen, then for each group of pairs
+    // sharing a foundation, the pair with the lowest component ID (highest
+    // priority breaks ties) is set to Waiting.
+    void initialize(std::vector<CandidatePair> pairs) {
+        pairs_ = std::move(pairs);
+        triggered_.clear();
+        std::sort(pairs_.begin(), pairs_.end(), [](const CandidatePair& a, const CandidatePair& b) {
+            return a.priority > b.priority;
+        });
+        for (auto& p : pairs_) p.state = CandidatePairState::Frozen;
+
+        std::unordered_map<std::string, std::size_t> best;  // foundation -> pair index
+        for (std::size_t i = 0; i < pairs_.size(); ++i) {
+            const std::string fnd = pairs_[i].foundation();
+            auto it = best.find(fnd);
+            if (it == best.end()) {
+                best.emplace(fnd, i);
+                continue;
+            }
+            const CandidatePair& cur = pairs_[it->second];
+            const CandidatePair& cand = pairs_[i];
+            const bool better =
+                cand.local.component < cur.local.component ||
+                (cand.local.component == cur.local.component && cand.priority > cur.priority);
+            if (better) it->second = i;
+        }
+        for (const auto& [fnd, idx] : best) pairs_[idx].state = CandidatePairState::Waiting;
+    }
+
+    [[nodiscard]] const std::vector<CandidatePair>& pairs() const noexcept { return pairs_; }
+    [[nodiscard]] CandidatePair& pair(std::size_t index) { return pairs_.at(index); }
+    [[nodiscard]] const CandidatePair& pair(std::size_t index) const { return pairs_.at(index); }
+    [[nodiscard]] std::size_t add_pair(CandidatePair p) {
+        pairs_.push_back(std::move(p));
+        return pairs_.size() - 1;
+    }
+
+    // RFC 8445 §7.2.5.4: queue a pair for an out-of-schedule check (a
+    // triggered check), e.g. because a request for it just arrived, or a
+    // check response revealed a new valid pair. No-op if already queued or
+    // if the pair already succeeded; a pair that is currently InProgress or
+    // previously Failed IS re-queued (§7.3.1.4) -- cancelling any live
+    // retransmission timer for an InProgress pair being re-triggered is
+    // IceAgent's job, since only it tracks the live CheckClientTransaction.
+    void trigger(std::size_t index) {
+        if (index >= pairs_.size()) return;
+        if (pairs_[index].state == CandidatePairState::Succeeded) return;
+        for (auto i : triggered_) {
+            if (i == index) return;
+        }
+        triggered_.push_back(index);
+    }
+
+    // RFC 8445 §6.1.4.2 "Performing Ordinary Checks": the next pair to send
+    // a check on -- the front of the triggered-check queue if non-empty,
+    // else the highest-priority Waiting pair, else the highest-priority
+    // Frozen pair (unfrozen on the spot). Returns std::nullopt once nothing
+    // is left to check (see state() to tell Completed from Failed). Moves
+    // the chosen pair to InProgress.
+    [[nodiscard]] std::optional<std::size_t> next_check() {
+        while (!triggered_.empty()) {
+            const std::size_t idx = triggered_.front();
+            triggered_.pop_front();
+            if (idx >= pairs_.size()) continue;
+            CandidatePairState& st = pairs_[idx].state;
+            if (st == CandidatePairState::Waiting || st == CandidatePairState::Frozen ||
+                st == CandidatePairState::Failed || st == CandidatePairState::InProgress) {
+                st = CandidatePairState::InProgress;
+                return idx;
+            }
+        }
+        if (auto idx = highest_priority_in_state(CandidatePairState::Waiting)) {
+            pairs_[*idx].state = CandidatePairState::InProgress;
+            return idx;
+        }
+        if (auto idx = highest_priority_in_state(CandidatePairState::Frozen)) {
+            pairs_[*idx].state = CandidatePairState::InProgress;
+            return idx;
+        }
+        return std::nullopt;
+    }
+
+    // RFC 8445 §7.2.5.3.3: once the pair at `index` succeeds, unfreeze every
+    // other Frozen pair in *this* checklist sharing its foundation.
+    void unfreeze_same_foundation(std::size_t index) {
+        if (index >= pairs_.size()) return;
+        unfreeze_foundation(pairs_[index].foundation());
+    }
+    // Unfreeze every Frozen pair (in this checklist) with the given
+    // foundation. Exposed directly so a multi-checklist IceAgent can
+    // propagate a sibling checklist's success here too.
+    void unfreeze_foundation(const std::string& foundation) {
+        for (auto& p : pairs_) {
+            if (p.state == CandidatePairState::Frozen && p.foundation() == foundation) {
+                p.state = CandidatePairState::Waiting;
+            }
+        }
+    }
+
+    // RFC 8445 §6.1.2.1 / §8: Completed once every component in `components`
+    // has a nominated, Succeeded pair; Failed once nothing remains
+    // Waiting/Frozen/InProgress and that's still not the case; else Running.
+    [[nodiscard]] ChecklistState state(const std::vector<std::uint16_t>& components) const {
+        bool any_pending = false;
+        for (const auto& p : pairs_) {
+            if (p.state == CandidatePairState::Waiting || p.state == CandidatePairState::Frozen ||
+                p.state == CandidatePairState::InProgress) {
+                any_pending = true;
+                break;
+            }
+        }
+        bool all_nominated = !components.empty();
+        for (auto comp : components) {
+            bool nominated = false;
+            for (const auto& p : pairs_) {
+                if (p.local.component == comp && p.nominated &&
+                    p.state == CandidatePairState::Succeeded) {
+                    nominated = true;
+                    break;
+                }
+            }
+            if (!nominated) {
+                all_nominated = false;
+                break;
+            }
+        }
+        if (all_nominated) return ChecklistState::Completed;
+        if (!any_pending) return ChecklistState::Failed;
+        return ChecklistState::Running;
+    }
+
+    // Highest-priority Succeeded (valid) pair for `component`, if any --
+    // what the controlling agent nominates (RFC 8445 §8.1.1).
+    [[nodiscard]] std::optional<std::size_t> best_valid_pair(std::uint16_t component) const {
+        std::optional<std::size_t> best;
+        for (std::size_t i = 0; i < pairs_.size(); ++i) {
+            if (pairs_[i].local.component != component) continue;
+            if (pairs_[i].state != CandidatePairState::Succeeded) continue;
+            if (!best || pairs_[i].priority > pairs_[*best].priority) best = i;
+        }
+        return best;
+    }
+
+private:
+    [[nodiscard]] std::optional<std::size_t> highest_priority_in_state(
+        CandidatePairState wanted) const {
+        std::optional<std::size_t> best;
+        for (std::size_t i = 0; i < pairs_.size(); ++i) {
+            if (pairs_[i].state != wanted) continue;
+            if (!best || pairs_[i].priority > pairs_[*best].priority) best = i;
+        }
+        return best;
+    }
+
+    std::vector<CandidatePair> pairs_;
+    std::deque<std::size_t> triggered_;
+};
 
 }  // namespace byoio::ice
