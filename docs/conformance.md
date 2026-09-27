@@ -85,7 +85,7 @@ unit/integration tests; gaps are noted explicitly.
 | Pruning redundant pairs (shared local base + remote candidate) | §6.1.2.4 | covered | M6 |
 | PRIORITY, USE-CANDIDATE, ICE-CONTROLLED, ICE-CONTROLLING STUN attributes | §7.1.1–§7.1.3 | covered | M7 |
 | 487 Role Conflict error code | §19 | covered (via generic ERROR-CODE) | M7 |
-| Connectivity-check request/response building + parsing, short-term credentials (`peer-ufrag:local-ufrag`) | §7.1.2/§7.2.2 | covered | M7 |
+| Connectivity-check request/response building + parsing, short-term credentials (`peer-ufrag:local-ufrag`), FINGERPRINT (mandatory per §7.2.4/§7.3) | §7.1.2/§7.2.2/§7.2.4/§7.3 | covered | M7/M11d |
 | Non-symmetric transport address discard | §7.2.5.2.1 | covered | M7 |
 | `CheckClientTransaction`: per-pair check with retransmission (reuses `RetxPolicy`/`RetxState`) | §7.2 | covered | M7 |
 | Checklist initial state computation (frozen algorithm, foundation grouping) | §6.1.4.1 | covered | M8 |
@@ -179,4 +179,4 @@ unit/integration tests; gaps are noted explicitly.
 | --- | --- |
 | ASan/UBSan pass over all M11 candidate-gathering/mDNS code | covered |
 | `ice_echo` loopback integration (`CandidateGatherer` + two `IceAgent`s, real UDP, no external server) | covered |
-| libnice interop test (`ice_nice_interop_test`, spawns libnice's `sdp-example` as a subprocess, exchanges RFC 8839 SDP, gathers real non-loopback host candidates on each side) | partial: skips (ctest exit 77) when libnice's `sdp-example` isn't found (`BYOIO_NICE_AGENT` env var to point at a built binary). Verified against a real libnice 0.1.21 build: SDP/credential exchange succeeds and a cryptographically-correct bidirectional STUN Binding exchange is confirmed (our checks self-verify against libnice's advertised `ice-pwd`; we correctly answer libnice's inbound checks), but libnice has not been observed to respond to our outbound checks, so the test still fails waiting for `Completed` -- root cause not yet identified |
+| libnice interop test (`ice_nice_interop_test`, spawns libnice's `sdp-example` as a subprocess, exchanges RFC 8839 SDP, gathers real non-loopback host candidates on each side) | covered: skips (ctest exit 77) when libnice's `sdp-example` isn't found (`BYOIO_NICE_AGENT` env var to point at a built binary); verified to converge to `Completed` against a real libnice 0.1.21 build. Getting there surfaced a real conformance gap -- connectivity checks were missing the FINGERPRINT attribute mandated by §7.2.4/§7.3, which libnice's STUN agent silently required; fixed in `check.hpp` |

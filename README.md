@@ -491,9 +491,8 @@ with no sockets under a fake clock:
   exchanges base64-encoded RFC 8839 SDP over its stdin/stdout, and gathers a real (not
   loopback) host candidate on each side, since libnice skips loopback like this library
   does. Skips (ctest exit 77) if libnice's `sdp-example` isn't found; set
-  `BYOIO_NICE_AGENT` to its path to run it for real. As of libnice 0.1.21, this gets as
-  far as a verified-correct bidirectional STUN exchange but does not yet reach
-  `Completed` -- see [Conformance notes](#conformance-notes) for details.
+  `BYOIO_NICE_AGENT` to its path to run it for real -- verified to converge to
+  `Completed` against a real libnice 0.1.21 build.
 - **Crypto vectors**: HMAC-SHA1 (RFC 2202), HMAC-SHA256 (RFC 4231), SHA-256, MD5,
   CRC-32 (`0xCBF43926`) verified against OpenSSL.
 - **Fuzz**: libFuzzer on `stun::decode`, `turn::decode`, and `turn::decode_channel_data`
@@ -567,17 +566,14 @@ and credentials via `BYOIO_COTURN_HOST`, `BYOIO_COTURN_PORT`, `BYOIO_COTURN_USER
   (base64-encoded RFC 8839 SDP over stdin/stdout, matching `nice_agent_generate_local_
   sdp()`'s exact line format since its parser is a simple line-splitter). Verified
   against a real libnice 0.1.21 build (`BYOIO_NICE_AGENT` pointed at a built
-  `sdp-example`): SDP/credential exchange succeeds, both sides gather real (non-loopback)
-  host candidates, and our outbound check's MESSAGE-INTEGRITY self-verifies against
-  libnice's own advertised `ice-pwd` -- i.e. our request is byte-for-byte correct per
-  RFC 8489/8445, and we correctly answer libnice's inbound checks. However libnice has
-  not been observed to send a Success/Error response to our outbound checks in this
-  environment, so the test currently still fails waiting for `Completed`; the root
-  cause is unconfirmed (libnice's own debug logging produces no output when it's
-  spawned as a child process via fork/exec, unlike when run standalone, which itself
-  hasn't been explained). Treat this as a real but incomplete interop result rather
-  than a verified pass -- rerun it yourself with `BYOIO_NICE_AGENT` before relying on
-  it in CI.
+  `sdp-example`): full convergence to `Completed`, confirmed on both GCC and
+  Clang+ASan/UBSan. Getting there surfaced a real RFC 8445 §7.2.4/§7.3 conformance gap
+  in this library: connectivity-check requests and responses were missing the
+  FINGERPRINT attribute, which the RFC says "MUST" be present; libnice's STUN agent
+  (initialized with `STUN_AGENT_USAGE_USE_FINGERPRINT`) silently discarded our
+  FINGERPRINT-less requests rather than replying with an error, which is why the
+  session never completed. Fixed in `check.hpp`'s three message builders
+  (`build_check_request`/`build_check_success_response`/`build_role_conflict_response`).
 
 ## Milestones
 
