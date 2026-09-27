@@ -1,0 +1,197 @@
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <chrono>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <utility>
+
+#include "byoio/core/transport_address.hpp"
+#include "byoio/crypto/openssl_crypto.hpp"
+#include "byoio/ice/agent.hpp"
+#include "byoio/ice/candidate.hpp"
+#include "doctest.h"
+
+using namespace byoio::core;
+using namespace byoio::crypto;
+using namespace byoio::ice;
+
+namespace {
+
+using Agent = IceAgent<OpenSSLCrypto>;
+
+Candidate host_candidate(TransportAddress addr, std::uint16_t component) {
+    Candidate c;
+    c.type = CandidateType::Host;
+    c.address = addr;
+    c.base = addr;
+    c.component = component;
+    c.foundation = "1";
+    c.priority = compute_priority(CandidateType::Host, 65535, component);
+    return c;
+}
+
+// Drains every outbound datagram `from` has queued and delivers each to
+// `to`'s handle_read, tagging the receiver's own local address from the
+// sender's recorded destination.
+void route(Agent& from, Agent& to) {
+    while (auto out = from.poll_write()) {
+        (void)to.handle_read(IceInboundDatagram{out->to, out->local, out->bytes});
+    }
+}
+
+// Advances a shared fake clock and pumps both agents + routes datagrams
+// between them until convergence or `rounds` is exhausted. Each round is a
+// full synchronous round-trip: a Ta tick can produce a request, which is
+// routed and answered, and the answer routed back, all within one round.
+void pump(Agent& alice, Agent& bob, int rounds = 40) {
+    Agent::time_type now{};
+    for (int i = 0; i < rounds; ++i) {
+        now += std::chrono::milliseconds(50);
+        (void)alice.handle_timeout(now);
+        route(alice, bob);
+        (void)bob.handle_timeout(now);
+        route(bob, alice);
+    }
+}
+
+std::vector<IceAgentEvent> drain_events(Agent& agent) {
+    std::vector<IceAgentEvent> out;
+    while (auto ev = agent.poll_event()) out.push_back(*ev);
+    return out;
+}
+
+bool has_kind(const std::vector<IceAgentEvent>& events, IceAgentEvent::Kind kind) {
+    for (const auto& e : events) {
+        if (e.kind == kind) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_SUITE("IceAgent end-to-end convergence (RFC 8445 §7/§8)") {
+    TEST_CASE(
+        "both sides know each other's candidates: converges to Completed with a Nominated pair") {
+        const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 20000);
+        const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 20001);
+
+        IceAgentConfig alice_cfg;
+        alice_cfg.local = {"aufrag", "apwd"};
+        alice_cfg.remote = {"bufrag", "bpwd"};
+        alice_cfg.role = IceRole::Controlling;
+        alice_cfg.tiebreaker = 100;
+        Agent alice{alice_cfg};
+
+        IceAgentConfig bob_cfg;
+        bob_cfg.local = {"bufrag", "bpwd"};
+        bob_cfg.remote = {"aufrag", "apwd"};
+        bob_cfg.role = IceRole::Controlled;
+        bob_cfg.tiebreaker = 50;
+        Agent bob{bob_cfg};
+
+        (void)alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp)));
+        (void)alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp)));
+        (void)alice.handle_write(start_ice_checks());
+
+        (void)bob.handle_write(add_local_candidate(host_candidate(bob_addr, kComponentRtp)));
+        (void)bob.handle_write(add_remote_candidate(host_candidate(alice_addr, kComponentRtp)));
+        (void)bob.handle_write(start_ice_checks());
+
+        pump(alice, bob);
+
+        CHECK(alice.state() == ChecklistState::Completed);
+        CHECK(bob.state() == ChecklistState::Completed);
+
+        auto alice_events = drain_events(alice);
+        auto bob_events = drain_events(bob);
+        REQUIRE(has_kind(alice_events, IceAgentEvent::Kind::Nominated));
+        REQUIRE(has_kind(alice_events, IceAgentEvent::Kind::Completed));
+        REQUIRE(has_kind(bob_events, IceAgentEvent::Kind::Nominated));
+        REQUIRE(has_kind(bob_events, IceAgentEvent::Kind::Completed));
+
+        for (const auto& e : alice_events) {
+            if (e.kind == IceAgentEvent::Kind::Nominated) {
+                CHECK(e.local == alice_addr);
+                CHECK(e.remote == bob_addr);
+            }
+        }
+        for (const auto& e : bob_events) {
+            if (e.kind == IceAgentEvent::Kind::Nominated) {
+                CHECK(e.local == bob_addr);
+                CHECK(e.remote == alice_addr);
+            }
+        }
+    }
+
+    TEST_CASE(
+        "both sides misconfigured as Controlling: role conflict resolves and ICE still completes") {
+        const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 20010);
+        const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 20011);
+
+        IceAgentConfig alice_cfg;
+        alice_cfg.local = {"aufrag", "apwd"};
+        alice_cfg.remote = {"bufrag", "bpwd"};
+        alice_cfg.role = IceRole::Controlling;
+        alice_cfg.tiebreaker = 999;  // higher tiebreaker: alice should keep/win controlling
+        Agent alice{alice_cfg};
+
+        IceAgentConfig bob_cfg;
+        bob_cfg.local = {"bufrag", "bpwd"};
+        bob_cfg.remote = {"aufrag", "apwd"};
+        bob_cfg.role = IceRole::Controlling;  // misconfigured: both think they're controlling
+        bob_cfg.tiebreaker = 1;
+        Agent bob{bob_cfg};
+
+        (void)alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp)));
+        (void)alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp)));
+        (void)alice.handle_write(start_ice_checks());
+
+        (void)bob.handle_write(add_local_candidate(host_candidate(bob_addr, kComponentRtp)));
+        (void)bob.handle_write(add_remote_candidate(host_candidate(alice_addr, kComponentRtp)));
+        (void)bob.handle_write(start_ice_checks());
+
+        pump(alice, bob, /*rounds=*/60);
+
+        CHECK(alice.state() == ChecklistState::Completed);
+        CHECK(bob.state() == ChecklistState::Completed);
+        // Bob has the lower tiebreaker, so it must have switched to Controlled.
+        CHECK(alice.role() == IceRole::Controlling);
+        CHECK(bob.role() == IceRole::Controlled);
+    }
+
+    TEST_CASE("responder learns the requester as a peer-reflexive remote candidate") {
+        const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 20020);
+        const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 20021);
+
+        IceAgentConfig alice_cfg;
+        alice_cfg.local = {"aufrag", "apwd"};
+        alice_cfg.remote = {"bufrag", "bpwd"};
+        alice_cfg.role = IceRole::Controlling;
+        alice_cfg.tiebreaker = 100;
+        Agent alice{alice_cfg};
+
+        IceAgentConfig bob_cfg;
+        bob_cfg.local = {"bufrag", "bpwd"};
+        bob_cfg.remote = {"aufrag", "apwd"};
+        bob_cfg.role = IceRole::Controlled;
+        bob_cfg.tiebreaker = 50;
+        Agent bob{bob_cfg};
+
+        (void)alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp)));
+        (void)alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp)));
+        (void)alice.handle_write(start_ice_checks());
+
+        // Bob does NOT know alice's candidate ahead of time -- only his own.
+        // His checklist starts empty; he must learn alice as peer-reflexive.
+        (void)bob.handle_write(add_local_candidate(host_candidate(bob_addr, kComponentRtp)));
+        (void)bob.handle_write(start_ice_checks());
+        CHECK(bob.checklist().pairs().empty());
+
+        pump(alice, bob, /*rounds=*/60);
+
+        REQUIRE_FALSE(bob.checklist().pairs().empty());
+        CHECK(bob.checklist().pairs().front().remote.type == CandidateType::PeerReflexive);
+        CHECK(bob.checklist().pairs().front().remote.address == alice_addr);
+        CHECK(bob.state() == ChecklistState::Completed);
+    }
+}
