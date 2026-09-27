@@ -128,6 +128,62 @@ TEST_SUITE("SDP candidate-attribute parsing (RFC 8839 §5.1)") {
             parse_candidate_attribute("candidate:1 1 UDP 1 2001:db8:1 1 typ host").has_value());
         CHECK_FALSE(
             parse_candidate_attribute("candidate:1 1 UDP 1 2001:zzzz::1 1 typ host").has_value());
+        // Triple colon produces an empty group when split around "::".
+        CHECK_FALSE(
+            parse_candidate_attribute("candidate:1 1 UDP 1 2001:::1 1 typ host").has_value());
+        // A group with more than 4 hex digits.
+        CHECK_FALSE(
+            parse_candidate_attribute("candidate:1 1 UDP 1 20011:db8::1 1 typ host").has_value());
+    }
+
+    TEST_CASE("IPv6 literals accept uppercase hex digits") {
+        auto r = parse_candidate_attribute("candidate:1 1 UDP 1 2001:DB8::1 1 typ host");
+        REQUIRE(r);
+        std::array<std::uint8_t, 16> expected{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0,
+                                              0,    0,    0,    0,    0, 0, 0, 1};
+        CHECK(r.value().address == TransportAddress::ipv6(expected, 1));
+    }
+
+    TEST_CASE("equals_ci treats differing-length tokens as unequal (not just wrong content)") {
+        auto r = parse_candidate_attribute("candidate:1 1 SCTP 1 10.0.0.1 1 typ host");
+        CHECK_FALSE(r.has_value());
+    }
+
+    TEST_CASE("rejects a malformed IPv4 literal with a non-digit octet") {
+        CHECK_FALSE(
+            parse_candidate_attribute("candidate:1 1 UDP 1 1.2.a.4 1 typ host").has_value());
+    }
+
+    TEST_CASE("rejects a candidate attribute with an empty or too-long foundation") {
+        CHECK_FALSE(
+            parse_candidate_attribute("candidate: 1 UDP 1 10.0.0.1 1 typ host").has_value());
+        const std::string too_long_foundation(33, 'a');
+        CHECK_FALSE(parse_candidate_attribute("candidate:" + too_long_foundation +
+                                              " 1 UDP 1 10.0.0.1 1 typ host")
+                        .has_value());
+    }
+
+    TEST_CASE("rejects non-numeric component, priority, and port fields") {
+        CHECK_FALSE(
+            parse_candidate_attribute("candidate:1 abc UDP 1 10.0.0.1 1 typ host").has_value());
+        CHECK_FALSE(
+            parse_candidate_attribute("candidate:1 1 UDP abc 10.0.0.1 1 typ host").has_value());
+        CHECK_FALSE(
+            parse_candidate_attribute("candidate:1 1 UDP 1 10.0.0.1 abc typ host").has_value());
+    }
+
+    TEST_CASE("rejects a candidate attribute missing the 'typ' keyword") {
+        auto r = parse_candidate_attribute("candidate:1 1 UDP 1 10.0.0.1 1 bogus host");
+        CHECK_FALSE(r.has_value());
+    }
+
+    TEST_CASE("rejects a malformed rport number and a malformed raddr address") {
+        CHECK_FALSE(parse_candidate_attribute(
+                        "candidate:1 1 UDP 1 10.0.0.1 1 typ srflx raddr 10.0.0.2 rport abc")
+                        .has_value());
+        CHECK_FALSE(parse_candidate_attribute(
+                        "candidate:1 1 UDP 1 10.0.0.1 1 typ srflx raddr bad.addr rport 1")
+                        .has_value());
     }
 }
 
@@ -156,5 +212,17 @@ TEST_SUITE("SDP candidate-attribute formatting (RFC 8839 §5.1)") {
         auto reparsed = parse_candidate_attribute(format_candidate_attribute(parsed.value()));
         REQUIRE(reparsed);
         CHECK(reparsed.value().address == parsed.value().address);
+    }
+
+    TEST_CASE("format(parse(x)) round-trips for relay and prflx candidates") {
+        const std::string relay = "candidate:3 2 UDP 1 198.51.100.1 3000 typ relay";
+        auto parsed_relay = parse_candidate_attribute(relay);
+        REQUIRE(parsed_relay);
+        CHECK(format_candidate_attribute(parsed_relay.value()) == relay);
+
+        const std::string prflx = "candidate:4 1 UDP 1 198.51.100.2 3001 typ prflx";
+        auto parsed_prflx = parse_candidate_attribute(prflx);
+        REQUIRE(parsed_prflx);
+        CHECK(format_candidate_attribute(parsed_prflx.value()) == prflx);
     }
 }

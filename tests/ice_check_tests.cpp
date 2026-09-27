@@ -120,6 +120,26 @@ TEST_SUITE("ICE connectivity check messages (RFC 8445 §7.2/§7.3)") {
         CHECK(!parsed.has_value());
     }
 
+    TEST_CASE("rejects an undecodable buffer") {
+        OpenSSLCrypto crypto;
+        const IceCredentials local{"bob", "bobpwd"};
+        Bytes garbage{std::byte{0xFF}, std::byte{0x00}, std::byte{0x01}};
+        auto parsed = parse_inbound_check(to_span(garbage), local, "alice", crypto);
+        CHECK(!parsed.has_value());
+    }
+
+    TEST_CASE("rejects a well-formed STUN message that isn't a Binding request") {
+        OpenSSLCrypto crypto;
+        const IceCredentials local{"bob", "bobpwd"};
+        // A Binding *success response* (not a request) sharing the same
+        // general STUN shape as a real check.
+        auto resp = build_check_success_response(
+            make_txn(0x99), TransportAddress::ipv4({1, 2, 3, 4}, 1), "bobpwd", crypto);
+        REQUIRE(resp);
+        auto parsed = parse_inbound_check(to_span(resp.value()), local, "alice", crypto);
+        CHECK(!parsed.has_value());
+    }
+
     TEST_CASE("mismatched ufrag fails USERNAME check") {
         OpenSSLCrypto crypto;
         const IceCredentials peer{"bob", "pwd"};
