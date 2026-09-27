@@ -1,0 +1,22 @@
+[
+  { "number": 8445, "note": "ICE core spec (candidates, checklists, connectivity checks) -- primary spec for include/byoio/ice" },
+  { "number": 8489, "note": "STUN (obsoletes 5389) -- primary spec for include/byoio/stun" },
+  { "number": 8656, "note": "TURN (obsoletes 5766) -- primary spec for include/byoio/turn" },
+  { "number": 8838, "note": "Trickle ICE" },
+  { "number": 8839, "note": "SDP candidate-attribute (RFC 8839 section 5.1); include/byoio/ice/sdp_candidate.hpp" },
+  { "number": 8828, "note": "ICE mDNS candidate obfuscation; include/byoio/ice/mdns.hpp" },
+  { "number": 7675, "note": "STUN Usage for Consent Freshness" },
+  { "number": 7064, "note": "STUN URI scheme (stun:/stuns:, default ports)" },
+  { "number": 7983, "note": "STUN/DTLS/SRTP/ZRTP/ChannelData multiplexing byte-classification" },
+  { "number": 8421, "note": "Multihomed/dual-stack ICE guidance; referenced for local_preference rationale in candidate.hpp" },
+  { "number": 6544, "note": "ICE-TCP and pseudo-TCP candidates -- explicitly out of scope, kept for reference" },
+  { "number": 6062, "note": "TURN TCP allocations (Connect/ConnectionBind/ConnectionAttempt) -- codec-only, state machine not covered" },
+  { "number": 5769, "note": "STUN test vectors used in crypto/codec round-trip tests" },
+  { "number": 5389, "note": "STUN (obsoleted by 8489); kept for historical attribute-encoding comparison" },
+  { "number": 3489, "note": "Legacy pre-STUN protocol; explicitly not supported (non-goal), referenced for contrast" },
+  { "number": 4648, "note": "Base64 encoding, used for SDP exchange in examples/ice_nice_interop_test.cpp" },
+  { "number": 4291, "note": "IPv6 addressing architecture (:: compression) used by SDP candidate address parsing" },
+  { "number": 3986, "note": "URI generic syntax, referenced by stun:/stuns: URI parsing" },
+  { "number": 4231, "note": "HMAC-SHA256 test vectors used in tests/crypto_tests.cpp" },
+  { "number": 2202, "note": "HMAC-SHA1 test vectors used in tests/crypto_tests.cpp" }
+]
