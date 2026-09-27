@@ -488,9 +488,12 @@ with no sockets under a fake clock:
   loopback UDP -- the ICE analog of `turn_echo`. Self-contained, no external server.
 - **libnice interop**: `ice_nice_interop_test` spawns libnice's `sdp-example` binary as
   a subprocess (not a build dependency -- see [Conformance notes](#conformance-notes)),
-  exchanges base64-encoded RFC 8839 SDP over its stdin/stdout, and converges with it
-  over loopback UDP. Skips (ctest exit 77) if libnice's `sdp-example` isn't found; set
-  `BYOIO_NICE_AGENT` to its path to run it for real.
+  exchanges base64-encoded RFC 8839 SDP over its stdin/stdout, and gathers a real (not
+  loopback) host candidate on each side, since libnice skips loopback like this library
+  does. Skips (ctest exit 77) if libnice's `sdp-example` isn't found; set
+  `BYOIO_NICE_AGENT` to its path to run it for real. As of libnice 0.1.21, this gets as
+  far as a verified-correct bidirectional STUN exchange but does not yet reach
+  `Completed` -- see [Conformance notes](#conformance-notes) for details.
 - **Crypto vectors**: HMAC-SHA1 (RFC 2202), HMAC-SHA256 (RFC 4231), SHA-256, MD5,
   CRC-32 (`0xCBF43926`) verified against OpenSSL.
 - **Fuzz**: libFuzzer on `stun::decode`, `turn::decode`, and `turn::decode_channel_data`
@@ -561,9 +564,20 @@ and credentials via `BYOIO_COTURN_HOST`, `BYOIO_COTURN_PORT`, `BYOIO_COTURN_USER
   GLib-mainloop/callback I/O model doesn't fit this library's push/pull sans-IO
   `Protocol` concept, and pulling in GLib would break the project's zero-heavy-deps
   design. The exchange itself follows libnice's own `sdp-example.c` protocol
-  (base64-encoded RFC 8839 SDP over stdin/stdout) but has not been run against a real
-  libnice build in this repository's development environment; verify it yourself with
-  `BYOIO_NICE_AGENT` pointed at a built `sdp-example` before relying on it in CI.
+  (base64-encoded RFC 8839 SDP over stdin/stdout, matching `nice_agent_generate_local_
+  sdp()`'s exact line format since its parser is a simple line-splitter). Verified
+  against a real libnice 0.1.21 build (`BYOIO_NICE_AGENT` pointed at a built
+  `sdp-example`): SDP/credential exchange succeeds, both sides gather real (non-loopback)
+  host candidates, and our outbound check's MESSAGE-INTEGRITY self-verifies against
+  libnice's own advertised `ice-pwd` -- i.e. our request is byte-for-byte correct per
+  RFC 8489/8445, and we correctly answer libnice's inbound checks. However libnice has
+  not been observed to send a Success/Error response to our outbound checks in this
+  environment, so the test currently still fails waiting for `Completed`; the root
+  cause is unconfirmed (libnice's own debug logging produces no output when it's
+  spawned as a child process via fork/exec, unlike when run standalone, which itself
+  hasn't been explained). Treat this as a real but incomplete interop result rather
+  than a verified pass -- rerun it yourself with `BYOIO_NICE_AGENT` before relying on
+  it in CI.
 
 ## Milestones
 
