@@ -7,7 +7,9 @@
 // directory with `gcc -o sdp-example sdp-example.c $(pkg-config --cflags
 // --libs nice)`) as a subprocess, exchanges RFC 8839 SDP fragments with it
 // over its stdin/stdout, and drives our own IceAgent + CandidateGatherer
-// (host-only, loopback) to converge with it.
+// (host candidates only) to converge with it over a real network interface
+// (libnice, like this library, skips loopback when gathering host
+// candidates, so both sides bind to a real interface address).
 //
 // sdp-example's protocol (see libnice's examples/sdp-example.c):
 //   argv[1] = "0" (controlled) or "1" (controlling); we always spawn it as
@@ -22,10 +24,16 @@
 // (`BYOIO_NICE_AGENT` unset and no `sdp-example` on PATH): it SKIPs (ctest
 // exit code 77, the same convention turn_coturn_test uses) rather than
 // failing, so it's safe to register unconditionally.
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
 #include <poll.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <array>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -217,7 +225,28 @@ std::optional<std::string> read_line_until(int fd, std::string& buf, TimePoint d
     }
 }
 
-// Extracts the first "a=ice-ufrag:"/"a=ice-pwd:" value and every
+// True if a "a=candidate:..." line's transport field (RFC 8839 §5.1's third
+// field) is UDP. libnice gathers both UDP and ICE-TCP (RFC 6544) candidates
+// by default; this library only ever gathers/accepts UDP (see
+// sdp_candidate.hpp's file comment), so non-UDP lines from a real peer are
+// filtered out here rather than treated as a parse failure.
+bool is_udp_candidate_line(const std::string& line) {
+    // Skip past the foundation (field 0) and component-id (field 1) tokens
+    // so `start` lands on the transport token (field 2).
+    std::size_t start = 0;
+    for (int field = 0; field < 2; ++field) {
+        const std::size_t sp = line.find(' ', start);
+        if (sp == std::string::npos) return false;
+        start = sp + 1;
+    }
+    std::size_t end = line.find(' ', start);
+    std::string transport =
+        end == std::string::npos ? line.substr(start) : line.substr(start, end - start);
+    for (char& c : transport) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return transport == "UDP";
+}
+
+// Extracts the first "a=ice-ufrag:"/"a=ice-pwd:" value and every UDP
 // "a=candidate:" line from a (possibly multi-line) SDP blob. Deliberately
 // simple line-scanning, not a general SDP parser (out of this library's
 // scope -- see sdp_candidate.hpp's file comment).
@@ -240,12 +269,38 @@ RemoteSdp extract_remote_sdp(const std::string& sdp) {
         } else if (line.rfind("a=ice-pwd:", 0) == 0) {
             out.pwd = line.substr(std::strlen("a=ice-pwd:"));
         } else if (line.rfind("a=candidate:", 0) == 0) {
-            out.candidate_lines.push_back(line);
+            if (is_udp_candidate_line(line.substr(std::strlen("a=candidate:")))) {
+                out.candidate_lines.push_back(line);
+            }
         }
         if (eol == std::string::npos) break;
         pos = eol + 1;
     }
     return out;
+}
+
+// Finds the first non-loopback IPv4 address among the host's interfaces.
+// libnice (like this library's own CandidateGatherer) skips loopback when
+// gathering host candidates, so this interop test needs to bind to a real
+// interface too -- a socket bound to 127.0.0.1 can't reach a candidate on
+// the LAN interface (the kernel drops loopback-sourced packets addressed
+// off-box, even when the destination is actually the same host).
+std::optional<TransportAddress> real_ipv4_interface_address() {
+    ifaddrs* addrs = nullptr;
+    if (::getifaddrs(&addrs) != 0) return std::nullopt;
+    std::optional<TransportAddress> found;
+    for (ifaddrs* it = addrs; it != nullptr; it = it->ifa_next) {
+        if (it->ifa_addr == nullptr || it->ifa_addr->sa_family != AF_INET) continue;
+        if ((it->ifa_flags & IFF_LOOPBACK) != 0) continue;
+        if ((it->ifa_flags & IFF_UP) == 0) continue;
+        const auto* sin = reinterpret_cast<sockaddr_in*>(it->ifa_addr);
+        std::array<std::uint8_t, 4> octets{};
+        std::memcpy(octets.data(), &sin->sin_addr, 4);
+        found = TransportAddress::ipv4(octets, 0);
+        break;
+    }
+    ::freeifaddrs(addrs);
+    return found;
 }
 
 // Finds an executable candidate for the libnice sdp-example binary:
@@ -311,10 +366,12 @@ int main() {
     const std::string remote_sdp_text = base64_decode(b64);
     const RemoteSdp remote_sdp = extract_remote_sdp(remote_sdp_text);
     if (remote_sdp.ufrag.empty() || remote_sdp.pwd.empty() || remote_sdp.candidate_lines.empty()) {
-        return fail("could not extract ice-ufrag/ice-pwd/candidate from libnice's SDP");
+        return fail(
+            "could not extract ice-ufrag/ice-pwd/UDP candidate from libnice's SDP (it may have "
+            "only gathered non-UDP candidates)");
     }
-    std::printf("ice-nice-interop: libnice ufrag=%s, %zu candidate(s)\n", remote_sdp.ufrag.c_str(),
-                remote_sdp.candidate_lines.size());
+    std::printf("ice-nice-interop: libnice ufrag=%s, %zu UDP candidate(s)\n",
+                remote_sdp.ufrag.c_str(), remote_sdp.candidate_lines.size());
 
     std::vector<Candidate> remote_candidates;
     for (const auto& line : remote_sdp.candidate_lines) {
@@ -325,14 +382,20 @@ int main() {
         remote_candidates.push_back(parsed.value());
     }
 
-    // 2. Gather our own host candidate (loopback-only; no STUN/TURN needed
-    //    for an on-host interop test) and build our own minimal SDP.
+    // 2. Gather our own host candidate and build our own minimal SDP. libnice
+    //    skips loopback when gathering (like this library's default), so we
+    //    bind to a real interface address too -- a 127.0.0.1-bound socket
+    //    can't reach a candidate on the LAN interface even on the same host.
+    auto bind_addr = real_ipv4_interface_address();
+    const bool using_loopback = !bind_addr.has_value();
+    if (using_loopback) bind_addr = TransportAddress::ipv4({127, 0, 0, 1}, 0);
+
     UdpSocket sock;
     sock.open(Family::IPv4);
-    sock.bind(TransportAddress::ipv4({127, 0, 0, 1}, 0));
+    sock.bind(*bind_addr);
 
     GatherConfig gcfg;
-    gcfg.include_loopback = true;
+    gcfg.include_loopback = using_loopback;
     CandidateGatherer<> gatherer{gcfg};
     (void)gatherer.handle_write(start_gathering());
     (void)gatherer.poll_event();
@@ -350,12 +413,23 @@ int main() {
     cfg.tiebreaker = 0x1122334455667788ull;
     cfg.trickle = true;
 
-    std::string local_sdp =
-        "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
-        "m=application 9 ICE/UDP\r\nc=IN IP4 127.0.0.1\r\n"
-        "a=ice-ufrag:" +
-        cfg.local.ufrag + "\r\na=ice-pwd:" + cfg.local.pwd + "\r\n" +
-        format_candidate_attribute(*local_host) + "\r\n";
+    // nice_agent_parse_remote_sdp() (see libnice's agent.c) associates each
+    // "m=" line with one of the agent's streams *positionally* (in the
+    // order streams were added), not by name -- since sdp-example has only
+    // one stream, any single "m=" line works. We still use "text" and the
+    // "ICE/SDP" placeholder protocol token, and bare "\n" line endings, to
+    // mirror nice_agent_generate_local_sdp()'s own output exactly (its
+    // line-based parser is not a general SDP/CRLF parser). Every
+    // "a=candidate:" line needs its "a=" prefix -- format_candidate_attribute()
+    // deliberately omits it (see sdp_candidate.hpp) since callers may want
+    // to embed it in a larger SDP document differently.
+    const std::string local_addr_str = format_address(local_host->address);
+    const std::string local_host_only = local_addr_str.substr(0, local_addr_str.find(':'));
+    std::string local_sdp = "m=text 9 ICE/SDP\nc=IN IP4 " + local_host_only +
+                            "\n"
+                            "a=ice-ufrag:" +
+                            cfg.local.ufrag + "\na=ice-pwd:" + cfg.local.pwd + "\na=" +
+                            format_candidate_attribute(*local_host) + "\n";
     const std::string local_b64 = base64_encode(local_sdp) + "\n";
     if (::write(proc->stdin_fd, local_b64.data(), local_b64.size()) < 0) {
         return fail("failed to write our SDP to libnice's stdin");
@@ -406,6 +480,6 @@ int main() {
     if (failed_ice) return fail("IceAgent reported Failed");
     if (!completed) return fail("timed out waiting for ICE to Complete against libnice");
 
-    std::printf("ice-nice-interop PASS: converged with libnice's sdp-example over loopback\n");
+    std::printf("ice-nice-interop PASS: converged with libnice's sdp-example\n");
     return 0;
 }
