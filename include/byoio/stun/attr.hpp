@@ -52,6 +52,15 @@ inline constexpr std::uint16_t kAttrPasswordAlgorithms = 0x8002;
 inline constexpr std::uint16_t kAttrSoftware = 0x8022;
 inline constexpr std::uint16_t kAttrAlternateServer = 0x8023;
 inline constexpr std::uint16_t kAttrFingerprint = 0x8028;
+// ICE (RFC 8445 §16.1 / §7.1): connectivity-check attributes carried on
+// ordinary STUN Binding requests/responses, not a new message type — unlike
+// TURN, ICE doesn't need its own message struct, just these extra attributes.
+inline constexpr std::uint16_t kAttrPriority = 0x0024;
+inline constexpr std::uint16_t kAttrUseCandidate = 0x0025;
+inline constexpr std::uint16_t kAttrIceControlled = 0x8029;
+inline constexpr std::uint16_t kAttrIceControlling = 0x802A;
+// RFC 8445 §19 / §16.2: new error-response code for role conflicts.
+inline constexpr std::uint16_t kErrRoleConflict = 487;
 
 // Comprehension-required types are 0x0000-0x7FFF; 0x8000+ are optional.
 inline constexpr bool attr_comprehension_required(std::uint16_t type) noexcept {
@@ -113,10 +122,31 @@ struct RawAttr {
     Bytes value;
     bool operator==(const RawAttr&) const = default;
 };
+// PRIORITY (RFC 8445 §7.1.1): 4-byte candidate priority (§5.1.2.1 formula).
+struct Priority {
+    std::uint32_t value = 0;
+    bool operator==(const Priority&) const = default;
+};
+// USE-CANDIDATE (RFC 8445 §7.1.2): zero-length presence flag; regular
+// nomination sets this on the check that designates the nominated pair.
+struct UseCandidate {
+    bool operator==(const UseCandidate&) const = default;
+};
+// ICE-CONTROLLED / ICE-CONTROLLING (RFC 8445 §7.1.3): 8-byte tiebreaker,
+// a random number used to detect and repair role conflicts (§7.3.1.1).
+struct IceControlled {
+    std::uint64_t tiebreaker = 0;
+    bool operator==(const IceControlled&) const = default;
+};
+struct IceControlling {
+    std::uint64_t tiebreaker = 0;
+    bool operator==(const IceControlling&) const = default;
+};
 
 using AttrValue =
     std::variant<MappedAddr, XorMappedAddr, TextAttr, Userhash, MsgIntegrity, MsgIntegritySha256,
-                 Fingerprint, ErrorCode, PwdAlgorithms, PwdAlgorithm, UnknownAttrs, RawAttr>;
+                 Fingerprint, ErrorCode, PwdAlgorithms, PwdAlgorithm, UnknownAttrs, Priority,
+                 UseCandidate, IceControlled, IceControlling, RawAttr>;
 
 struct Attr {
     std::uint16_t type = 0;
@@ -140,7 +170,7 @@ inline result<AttrValue, Error> decode_attr_value(std::uint16_t type, ByteSpan v
         }
         case kAttrXorMappedAddress: {
             auto r = byoio::core::read_xor_address_value(c, kMagicCookie,
-                                                       ByteSpan{txn.data(), txn.size()});
+                                                         ByteSpan{txn.data(), txn.size()});
             if (!r) return r.error();
             return XorMappedAddr{r.value()};
         }
@@ -239,6 +269,30 @@ inline result<AttrValue, Error> decode_attr_value(std::uint16_t type, ByteSpan v
             }
             return u;
         }
+        case kAttrPriority: {
+            if (val.size() != 4) {
+                return Error{ErrorCategory::Parse, 0, "PRIORITY must be 4 bytes"};
+            }
+            return Priority{byoio::core::load_be32(byoio::core::as_u8(val.data()))};
+        }
+        case kAttrUseCandidate: {
+            if (val.size() != 0) {
+                return Error{ErrorCategory::Parse, 0, "USE-CANDIDATE must be empty"};
+            }
+            return UseCandidate{};
+        }
+        case kAttrIceControlled: {
+            if (val.size() != 8) {
+                return Error{ErrorCategory::Parse, 0, "ICE-CONTROLLED must be 8 bytes"};
+            }
+            return IceControlled{byoio::core::load_be64(byoio::core::as_u8(val.data()))};
+        }
+        case kAttrIceControlling: {
+            if (val.size() != 8) {
+                return Error{ErrorCategory::Parse, 0, "ICE-CONTROLLING must be 8 bytes"};
+            }
+            return IceControlling{byoio::core::load_be64(byoio::core::as_u8(val.data()))};
+        }
         default:
             return RawAttr{Bytes{val.begin(), val.end()}};
     }
@@ -255,7 +309,7 @@ inline result<void, Error> encode_attr_value(Writer& w, std::uint16_t type, cons
         case kAttrXorMappedAddress: {
             const auto& a = std::get<XorMappedAddr>(v);
             return byoio::core::write_xor_address_value(w, a.addr, kMagicCookie,
-                                                      ByteSpan{txn.data(), txn.size()});
+                                                        ByteSpan{txn.data(), txn.size()});
         }
         case kAttrUsername:
         case kAttrRealm:
@@ -263,8 +317,9 @@ inline result<void, Error> encode_attr_value(Writer& w, std::uint16_t type, cons
         case kAttrSoftware:
         case kAttrAlternateDomain: {
             const auto& t = std::get<TextAttr>(v);
-            w.write_bytes(ByteSpan{
-                byoio::core::as_byte(reinterpret_cast<const std::uint8_t*>(t.s.data())), t.s.size()});
+            w.write_bytes(
+                ByteSpan{byoio::core::as_byte(reinterpret_cast<const std::uint8_t*>(t.s.data())),
+                         t.s.size()});
             return {};
         }
         case kAttrUserhash: {
@@ -295,9 +350,9 @@ inline result<void, Error> encode_attr_value(Writer& w, std::uint16_t type, cons
             w.write_u8(0x00);
             w.write_u8(cls);
             w.write_u8(num);
-            w.write_bytes(
-                ByteSpan{byoio::core::as_byte(reinterpret_cast<const std::uint8_t*>(e.reason.data())),
-                         e.reason.size()});
+            w.write_bytes(ByteSpan{
+                byoio::core::as_byte(reinterpret_cast<const std::uint8_t*>(e.reason.data())),
+                e.reason.size()});
             return {};
         }
         case kAttrPasswordAlgorithms: {
@@ -319,6 +374,23 @@ inline result<void, Error> encode_attr_value(Writer& w, std::uint16_t type, cons
         case kAttrUnknownAttributes: {
             const auto& u = std::get<UnknownAttrs>(v);
             for (auto t : u.types) w.write_be16(t);
+            return {};
+        }
+        case kAttrPriority: {
+            w.write_be32(std::get<Priority>(v).value);
+            return {};
+        }
+        case kAttrUseCandidate: {
+            return {};  // zero-length
+        }
+        case kAttrIceControlled:
+        case kAttrIceControlling: {
+            const std::uint64_t tie = type == kAttrIceControlled
+                                          ? std::get<IceControlled>(v).tiebreaker
+                                          : std::get<IceControlling>(v).tiebreaker;
+            std::byte tmp[8];
+            byoio::core::store_be64(byoio::core::as_u8(tmp), tie);
+            w.write_bytes(ByteSpan{tmp, 8});
             return {};
         }
         default: {

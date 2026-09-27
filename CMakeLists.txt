@@ -79,15 +79,16 @@ target_link_libraries(byoio_turn INTERFACE byoio::stun)
 target_compile_features(byoio_turn INTERFACE cxx_std_20)
 set_target_properties(byoio_turn PROPERTIES EXPORT_NAME turn)
 
-# ---- byoio::ice (header-only: ICE candidate model, RFC 8445) ----
-# M6 only needs core (TransportAddress); later milestones will add stun/turn
-# once connectivity checks and gathering land.
+# ---- byoio::ice (header-only: ICE candidate model + connectivity checks,
+#      RFC 8445) ----
+# M7 adds stun (connectivity-check messages reuse the STUN Binding codec +
+# integrity/auth); turn lands once relay-candidate gathering is wired in.
 add_library(byoio_ice INTERFACE)
 add_library(byoio::ice ALIAS byoio_ice)
 target_include_directories(byoio_ice INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>)
-target_link_libraries(byoio_ice INTERFACE byoio::core)
+target_link_libraries(byoio_ice INTERFACE byoio::core byoio::stun)
 target_compile_features(byoio_ice INTERFACE cxx_std_20)
 set_target_properties(byoio_ice PROPERTIES EXPORT_NAME ice)
 
