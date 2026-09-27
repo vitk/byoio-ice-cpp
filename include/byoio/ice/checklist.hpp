@@ -191,6 +191,9 @@ public:
     // has a nominated, Succeeded pair; Failed once nothing remains
     // Waiting/Frozen/InProgress and that's still not the case; else Running.
     [[nodiscard]] ChecklistState state(const std::vector<std::uint16_t>& components) const {
+        // No pairs yet (e.g. still waiting to learn candidates): nothing has
+        // failed, there's just nothing to report progress on yet.
+        if (pairs_.empty()) return ChecklistState::Running;
         bool any_pending = false;
         for (const auto& p : pairs_) {
             if (p.state == CandidatePairState::Waiting || p.state == CandidatePairState::Frozen ||

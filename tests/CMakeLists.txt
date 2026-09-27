@@ -89,3 +89,11 @@ target_link_libraries(byoio_ice_checklist_scheduler_tests PRIVATE byoio::ice byo
 target_compile_features(byoio_ice_checklist_scheduler_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_ice_checklist_scheduler_tests COMMAND byoio_ice_checklist_scheduler_tests)
 byoio_coverage_track(byoio_ice_checklist_scheduler_tests)
+
+# M8: IceAgent orchestration -- Ta pacing, per-pair check transactions,
+# inbound check handling, peer-reflexive learning, role conflict, nomination.
+add_executable(byoio_ice_agent_tests ice_agent_tests.cpp)
+target_link_libraries(byoio_ice_agent_tests PRIVATE byoio::ice byoio::crypto::openssl byoio_doctest)
+target_compile_features(byoio_ice_agent_tests PRIVATE cxx_std_20)
+add_test(NAME byoio_ice_agent_tests COMMAND byoio_ice_agent_tests)
+byoio_coverage_track(byoio_ice_agent_tests)
