@@ -48,6 +48,12 @@ TEST_SUITE("ICE candidate priority (RFC 8445 §5.1.2.1)") {
         CHECK(prflx > srflx);
         CHECK(srflx > relay);
     }
+
+    TEST_CASE("component_id above 256 is clamped, per the field's documented [1,256] range") {
+        const auto at_limit = compute_priority(CandidateType::Host, 65535, 256);
+        const auto above_limit = compute_priority(CandidateType::Host, 65535, 1000);
+        CHECK(at_limit == above_limit);
+    }
 }
 
 TEST_SUITE("ICE pair priority (RFC 8445 §6.1.2.3)") {

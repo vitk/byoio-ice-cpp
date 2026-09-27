@@ -211,6 +211,80 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         CHECK(h.tx.done());
     }
 
+    TEST_CASE("a datagram delivered after the transaction is already done is ignored") {
+        Harness h;
+        CheckTxnTestAccess::set_now(TimePoint{});
+        h.send(make_cmd());
+        auto out = h.drain_one();
+
+        OpenSSLCrypto crypto;
+        const auto mapped = TransportAddress::ipv4({203, 0, 113, 9}, 54321);
+        auto resp =
+            build_check_success_response(txn_of(to_span(out.bytes)), mapped, "alicepwd", crypto);
+        REQUIRE(resp);
+        h.deliver(remote, resp.value());
+        REQUIRE(h.poll_event().has_value());  // consume the Success event
+        REQUIRE(h.tx.done());
+
+        // A duplicate/late copy of the same response must not produce a
+        // second event.
+        h.deliver(remote, resp.value());
+        CHECK_FALSE(h.poll_event().has_value());
+    }
+
+    TEST_CASE("non-STUN garbage and undecodable STUN-shaped bytes are ignored") {
+        Harness h;
+        CheckTxnTestAccess::set_now(TimePoint{});
+        h.send(make_cmd());
+        (void)h.drain_one();
+
+        h.deliver(remote, Bytes{std::byte{0xFF}, std::byte{0x00}, std::byte{0x01}});
+        CHECK_FALSE(h.poll_event().has_value());
+        CHECK_FALSE(h.tx.done());
+
+        // STUN-shaped (right magic cookie) but truncated body: is_stun()
+        // passes but decode() fails.
+        Bytes truncated(20, std::byte{0});
+        auto* p = as_u8(truncated.data());
+        store_be16(p, 0x0001);
+        store_be16(p + 2, 4);  // claims a 4-byte body that isn't present
+        store_be32(p + 4, kMagicCookie);
+        h.deliver(remote, truncated);
+        CHECK_FALSE(h.poll_event().has_value());
+        CHECK_FALSE(h.tx.done());
+    }
+
+    TEST_CASE("a matching-txn-id message that is neither Success nor Error is ignored") {
+        Harness h;
+        CheckTxnTestAccess::set_now(TimePoint{});
+        h.send(make_cmd());
+        auto out = h.drain_one();
+
+        StunMessage m;
+        m.method = kMethodBinding;
+        m.cls = MsgClass::Indication;
+        m.txn_id = txn_of(to_span(out.bytes));
+        Bytes encoded = encode(m);
+        h.deliver(remote, encoded);
+
+        // The transaction still finalizes (txn id matched, retx cancelled)
+        // but emits no terminal event since it's neither Success nor Error.
+        CHECK(h.tx.done());
+        CHECK_FALSE(h.poll_event().has_value());
+    }
+
+    TEST_CASE("close() cancels retransmission and marks the transaction done") {
+        Harness h;
+        CheckTxnTestAccess::set_now(TimePoint{});
+        h.send(make_cmd());
+        (void)h.drain_one();
+        CHECK_FALSE(h.tx.done());
+
+        (void)h.tx.close();
+        CHECK(h.tx.done());
+        CHECK_FALSE(h.tx.poll_timeout().has_value());
+    }
+
     TEST_CASE("USE-CANDIDATE is set on a nominating check") {
         Harness h;
         CheckTxnTestAccess::set_now(TimePoint{});

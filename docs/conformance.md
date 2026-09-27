@@ -131,7 +131,7 @@ unit/integration tests; gaps are noted explicitly.
 | Late response after expiry does not re-establish consent | §5.1 | covered: `ConsentLost` latches per component | M10 |
 | ICE-lite agents only answer, never generate consent checks | §1 | covered (consent is skipped whenever `lite` is set) | M10 |
 | DiffServ treatment for consent traffic | §6 | not covered: this library doesn't set DSCP/traffic-class bits on outbound datagrams | — |
-| ICE restart interaction | §15 | not covered (ICE restart itself isn't implemented yet) | M10 |
+| ICE restart interaction | §15 | covered: `restart_ice()` resets all consent state (in-flight checks closed, timers, latched `ConsentLost`) along with the rest of the session | M10 |
 
 ## RFC 8839 §5.1 — SDP "candidate" attribute
 

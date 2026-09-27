@@ -100,7 +100,7 @@ flowchart LR
   subgraph "protocol layers"
     STUN["byoio::stun<br/>RFC 8489<br/>codec + auth + demux + URI/discovery"]
     TURN["byoio::turn<br/>RFC 8656<br/>codec + TurnClient + TurnServer"]
-    ICE["byoio::ice<br/>RFC 8445 (M6-M8)<br/>Checklist + CheckClientTransaction + IceAgent"]
+    ICE["byoio::ice<br/>RFC 8445 (M6-M10)<br/>Checklist + CheckClientTransaction + IceAgent"]
   end
   CORE --> CRYPTO
   CRYPTO --> STUN
@@ -133,7 +133,7 @@ the sans-IO design principle this library follows). The namespaces mirror the de
 | `byoio::crypto` | `CryptoProvider` concept (HMAC-SHA1/SHA256, SHA-256, MD5, CRC-32); `NullCrypto` for tests, `OpenSSLCrypto` default backend |
 | `byoio::stun` | STUN (RFC 8489): message/attribute codec, message-type encoding, MESSAGE-INTEGRITY / -SHA256 / FINGERPRINT, short- and long-term auth key derivation, RFC 7983 demux, `stun:`/`stuns:` URI parsing + sans-IO `StunDiscovery`/`DnsResolver` |
 | `byoio::turn` | TURN (RFC 8656): message + attribute codec, ChannelData framing, and the sans-IO `TurnClient` and `TurnServer` state machines (Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data; server enforces 401/437/440/441/442/443/486/508 and allocation/permission/channel expiry) |
-| `byoio::ice` | ICE (RFC 8445, M6-M8): candidate model + priority/foundation (§5.1), pairing/pruning (§6.1.2), the `Checklist` scheduler (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks), new STUN attributes (PRIORITY/USE-CANDIDATE/ICE-CONTROL(LED\|LING)) added to `byoio::stun::attr`, `CheckClientTransaction` (per-pair check with retransmission), and `IceAgent` (Ta pacing, inbound checks, peer-reflexive learning, role conflict, nomination) |
+| `byoio::ice` | ICE (RFC 8445, M6-M10): candidate model + priority/foundation (§5.1), pairing/pruning (§6.1.2), the `Checklist` scheduler (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks), new STUN attributes (PRIORITY/USE-CANDIDATE/ICE-CONTROL(LED\|LING)) added to `byoio::stun::attr`, `CheckClientTransaction` (per-pair check with retransmission), and `IceAgent` (Ta pacing, inbound checks, peer-reflexive learning, role conflict, nomination, trickle, ICE-lite, consent freshness, ICE restart) |
 | `byoio::transport` | Blocking-UDP I/O adapter (examples/integration only): `UdpSocket`, `TransportAddress`↔`sockaddr`, `getaddrinfo` resolve, and `run_blocking_client`/`run_blocking_server` loop drivers that run a sans-IO machine over a real socket with retransmission timers via `poll_timeout` + `poll(2)` |
 
 ## Supported RFCs
@@ -408,8 +408,13 @@ with no sockets under a fake clock:
   IPv4/IPv6 literals with `::` compression, malformed input rejection); ICE-lite (forced
   Controlled role, host-only candidate restriction, convergence against a full peer);
   consent freshness (healthy periodic checks vs. `ConsentLost` once the peer goes
-  silent past the timeout); and ICE restart (state reset under fresh credentials
-  followed by a second convergence).
+  silent past the timeout); ICE restart (state reset under fresh credentials followed
+  by a second convergence, including resetting an in-flight ordinary/consent check
+  without crashing); and robustness to malformed/unexpected input at the `IceAgent`
+  level (non-STUN/undecodable datagrams, an unrecognized transaction id, a
+  non-role-conflict error response, and a check that times out with no response --
+  each correctly ignored or failing just the affected pair without disrupting the
+  rest of the checklist).
 - **Loopback integration**: `stun_loopback_test` runs the blocking-UDP STUN server in a
   thread and a Binding client in the main thread over real loopback UDP with OpenSSL
   crypto, asserting the server-reflexive address matches the client's local address.
@@ -433,7 +438,13 @@ with no sockets under a fake clock:
 - **Coverage**: `-DBYOIO_COVERAGE=ON` instruments the build (Clang source-based via
   `-fprofile-instr-generate -fcoverage-mapping`, GCC gcov fallback) and the `byoio-coverage`
   target runs ctest, merges profiles, and emits a text + HTML line/region/branch report.
-  Current library-header coverage is ~95% lines / ~80% branches.
+  Current library-header coverage is ~93.7% lines / ~81.8% branches. Remaining gaps are
+  mostly hard-to-trigger crypto-failure paths (e.g. `add_message_integrity` itself
+  failing) and header-only multi-translation-unit coverage-merge artifacts (llvm-cov
+  warns of "mismatched data" for inline functions instantiated in more than one test
+  binary, e.g. `CheckClientTransaction<CP>` used directly by
+  `ice_check_transaction_tests` and indirectly via `IceAgent` in `ice_agent_tests`),
+  not untested behavior.
 
 The base build has 15 doctest unit/integration suites (9 STUN/TURN + 6 ICE) -- the
 `ice_agent`/`ice_checklist_scheduler` suites gained ICE-lite, consent freshness, ICE

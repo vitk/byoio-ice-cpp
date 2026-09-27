@@ -9,10 +9,15 @@
 #include "byoio/crypto/openssl_crypto.hpp"
 #include "byoio/ice/agent.hpp"
 #include "byoio/ice/candidate.hpp"
+#include "byoio/stun/attr.hpp"
+#include "byoio/stun/auth.hpp"
+#include "byoio/stun/codec.hpp"
+#include "byoio/stun/integrity.hpp"
 #include "doctest.h"
 
 using namespace byoio::core;
 using namespace byoio::crypto;
+using namespace byoio::stun;
 using namespace byoio::ice;
 
 namespace {
@@ -325,6 +330,43 @@ TEST_SUITE("IceAgent trickle ICE (RFC 8838)") {
         REQUIRE(agent.checklist().pairs().size() == 1);
         CHECK(agent.checklist().pairs().front().local.type == CandidateType::Host);
     }
+
+    TEST_CASE("a redundant trickled candidate is dropped when the existing pair is InProgress") {
+        IceAgentConfig cfg;
+        cfg.local = {"aufrag", "apwd"};
+        cfg.remote = {"bufrag", "bpwd"};
+        cfg.role = IceRole::Controlling;
+        cfg.trickle = true;
+        Agent agent{cfg};
+
+        const auto base = TransportAddress::ipv4({10, 0, 0, 1}, 5001);
+        const auto remote_addr = TransportAddress::ipv4({203, 0, 113, 5}, 4001);
+        auto host = candidate_of(CandidateType::Host, base, base, kComponentRtp, "1");
+        auto remote =
+            candidate_of(CandidateType::Host, remote_addr, remote_addr, kComponentRtp, "2");
+
+        (void)agent.handle_write(add_local_candidate(host));
+        (void)agent.handle_write(add_remote_candidate(remote));
+        (void)agent.handle_write(start_ice_checks());
+        REQUIRE(agent.checklist().pairs().size() == 1);
+
+        // Advance the pacing tick once so the pair moves to InProgress with
+        // a live check, without ever delivering a response.
+        Agent::time_type now{};
+        now += std::chrono::milliseconds(50);
+        (void)agent.handle_timeout(now);
+        REQUIRE(agent.checklist().pair(0).state == CandidatePairState::InProgress);
+
+        // A redundant (same base) candidate trickles in with a deliberately
+        // higher priority -- it must still be dropped rather than
+        // displacing a pair with a live check.
+        auto higher = candidate_of(CandidateType::ServerReflexive, base, base, kComponentRtp, "3");
+        higher.priority = host.priority + 1000;
+        (void)agent.handle_write(add_local_candidate(higher));
+        REQUIRE(agent.checklist().pairs().size() == 1);
+        CHECK(agent.checklist().pair(0).state == CandidatePairState::InProgress);
+        CHECK(agent.checklist().pair(0).local.type == CandidateType::Host);
+    }
 }
 
 TEST_SUITE("IceAgent ICE-lite (RFC 8445 §4.2/§8.2.1)") {
@@ -495,5 +537,206 @@ TEST_SUITE("IceAgent ICE restart (RFC 8445 §9)") {
         pump(alice, bob);
         CHECK(alice.state() == ChecklistState::Completed);
         CHECK(bob.state() == ChecklistState::Completed);
+    }
+
+    TEST_CASE("restart_ice closes an in-flight ordinary check without crashing") {
+        const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 20070);
+        const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 20071);
+
+        IceAgentConfig cfg;
+        cfg.local = {"aufrag", "apwd"};
+        cfg.remote = {"bufrag", "bpwd"};
+        cfg.role = IceRole::Controlling;
+        Agent alice{cfg};
+
+        (void)alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp)));
+        (void)alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp)));
+        (void)alice.handle_write(start_ice_checks());
+
+        Agent::time_type now{};
+        now += std::chrono::milliseconds(50);
+        (void)alice.handle_timeout(now);          // dispatches the ordinary check
+        REQUIRE(alice.poll_write().has_value());  // leave it hanging -- bob never answers
+
+        (void)alice.handle_write(restart_ice({"aufrag2", "apwd2"}, {"bufrag2", "bpwd2"}));
+        CHECK(alice.checklist().pairs().empty());
+        CHECK(alice.state() == ChecklistState::Running);
+
+        // A fresh generation still works after the reset.
+        (void)alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp)));
+        (void)alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp)));
+        (void)alice.handle_write(start_ice_checks());
+        CHECK(alice.checklist().pairs().size() == 1);
+    }
+
+    TEST_CASE("restart_ice closes an in-flight consent check without crashing") {
+        const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 20080);
+        const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 20081);
+
+        IceAgentConfig alice_cfg;
+        alice_cfg.local = {"aufrag", "apwd"};
+        alice_cfg.remote = {"bufrag", "bpwd"};
+        alice_cfg.role = IceRole::Controlling;
+        alice_cfg.consent = true;
+        alice_cfg.consent_period = std::chrono::milliseconds(20);
+        Agent alice{alice_cfg};
+
+        IceAgentConfig bob_cfg;
+        bob_cfg.local = {"bufrag", "bpwd"};
+        bob_cfg.remote = {"aufrag", "apwd"};
+        bob_cfg.role = IceRole::Controlled;
+        Agent bob{bob_cfg};
+
+        (void)alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp)));
+        (void)alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp)));
+        (void)alice.handle_write(start_ice_checks());
+        (void)bob.handle_write(add_local_candidate(host_candidate(bob_addr, kComponentRtp)));
+        (void)bob.handle_write(add_remote_candidate(host_candidate(alice_addr, kComponentRtp)));
+        (void)bob.handle_write(start_ice_checks());
+
+        Agent::time_type now{};
+        auto step = [&](bool deliver_bob_response) {
+            now += std::chrono::milliseconds(10);
+            (void)alice.handle_timeout(now);
+            while (auto out = alice.poll_write()) {
+                (void)bob.handle_read(IceInboundDatagram{out->to, out->local, out->bytes});
+            }
+            (void)bob.handle_timeout(now);
+            if (deliver_bob_response) {
+                while (auto out = bob.poll_write()) {
+                    (void)alice.handle_read(IceInboundDatagram{out->to, out->local, out->bytes});
+                }
+            } else {
+                while (bob.poll_write()) {
+                }
+            }
+        };
+        for (int i = 0; i < 20 && alice.state() != ChecklistState::Completed; ++i) step(true);
+        REQUIRE(alice.state() == ChecklistState::Completed);
+
+        // Let consent checks go out without bob ever answering, so one is
+        // left live in alice's consent tracking at restart time.
+        for (int i = 0; i < 5; ++i) step(false);
+
+        (void)alice.handle_write(restart_ice({"aufrag2", "apwd2"}, {"bufrag2", "bpwd2"}));
+        CHECK(alice.checklist().pairs().empty());
+        CHECK(alice.state() == ChecklistState::Running);
+    }
+}
+
+TEST_SUITE("IceAgent robustness to malformed/unexpected datagrams") {
+    TEST_CASE("handle_read ignores non-STUN garbage and undecodable STUN-shaped datagrams") {
+        IceAgentConfig cfg;
+        cfg.local = {"aufrag", "apwd"};
+        cfg.remote = {"bufrag", "bpwd"};
+        Agent agent{cfg};
+        const auto local_addr = TransportAddress::ipv4({127, 0, 0, 1}, 21000);
+        const auto from_addr = TransportAddress::ipv4({127, 0, 0, 1}, 21001);
+
+        (void)agent.handle_read(
+            IceInboundDatagram{local_addr, from_addr, Bytes{std::byte{0xFF}, std::byte{0x00}}});
+        CHECK(drain_events(agent).empty());
+
+        Bytes truncated(20, std::byte{0});
+        auto* p = as_u8(truncated.data());
+        store_be16(p, 0x0001);
+        store_be16(p + 2, 4);  // claims a 4-byte body that isn't present
+        store_be32(p + 4, kMagicCookie);
+        (void)agent.handle_read(IceInboundDatagram{local_addr, from_addr, truncated});
+        CHECK(drain_events(agent).empty());
+    }
+
+    TEST_CASE("handle_read ignores a response with an unrecognized transaction id") {
+        const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 21010);
+        const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 21011);
+        IceAgentConfig cfg;
+        cfg.local = {"aufrag", "apwd"};
+        cfg.remote = {"bufrag", "bpwd"};
+        cfg.role = IceRole::Controlling;
+        Agent alice{cfg};
+        (void)alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp)));
+        (void)alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp)));
+        (void)alice.handle_write(start_ice_checks());
+
+        Agent::time_type now{};
+        now += std::chrono::milliseconds(50);
+        (void)alice.handle_timeout(now);          // dispatches the one ordinary check
+        REQUIRE(alice.poll_write().has_value());  // drain it; not needed for this test
+
+        TxnId unknown_txn{};
+        for (auto& b : unknown_txn) b = std::byte{0xAB};
+        OpenSSLCrypto crypto;
+        auto resp = build_check_success_response(
+            unknown_txn, TransportAddress::ipv4({1, 2, 3, 4}, 1), "apwd", crypto);
+        REQUIRE(resp);
+        (void)alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, resp.value()});
+        CHECK(drain_events(alice).empty());
+        CHECK(alice.state() == ChecklistState::Running);
+    }
+
+    TEST_CASE(
+        "a non-role-conflict error response on the only pair concludes the checklist Failed") {
+        const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 21020);
+        const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 21021);
+        IceAgentConfig cfg;
+        cfg.local = {"aufrag", "apwd"};
+        cfg.remote = {"bufrag", "bpwd"};
+        cfg.role = IceRole::Controlling;
+        Agent alice{cfg};
+        (void)alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp)));
+        (void)alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp)));
+        (void)alice.handle_write(start_ice_checks());
+
+        Agent::time_type now{};
+        now += std::chrono::milliseconds(50);
+        (void)alice.handle_timeout(now);
+        auto out = alice.poll_write();
+        REQUIRE(out.has_value());
+        auto decoded = byoio::stun::decode(to_span(out->bytes));
+        REQUIRE(decoded);
+
+        StunMessage m;
+        m.method = kMethodBinding;
+        m.cls = MsgClass::Error;
+        m.txn_id = decoded.value().txn_id;
+        m.attrs.push_back(Attr{kAttrErrorCode, ErrorCode{400, "Bad Request"}});
+        Bytes encoded = encode(m);
+        OpenSSLCrypto crypto;
+        REQUIRE(add_message_integrity(encoded, to_span(short_term_key("apwd")), crypto));
+        (void)alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, encoded});
+
+        // The finished transaction is only swept (and conclusion
+        // re-evaluated) on the next timeout tick.
+        now += std::chrono::milliseconds(50);
+        (void)alice.handle_timeout(now);
+
+        CHECK(alice.state() == ChecklistState::Failed);
+        CHECK(has_kind(drain_events(alice), IceAgentEvent::Kind::Failed));
+    }
+
+    TEST_CASE("a check that never gets a response times out and fails the pair") {
+        const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 21030);
+        const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 21031);
+        IceAgentConfig cfg;
+        cfg.local = {"aufrag", "apwd"};
+        cfg.remote = {"bufrag", "bpwd"};
+        cfg.role = IceRole::Controlling;
+        cfg.retx_policy = RetxPolicy{
+            .rto = std::chrono::milliseconds(10), .max_retrans = 1, .backoff_factor = 1.0};
+        Agent alice{cfg};
+        (void)alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp)));
+        (void)alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp)));
+        (void)alice.handle_write(start_ice_checks());
+
+        Agent::time_type now{};
+        for (int i = 0; i < 5; ++i) {
+            now += std::chrono::milliseconds(10);
+            (void)alice.handle_timeout(now);
+            while (alice.poll_write()) {
+                // Drop everything; bob never answers.
+            }
+        }
+        CHECK(alice.state() == ChecklistState::Failed);
+        CHECK(has_kind(drain_events(alice), IceAgentEvent::Kind::Failed));
     }
 }
