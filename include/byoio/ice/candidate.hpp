@@ -83,6 +83,18 @@ struct Candidate {
     std::uint16_t component = kComponentRtp;
     std::string foundation;  // RFC 8445 §5.1.1.3; ABNF 1*32ice-char (RFC 8839 §5.1)
     std::uint32_t priority = 0;
+    // RFC 8828 mDNS-obfuscated host candidates: when set, SDP formatting
+    // (sdp_candidate.hpp's format_candidate_attribute()) writes this
+    // "<uuid>.local" name in place of `address`'s literal IP, hiding the
+    // real host address from the signaling channel. `address`/`base` still
+    // hold the real address for local use (pairing, sending checks from);
+    // only the wire representation is obfuscated. For a *remote* candidate
+    // parsed from an unresolved ".local" name (parse_candidate_attribute()
+    // with mDNS parsing enabled), `address`/`base` are left as a
+    // default-constructed sentinel until the application resolves this name
+    // via an MdnsResolver (mdns.hpp) and fills in the real address itself --
+    // IceAgent never sees an unresolved candidate.
+    std::optional<std::string> mdns_name;
 
     bool operator==(const Candidate&) const = default;
 };

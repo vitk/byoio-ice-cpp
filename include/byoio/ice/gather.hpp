@@ -19,16 +19,20 @@
 // (RFC 8838 §13).
 //
 // M11a: host candidates from an adapter-supplied interface list.
-// M11b (this file): for each surviving interface, one StunClientTransaction
-// per configured STUN server yields a server-reflexive candidate, and one
+// M11b: for each surviving interface, one StunClientTransaction per
+// configured STUN server yields a server-reflexive candidate, and one
 // TurnClient per configured TURN server yields a relay candidate (plus its
 // srflx as the related address). Both run concurrently, keyed by
 // (interface, server) so one slow/failing server never blocks the others. A
 // TurnClient allocation is kept alive (refreshed) for as long as the caller
 // keeps driving handle_timeout() -- gathering doesn't tear down relay
 // allocations once the candidate has been emitted, since the relay
-// candidate stays usable only while the allocation lives. mDNS-obfuscated
-// host candidates (RFC 8828) land in M11c.
+// candidate stays usable only while the allocation lives.
+// M11c (this file): when GatherConfig::mdns is set, each host candidate is
+// assigned a random "<uuid>.local" name (mdns.hpp) and a RegisterMdnsName
+// request is emitted for the adapter to publish it, mirroring how Start()
+// emits an EnumerateInterfaces request -- both share the same GatherRequest
+// eout channel, queued in emission order.
 #pragma once
 
 #include <array>
@@ -49,6 +53,7 @@
 #include "byoio/core/transport_address.hpp"
 #include "byoio/crypto/openssl_crypto.hpp"
 #include "byoio/ice/candidate.hpp"
+#include "byoio/ice/mdns.hpp"
 #include "byoio/stun/client.hpp"
 #include "byoio/stun/retx.hpp"  // TimePoint: shared clock type across stun/turn/ice
 #include "byoio/turn/client.hpp"
@@ -136,6 +141,12 @@ struct GatherConfig {
     // override for a tighter/looser gathering deadline than the RFC 8489
     // §7.2.1 default (mainly useful for tests).
     RetxPolicy retx_policy = kDefaultRetxPolicy;
+    // RFC 8828: obfuscate each host candidate's address behind a random
+    // "<uuid>.local" mDNS name (see mdns.hpp) instead of exposing the
+    // literal address in SDP. The gatherer only assigns the name and emits
+    // a RegisterMdnsName request for the adapter to publish; resolving a
+    // *remote* ".local" candidate is the application's job (see mdns.hpp).
+    bool mdns = false;
 };
 
 // A datagram received from a STUN/TURN server, tagged with which local
@@ -176,9 +187,14 @@ struct GatherCmd {
     return {GatherCmd::Kind::Cancel, {}};
 }
 
-// Emitted once, right after Start(), so the adapter knows to enumerate.
-struct EnumerateInterfacesRequest {
-    bool operator==(const EnumerateInterfacesRequest&) const = default;
+// Emitted via poll_event() for the adapter to fulfill: EnumerateInterfaces
+// once, right after Start(); RegisterMdnsName once per host candidate when
+// GatherConfig::mdns is set (mdns_name/mdns_address valid for that kind).
+struct GatherRequest {
+    enum class Kind { EnumerateInterfaces, RegisterMdnsName } kind;
+    std::string mdns_name;          // RegisterMdnsName only
+    TransportAddress mdns_address;  // RegisterMdnsName only: the real address
+    bool operator==(const GatherRequest&) const = default;
 };
 
 // Pulled out via poll_read(): either a freshly gathered candidate, or the
@@ -192,7 +208,7 @@ struct GatheredCandidate {
 
 // Protocol<Rin=GatherInboundDatagram, Win=GatherCmd, Ein=std::monostate,
 //   Rout=GatheredCandidate, Wout=GatherOutboundDatagram,
-//   Eout=EnumerateInterfacesRequest, Error=Error, Time=TimePoint>.
+//   Eout=GatherRequest, Error=Error, Time=TimePoint>.
 template <class CP = byoio::crypto::OpenSSLCrypto>
 class CandidateGatherer {
 public:
@@ -204,7 +220,7 @@ public:
     using ein_type = std::monostate;
     using rout_type = GatheredCandidate;
     using wout_type = GatherOutboundDatagram;
-    using eout_type = EnumerateInterfacesRequest;
+    using eout_type = GatherRequest;
     using error_type = Error;
     using time_type = TimePoint;
 
@@ -217,6 +233,8 @@ public:
                     return Error{ErrorCategory::Invalid, 0, "gathering already started"};
                 }
                 state_ = State::EnumeratingInterfaces;
+                requests_.push_back(
+                    GatherRequest{GatherRequest::Kind::EnumerateInterfaces, {}, {}});
                 return {};
             case GatherCmd::Kind::SuppliedInterfaces:
                 if (state_ != State::EnumeratingInterfaces) {
@@ -271,12 +289,11 @@ public:
         return {};
     }
 
-    std::optional<EnumerateInterfacesRequest> poll_event() {
-        if (state_ == State::EnumeratingInterfaces && !request_emitted_) {
-            request_emitted_ = true;
-            return EnumerateInterfacesRequest{};
-        }
-        return std::nullopt;
+    std::optional<GatherRequest> poll_event() {
+        if (requests_.empty()) return std::nullopt;
+        auto r = std::move(requests_.front());
+        requests_.pop_front();
+        return r;
     }
     std::optional<GatheredCandidate> poll_read() {
         if (results_.empty()) return std::nullopt;
@@ -337,6 +354,12 @@ private:
             c.foundation = foundations_.assign(CandidateType::Host, c.base, std::nullopt);
             c.priority = compute_priority(c.type, kDefaultLocalPreference, c.component);
             interfaces_.push_back(iface.address);
+            if (cfg_.mdns) {
+                std::string name = generate_mdns_name();
+                requests_.push_back(
+                    GatherRequest{GatherRequest::Kind::RegisterMdnsName, name, c.address});
+                c.mdns_name = std::move(name);
+            }
             results_.push_back(GatheredCandidate{GatheredCandidate::Kind::Candidate, std::move(c)});
         }
         state_ = State::Gathering;
@@ -454,7 +477,7 @@ private:
 
     enum class State { Idle, EnumeratingInterfaces, Gathering, Done } state_{State::Idle};
     GatherConfig cfg_;
-    bool request_emitted_ = false;
+    std::deque<GatherRequest> requests_;
     FoundationTable foundations_;
     std::vector<TransportAddress> interfaces_;  // post-filter interfaces, index-stable
     std::map<Key, StunTxn> stun_checks_;

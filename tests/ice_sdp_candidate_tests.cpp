@@ -187,6 +187,43 @@ TEST_SUITE("SDP candidate-attribute parsing (RFC 8839 §5.1)") {
     }
 }
 
+TEST_SUITE("SDP candidate-attribute mDNS parsing (RFC 8828)") {
+    TEST_CASE("a '.local' address is rejected by default") {
+        auto r = parse_candidate_attribute("candidate:1 1 UDP 1 abc123.local 1000 typ host");
+        CHECK_FALSE(r.has_value());
+    }
+
+    TEST_CASE("a '.local' address is accepted unresolved when allow_mdns is set") {
+        auto r = parse_candidate_attribute("candidate:1 1 UDP 1 abc123.local 1000 typ host", true);
+        REQUIRE(r);
+        const auto& c = r.value();
+        REQUIRE(c.mdns_name.has_value());
+        CHECK(*c.mdns_name == "abc123.local");
+        // address/base are left as an unresolved sentinel.
+        CHECK(c.address == TransportAddress{});
+        CHECK(c.base == TransportAddress{});
+    }
+
+    TEST_CASE("a non-'.local' FQDN is still rejected even when allow_mdns is set") {
+        auto r = parse_candidate_attribute("candidate:1 1 UDP 1 example.com 1000 typ host", true);
+        CHECK_FALSE(r.has_value());
+    }
+
+    TEST_CASE("an IPv6-shaped host (contains ':') is never treated as an mDNS name") {
+        // A malformed IPv6 literal must still fail as IPv6, not be reinterpreted
+        // as a non-literal / mDNS host just because allow_mdns is set.
+        auto r = parse_candidate_attribute("candidate:1 1 UDP 1 2001:zzzz::1 1 typ host", true);
+        CHECK_FALSE(r.has_value());
+    }
+
+    TEST_CASE("a literal IPv4 address still parses normally when allow_mdns is set") {
+        auto r = parse_candidate_attribute("candidate:1 1 UDP 1 192.168.1.5 1000 typ host", true);
+        REQUIRE(r);
+        CHECK_FALSE(r.value().mdns_name.has_value());
+        CHECK(r.value().address == TransportAddress::ipv4({192, 168, 1, 5}, 1000));
+    }
+}
+
 TEST_SUITE("SDP candidate-attribute formatting (RFC 8839 §5.1)") {
     TEST_CASE("format(parse(x)) round-trips for a host candidate") {
         const std::string original = "candidate:1 1 UDP 2130706431 192.168.1.5 54321 typ host";
@@ -224,5 +261,26 @@ TEST_SUITE("SDP candidate-attribute formatting (RFC 8839 §5.1)") {
         auto parsed_prflx = parse_candidate_attribute(prflx);
         REQUIRE(parsed_prflx);
         CHECK(format_candidate_attribute(parsed_prflx.value()) == prflx);
+    }
+
+    TEST_CASE("a candidate with mdns_name set is formatted with the name, not the real address") {
+        Candidate c;
+        c.type = CandidateType::Host;
+        c.address = TransportAddress::ipv4({10, 0, 0, 5}, 5000);
+        c.base = c.address;
+        c.component = kComponentRtp;
+        c.foundation = "1";
+        c.priority = 2130706431u;
+        c.mdns_name = "abc123.local";
+
+        const std::string out = format_candidate_attribute(c);
+        CHECK(out == "candidate:1 1 UDP 2130706431 abc123.local 5000 typ host");
+
+        // format(parse(x, allow_mdns=true)) round-trips the name (not the
+        // real address, which the formatter never had in the first place).
+        auto reparsed = parse_candidate_attribute(out, /*allow_mdns=*/true);
+        REQUIRE(reparsed);
+        REQUIRE(reparsed.value().mdns_name.has_value());
+        CHECK(*reparsed.value().mdns_name == "abc123.local");
     }
 }
