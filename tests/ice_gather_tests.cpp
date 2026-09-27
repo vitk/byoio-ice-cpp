@@ -1,12 +1,20 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "byoio/core/transport_address.hpp"
 #include "byoio/ice/candidate.hpp"
 #include "byoio/ice/gather.hpp"
+#include "byoio/stun/attr.hpp"
+#include "byoio/stun/codec.hpp"
+#include "byoio/stun/message.hpp"
+#include "byoio/turn/attr.hpp"
+#include "byoio/turn/client.hpp"
+#include "byoio/turn/codec.hpp"
 #include "doctest.h"
 
 using namespace byoio::core;
@@ -21,11 +29,86 @@ TransportAddress v4(std::uint8_t a, std::uint8_t b, std::uint8_t c, std::uint8_t
 TransportAddress v6(std::array<std::uint8_t, 16> octets, std::uint16_t port) {
     return TransportAddress::ipv6(octets, port);
 }
+
+// Build a canned Binding success response with XOR-MAPPED-ADDRESS (mirrors
+// stun_client_tests.cpp's helper of the same shape).
+Bytes make_binding_success(byoio::stun::TxnId txn, TransportAddress srflx) {
+    byoio::stun::StunMessage m;
+    m.method = byoio::stun::kMethodBinding;
+    m.cls = byoio::stun::MsgClass::Success;
+    m.txn_id = txn;
+    m.attrs.push_back({byoio::stun::kAttrXorMappedAddress, byoio::stun::XorMappedAddr{srflx}});
+    return byoio::stun::encode(m);
+}
+
+Bytes make_binding_error(byoio::stun::TxnId txn, std::uint16_t code, std::string reason) {
+    byoio::stun::StunMessage m;
+    m.method = byoio::stun::kMethodBinding;
+    m.cls = byoio::stun::MsgClass::Error;
+    m.txn_id = txn;
+    m.attrs.push_back(
+        {byoio::stun::kAttrErrorCode, byoio::stun::ErrorCode{code, std::move(reason)}});
+    return byoio::stun::encode(m);
+}
+
+byoio::stun::TxnId stun_txn_of(ByteSpan bytes) {
+    auto r = byoio::stun::decode(bytes);
+    REQUIRE(r);
+    return r.value().txn_id;
+}
+
+// Build a TurnAttr holding a shared STUN AttrValue (mirrors turn_client_tests.cpp).
+byoio::turn::TurnAttr shared_attr(std::uint16_t type, byoio::stun::AttrValue v) {
+    byoio::turn::TurnAttr a;
+    a.type = type;
+    a.value = byoio::turn::TurnAttrValue(std::in_place_type<byoio::stun::AttrValue>, std::move(v));
+    return a;
+}
+
+// Build a canned Allocate success response (mirrors turn_client_tests.cpp's helper).
+Bytes make_alloc_success(byoio::stun::TxnId txn, TransportAddress relayed, TransportAddress srflx,
+                         std::uint32_t lifetime) {
+    byoio::turn::TurnMessage m;
+    m.method = byoio::turn::kMethodAllocate;
+    m.cls = byoio::stun::MsgClass::Success;
+    m.txn_id = txn;
+    m.attrs.push_back({byoio::turn::kAttrXorRelayedAddress,
+                       byoio::turn::TurnAttrValue{byoio::turn::XorRelayedAddress{relayed}}});
+    m.attrs.push_back(shared_attr(byoio::stun::kAttrXorMappedAddress,
+                                  byoio::stun::AttrValue{byoio::stun::XorMappedAddr{srflx}}));
+    m.attrs.push_back(
+        {byoio::turn::kAttrLifetime, byoio::turn::TurnAttrValue{byoio::turn::Lifetime{lifetime}}});
+    return byoio::turn::encode(m);
+}
+
+Bytes make_alloc_error(byoio::stun::TxnId txn, std::uint16_t code, std::string reason) {
+    byoio::turn::TurnMessage m;
+    m.method = byoio::turn::kMethodAllocate;
+    m.cls = byoio::stun::MsgClass::Error;
+    m.txn_id = txn;
+    m.attrs.push_back(
+        shared_attr(byoio::stun::kAttrErrorCode,
+                    byoio::stun::AttrValue{byoio::stun::ErrorCode{code, std::move(reason)}}));
+    return byoio::turn::encode(m);
+}
+
+byoio::stun::TxnId turn_txn_of(ByteSpan bytes) {
+    auto r = byoio::turn::decode(bytes);
+    REQUIRE(r);
+    return r.value().txn_id;
+}
+
+// A fast retx policy so timeout tests don't need dozens of iterations.
+GatherConfig fast_retx_cfg() {
+    GatherConfig cfg;
+    cfg.retx_policy = RetxPolicy{.rto = std::chrono::milliseconds(10), .max_retrans = 1};
+    return cfg;
+}
 }  // namespace
 
 TEST_SUITE("CandidateGatherer host candidates (M11a)") {
     TEST_CASE("Start emits exactly one EnumerateInterfacesRequest") {
-        CandidateGatherer g;
+        CandidateGatherer<> g;
         CHECK(!g.poll_event().has_value());
         CHECK(g.handle_write(start_gathering()));
         CHECK(g.poll_event() == EnumerateInterfacesRequest{});
@@ -33,18 +116,18 @@ TEST_SUITE("CandidateGatherer host candidates (M11a)") {
     }
 
     TEST_CASE("starting twice is rejected") {
-        CandidateGatherer g;
+        CandidateGatherer<> g;
         CHECK(g.handle_write(start_gathering()));
         CHECK(!g.handle_write(start_gathering()));
     }
 
     TEST_CASE("supplying interfaces before Start is rejected") {
-        CandidateGatherer g;
+        CandidateGatherer<> g;
         CHECK(!g.handle_write(supply_interfaces({InterfaceAddress{v4(10, 0, 0, 1, 0)}})));
     }
 
     TEST_CASE("a single interface yields one host candidate then Complete") {
-        CandidateGatherer g;
+        CandidateGatherer<> g;
         CHECK(g.handle_write(start_gathering()));
         (void)g.poll_event();
         const auto addr = v4(192, 168, 1, 5, 12345);
@@ -69,7 +152,7 @@ TEST_SUITE("CandidateGatherer host candidates (M11a)") {
     }
 
     TEST_CASE("multiple interfaces get distinct foundations") {
-        CandidateGatherer g;
+        CandidateGatherer<> g;
         CHECK(g.handle_write(start_gathering()));
         (void)g.poll_event();
         const auto a1 = v4(192, 168, 1, 5, 1000);
@@ -89,7 +172,7 @@ TEST_SUITE("CandidateGatherer host candidates (M11a)") {
     }
 
     TEST_CASE("IPv4 loopback is filtered out by default") {
-        CandidateGatherer g;
+        CandidateGatherer<> g;
         CHECK(g.handle_write(start_gathering()));
         (void)g.poll_event();
         CHECK(g.handle_write(supply_interfaces({InterfaceAddress{v4(127, 0, 0, 1, 1000)}})));
@@ -102,7 +185,7 @@ TEST_SUITE("CandidateGatherer host candidates (M11a)") {
     TEST_CASE("IPv4 loopback is included when configured") {
         GatherConfig cfg;
         cfg.include_loopback = true;
-        CandidateGatherer g{cfg};
+        CandidateGatherer<> g{cfg};
         CHECK(g.handle_write(start_gathering()));
         (void)g.poll_event();
         const auto addr = v4(127, 0, 0, 1, 1000);
@@ -115,7 +198,7 @@ TEST_SUITE("CandidateGatherer host candidates (M11a)") {
     }
 
     TEST_CASE("IPv4 link-local (169.254/16) is filtered out by default") {
-        CandidateGatherer g;
+        CandidateGatherer<> g;
         CHECK(g.handle_write(start_gathering()));
         (void)g.poll_event();
         CHECK(g.handle_write(supply_interfaces({InterfaceAddress{v4(169, 254, 1, 1, 1000)}})));
@@ -126,7 +209,7 @@ TEST_SUITE("CandidateGatherer host candidates (M11a)") {
     }
 
     TEST_CASE("IPv6 loopback (::1) is filtered out by default") {
-        CandidateGatherer g;
+        CandidateGatherer<> g;
         CHECK(g.handle_write(start_gathering()));
         (void)g.poll_event();
         std::array<std::uint8_t, 16> loopback{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
@@ -138,7 +221,7 @@ TEST_SUITE("CandidateGatherer host candidates (M11a)") {
     }
 
     TEST_CASE("IPv6 link-local (fe80::/10) is filtered out by default") {
-        CandidateGatherer g;
+        CandidateGatherer<> g;
         CHECK(g.handle_write(start_gathering()));
         (void)g.poll_event();
         std::array<std::uint8_t, 16> ll{0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
@@ -150,7 +233,7 @@ TEST_SUITE("CandidateGatherer host candidates (M11a)") {
     }
 
     TEST_CASE("a routable IPv6 interface yields a host candidate") {
-        CandidateGatherer g;
+        CandidateGatherer<> g;
         CHECK(g.handle_write(start_gathering()));
         (void)g.poll_event();
         std::array<std::uint8_t, 16> routable{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0,
@@ -165,7 +248,7 @@ TEST_SUITE("CandidateGatherer host candidates (M11a)") {
     }
 
     TEST_CASE("zero supplied interfaces still signals Complete") {
-        CandidateGatherer g;
+        CandidateGatherer<> g;
         CHECK(g.handle_write(start_gathering()));
         (void)g.poll_event();
         CHECK(g.handle_write(supply_interfaces({})));
@@ -177,7 +260,7 @@ TEST_SUITE("CandidateGatherer host candidates (M11a)") {
     }
 
     TEST_CASE("Cancel before completion marks the gatherer done with no further events") {
-        CandidateGatherer g;
+        CandidateGatherer<> g;
         CHECK(g.handle_write(start_gathering()));
         CHECK(g.handle_write(cancel_gathering()));
         CHECK(g.done());
@@ -189,7 +272,7 @@ TEST_SUITE("CandidateGatherer host candidates (M11a)") {
     TEST_CASE("respects a non-default component id") {
         GatherConfig cfg;
         cfg.component = kComponentRtcp;
-        CandidateGatherer g{cfg};
+        CandidateGatherer<> g{cfg};
         CHECK(g.handle_write(start_gathering()));
         (void)g.poll_event();
         CHECK(g.handle_write(supply_interfaces({InterfaceAddress{v4(10, 0, 0, 1, 9000)}})));
@@ -197,5 +280,233 @@ TEST_SUITE("CandidateGatherer host candidates (M11a)") {
         auto ev = g.poll_read();
         REQUIRE(ev.has_value());
         CHECK(ev->candidate.component == kComponentRtcp);
+    }
+}
+
+TEST_SUITE("CandidateGatherer server-reflexive candidates (M11b)") {
+    TEST_CASE("a successful Binding response yields a srflx candidate then Complete") {
+        const auto iface = v4(10, 0, 0, 5, 5000);
+        const auto stun_server = v4(198, 51, 100, 1, 3478);
+        GatherConfig cfg;
+        cfg.stun_servers = {StunServerConfig{stun_server}};
+        CandidateGatherer<> g{cfg};
+        CHECK(g.handle_write(start_gathering()));
+        (void)g.poll_event();
+        CHECK(g.handle_write(supply_interfaces({InterfaceAddress{iface}})));
+
+        auto host_ev = g.poll_read();
+        REQUIRE(host_ev.has_value());
+        CHECK(host_ev->kind == GatheredCandidate::Kind::Candidate);
+        CHECK(host_ev->candidate.type == CandidateType::Host);
+        // Not finished yet: the srflx check is still outstanding.
+        CHECK(!g.poll_read().has_value());
+
+        auto out = g.poll_write();
+        REQUIRE(out.has_value());
+        CHECK(out->local == iface);
+        CHECK(out->to == stun_server);
+        const auto txn = stun_txn_of(to_span(out->bytes));
+
+        const auto srflx_addr = v4(203, 0, 113, 9, 40000);
+        CHECK(g.handle_read(
+            GatherInboundDatagram{iface, stun_server, make_binding_success(txn, srflx_addr)}));
+
+        auto srflx_ev = g.poll_read();
+        REQUIRE(srflx_ev.has_value());
+        CHECK(srflx_ev->kind == GatheredCandidate::Kind::Candidate);
+        CHECK(srflx_ev->candidate.type == CandidateType::ServerReflexive);
+        CHECK(srflx_ev->candidate.address == srflx_addr);
+        CHECK(srflx_ev->candidate.base == iface);
+        CHECK(srflx_ev->candidate.related_address == iface);
+
+        auto complete_ev = g.poll_read();
+        REQUIRE(complete_ev.has_value());
+        CHECK(complete_ev->kind == GatheredCandidate::Kind::Complete);
+        CHECK(g.done());
+    }
+
+    TEST_CASE("a Binding error yields no srflx candidate but still signals Complete") {
+        const auto iface = v4(10, 0, 0, 5, 5000);
+        const auto stun_server = v4(198, 51, 100, 1, 3478);
+        GatherConfig cfg;
+        cfg.stun_servers = {StunServerConfig{stun_server}};
+        CandidateGatherer<> g{cfg};
+        CHECK(g.handle_write(start_gathering()));
+        (void)g.poll_event();
+        CHECK(g.handle_write(supply_interfaces({InterfaceAddress{iface}})));
+        (void)g.poll_read();  // host candidate
+
+        auto out = g.poll_write();
+        REQUIRE(out.has_value());
+        const auto txn = stun_txn_of(to_span(out->bytes));
+        CHECK(g.handle_read(
+            GatherInboundDatagram{iface, stun_server, make_binding_error(txn, 500, "oops")}));
+
+        auto ev = g.poll_read();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == GatheredCandidate::Kind::Complete);
+    }
+
+    TEST_CASE("a STUN server that never responds still lets Complete fire once given up") {
+        const auto iface = v4(10, 0, 0, 5, 5000);
+        const auto stun_server = v4(198, 51, 100, 1, 3478);
+        auto cfg = fast_retx_cfg();
+        cfg.stun_servers = {StunServerConfig{stun_server}};
+        CandidateGatherer<> g{cfg};
+        CHECK(g.handle_write(start_gathering()));
+        (void)g.poll_event();
+        CHECK(g.handle_write(supply_interfaces({InterfaceAddress{iface}})));
+        (void)g.poll_read();   // host candidate
+        (void)g.poll_write();  // initial Binding request
+
+        // Drive the fake clock forward until the transaction gives up
+        // (fast_retx_cfg: rto=10ms, max_retrans=1 -> gives up quickly).
+        auto now = byoio::stun::Clock::now();
+        bool completed = false;
+        for (int i = 0; i < 10 && !completed; ++i) {
+            now += std::chrono::milliseconds(20);
+            (void)g.handle_timeout(now);
+            while (auto ev = g.poll_read()) {
+                if (ev->kind == GatheredCandidate::Kind::Complete) completed = true;
+            }
+        }
+        CHECK(completed);
+        CHECK(g.done());
+    }
+
+    TEST_CASE("two interfaces each get their own srflx candidate") {
+        const auto iface1 = v4(10, 0, 0, 5, 5000);
+        const auto iface2 = v4(10, 0, 0, 6, 5000);
+        const auto stun_server = v4(198, 51, 100, 1, 3478);
+        GatherConfig cfg;
+        cfg.stun_servers = {StunServerConfig{stun_server}};
+        CandidateGatherer<> g{cfg};
+        CHECK(g.handle_write(start_gathering()));
+        (void)g.poll_event();
+        CHECK(g.handle_write(
+            supply_interfaces({InterfaceAddress{iface1}, InterfaceAddress{iface2}})));
+        (void)g.poll_read();  // host 1
+        (void)g.poll_read();  // host 2
+
+        auto out1 = g.poll_write();
+        auto out2 = g.poll_write();
+        REQUIRE(out1.has_value());
+        REQUIRE(out2.has_value());
+        CHECK(g.handle_read(GatherInboundDatagram{
+            out1->local, out1->to,
+            make_binding_success(stun_txn_of(to_span(out1->bytes)), v4(1, 1, 1, 1, 1))}));
+        CHECK(g.handle_read(GatherInboundDatagram{
+            out2->local, out2->to,
+            make_binding_success(stun_txn_of(to_span(out2->bytes)), v4(2, 2, 2, 2, 2))}));
+
+        auto srflx1 = g.poll_read();
+        auto srflx2 = g.poll_read();
+        auto complete = g.poll_read();
+        REQUIRE(srflx1.has_value());
+        REQUIRE(srflx2.has_value());
+        REQUIRE(complete.has_value());
+        CHECK(srflx1->kind == GatheredCandidate::Kind::Candidate);
+        CHECK(srflx2->kind == GatheredCandidate::Kind::Candidate);
+        CHECK(complete->kind == GatheredCandidate::Kind::Complete);
+    }
+}
+
+TEST_SUITE("CandidateGatherer relay candidates (M11b)") {
+    TEST_CASE("a successful Allocate yields a relay candidate with srflx as related address") {
+        const auto iface = v4(10, 0, 0, 5, 5000);
+        const auto turn_server = v4(198, 51, 100, 2, 3478);
+        GatherConfig cfg;
+        cfg.turn_servers = {TurnServerConfig{turn_server, "alice", "secret"}};
+        CandidateGatherer<> g{cfg};
+        CHECK(g.handle_write(start_gathering()));
+        (void)g.poll_event();
+        CHECK(g.handle_write(supply_interfaces({InterfaceAddress{iface}})));
+        (void)g.poll_read();  // host candidate
+
+        auto out = g.poll_write();
+        REQUIRE(out.has_value());
+        CHECK(out->local == iface);
+        CHECK(out->to == turn_server);
+        const auto txn = turn_txn_of(to_span(out->bytes));
+
+        const auto relayed = v4(203, 0, 113, 9, 50000);
+        const auto srflx = v4(203, 0, 113, 10, 51000);
+        CHECK(g.handle_read(GatherInboundDatagram{iface, turn_server,
+                                                  make_alloc_success(txn, relayed, srflx, 600)}));
+
+        auto ev = g.poll_read();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == GatheredCandidate::Kind::Candidate);
+        CHECK(ev->candidate.type == CandidateType::Relay);
+        CHECK(ev->candidate.address == relayed);
+        CHECK(ev->candidate.base == iface);
+        REQUIRE(ev->candidate.related_address.has_value());
+        CHECK(*ev->candidate.related_address == srflx);
+
+        auto complete = g.poll_read();
+        REQUIRE(complete.has_value());
+        CHECK(complete->kind == GatheredCandidate::Kind::Complete);
+    }
+
+    TEST_CASE("an Allocate error yields no relay candidate but still signals Complete") {
+        const auto iface = v4(10, 0, 0, 5, 5000);
+        const auto turn_server = v4(198, 51, 100, 2, 3478);
+        GatherConfig cfg;
+        cfg.turn_servers = {TurnServerConfig{turn_server, "alice", "secret"}};
+        CandidateGatherer<> g{cfg};
+        CHECK(g.handle_write(start_gathering()));
+        (void)g.poll_event();
+        CHECK(g.handle_write(supply_interfaces({InterfaceAddress{iface}})));
+        (void)g.poll_read();  // host candidate
+
+        auto out = g.poll_write();
+        REQUIRE(out.has_value());
+        const auto txn = turn_txn_of(to_span(out->bytes));
+        CHECK(g.handle_read(GatherInboundDatagram{
+            iface, turn_server, make_alloc_error(txn, 486, "Allocation Quota Reached")}));
+
+        auto ev = g.poll_read();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == GatheredCandidate::Kind::Complete);
+    }
+
+    TEST_CASE("a slow TURN server doesn't block a STUN server's srflx candidate") {
+        const auto iface = v4(10, 0, 0, 5, 5000);
+        const auto stun_server = v4(198, 51, 100, 1, 3478);
+        const auto turn_server = v4(198, 51, 100, 2, 3478);
+        GatherConfig cfg;
+        cfg.stun_servers = {StunServerConfig{stun_server}};
+        cfg.turn_servers = {TurnServerConfig{turn_server, "alice", "secret"}};
+        CandidateGatherer<> g{cfg};
+        CHECK(g.handle_write(start_gathering()));
+        (void)g.poll_event();
+        CHECK(g.handle_write(supply_interfaces({InterfaceAddress{iface}})));
+        (void)g.poll_read();  // host candidate
+
+        // Two outbound datagrams: one Binding (to stun_server), one Allocate
+        // (to turn_server); resolve only the STUN one.
+        std::optional<Bytes> stun_bytes;
+        std::optional<Bytes> turn_bytes;
+        while (auto out = g.poll_write()) {
+            if (out->to == stun_server) {
+                stun_bytes = out->bytes;
+            } else if (out->to == turn_server) {
+                turn_bytes = out->bytes;
+            }
+        }
+        REQUIRE(stun_bytes.has_value());
+        REQUIRE(turn_bytes.has_value());
+
+        const auto srflx_addr = v4(203, 0, 113, 9, 40000);
+        CHECK(g.handle_read(GatherInboundDatagram{
+            iface, stun_server,
+            make_binding_success(stun_txn_of(to_span(*stun_bytes)), srflx_addr)}));
+
+        auto ev = g.poll_read();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == GatheredCandidate::Kind::Candidate);
+        CHECK(ev->candidate.type == CandidateType::ServerReflexive);
+        // Not Complete yet: the TURN allocation is still outstanding.
+        CHECK(!g.poll_read().has_value());
     }
 }

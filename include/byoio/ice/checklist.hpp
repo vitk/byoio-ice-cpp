@@ -187,15 +187,26 @@ public:
 
     // RFC 8445 §6.1.2.1 / §8: Completed once every component in `components`
     // has a nominated, Succeeded pair; Failed once nothing remains
-    // Waiting/Frozen/InProgress and that's still not the case; else Running.
+    // Waiting/Frozen/InProgress/Succeeded-but-unnominated and that's still
+    // not the case; else Running.
     [[nodiscard]] ChecklistState state(const std::vector<std::uint16_t>& components) const {
         // No pairs yet (e.g. still waiting to learn candidates): nothing has
         // failed, there's just nothing to report progress on yet.
         if (pairs_.empty()) return ChecklistState::Running;
         bool any_pending = false;
         for (const auto& p : pairs_) {
+            // A Succeeded-but-not-yet-nominated pair still has a path to
+            // Completed (the controlling side nominates it, or the peer's
+            // nomination request is already in flight) even when nothing
+            // else is Waiting/Frozen/InProgress -- e.g. the controlled side,
+            // which never self-nominates, would otherwise see "nothing
+            // pending" the instant its only check succeeds and
+            // misreport Failed a moment before the peer's nomination
+            // arrives. Only a pair that is Failed (or one that never
+            // existed) truly has nothing left to try.
             if (p.state == CandidatePairState::Waiting || p.state == CandidatePairState::Frozen ||
-                p.state == CandidatePairState::InProgress) {
+                p.state == CandidatePairState::InProgress ||
+                (p.state == CandidatePairState::Succeeded && !p.nominated)) {
                 any_pending = true;
                 break;
             }
