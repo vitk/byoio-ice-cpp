@@ -30,6 +30,20 @@ Candidate host_candidate(TransportAddress addr, std::uint16_t component) {
     return c;
 }
 
+// A candidate of arbitrary type/base, for building redundant-pair scenarios
+// (e.g. a "no-NAT" srflx candidate sharing a host candidate's base).
+Candidate candidate_of(CandidateType type, TransportAddress addr, TransportAddress base,
+                       std::uint16_t component, std::string foundation) {
+    Candidate c;
+    c.type = type;
+    c.address = addr;
+    c.base = base;
+    c.component = component;
+    c.foundation = std::move(foundation);
+    c.priority = compute_priority(type, 65535, component);
+    return c;
+}
+
 // Drains every outbound datagram `from` has queued and delivers each to
 // `to`'s handle_read, tagging the receiver's own local address from the
 // sender's recorded destination.
@@ -193,5 +207,122 @@ TEST_SUITE("IceAgent end-to-end convergence (RFC 8445 §7/§8)") {
         CHECK(bob.checklist().pairs().front().remote.type == CandidateType::PeerReflexive);
         CHECK(bob.checklist().pairs().front().remote.address == alice_addr);
         CHECK(bob.state() == ChecklistState::Completed);
+    }
+}
+
+TEST_SUITE("IceAgent trickle ICE (RFC 8838)") {
+    TEST_CASE("candidates added after Start still converge to Completed") {
+        const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 20030);
+        const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 20031);
+
+        IceAgentConfig alice_cfg;
+        alice_cfg.local = {"aufrag", "apwd"};
+        alice_cfg.remote = {"bufrag", "bpwd"};
+        alice_cfg.role = IceRole::Controlling;
+        alice_cfg.tiebreaker = 100;
+        alice_cfg.trickle = true;
+        Agent alice{alice_cfg};
+
+        IceAgentConfig bob_cfg;
+        bob_cfg.local = {"bufrag", "bpwd"};
+        bob_cfg.remote = {"aufrag", "apwd"};
+        bob_cfg.role = IceRole::Controlled;
+        bob_cfg.tiebreaker = 50;
+        bob_cfg.trickle = true;
+        Agent bob{bob_cfg};
+
+        // Start with zero candidates on either side (RFC 8838 "Empty
+        // Checklist"): checking begins, but there's nothing to check yet.
+        (void)alice.handle_write(start_ice_checks());
+        (void)bob.handle_write(start_ice_checks());
+        CHECK(alice.checklist().pairs().empty());
+        CHECK(alice.state() == ChecklistState::Running);
+
+        // Candidates trickle in after Start.
+        (void)alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp)));
+        (void)bob.handle_write(add_local_candidate(host_candidate(bob_addr, kComponentRtp)));
+        (void)alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp)));
+        (void)bob.handle_write(add_remote_candidate(host_candidate(alice_addr, kComponentRtp)));
+        CHECK_FALSE(alice.checklist().pairs().empty());
+        CHECK_FALSE(bob.checklist().pairs().empty());
+
+        (void)alice.handle_write(local_candidates_done());
+        (void)alice.handle_write(remote_candidates_done());
+        (void)bob.handle_write(local_candidates_done());
+        (void)bob.handle_write(remote_candidates_done());
+
+        pump(alice, bob);
+
+        CHECK(alice.state() == ChecklistState::Completed);
+        CHECK(bob.state() == ChecklistState::Completed);
+        auto alice_events = drain_events(alice);
+        auto bob_events = drain_events(bob);
+        CHECK(has_kind(alice_events, IceAgentEvent::Kind::Completed));
+        CHECK(has_kind(bob_events, IceAgentEvent::Kind::Completed));
+    }
+
+    TEST_CASE("Failed is not declared while candidates might still trickle in") {
+        IceAgentConfig cfg;
+        cfg.local = {"aufrag", "apwd"};
+        cfg.remote = {"bufrag", "bpwd"};
+        cfg.role = IceRole::Controlling;
+        cfg.tiebreaker = 1;
+        cfg.trickle = true;
+        Agent agent{cfg};
+
+        (void)agent.handle_write(start_ice_checks());
+        Agent::time_type now{};
+        for (int i = 0; i < 5; ++i) {
+            now += std::chrono::milliseconds(50);
+            (void)agent.handle_timeout(now);
+        }
+        CHECK(agent.state() == ChecklistState::Running);
+        CHECK(drain_events(agent).empty());  // no events at all yet
+
+        // Both sides now signal their candidate generation is complete, with
+        // nothing ever having been paired: only now can Failed fire.
+        (void)agent.handle_write(local_candidates_done());
+        auto mid_events = drain_events(agent);
+        CHECK(mid_events.empty());  // remote side hasn't signaled done yet
+
+        (void)agent.handle_write(remote_candidates_done());
+        auto final_events = drain_events(agent);
+        REQUIRE(has_kind(final_events, IceAgentEvent::Kind::Failed));
+    }
+
+    TEST_CASE("a redundant trickled pair is pruned in favor of the higher-priority pair") {
+        IceAgentConfig cfg;
+        cfg.local = {"aufrag", "apwd"};
+        cfg.remote = {"bufrag", "bpwd"};
+        cfg.role = IceRole::Controlling;
+        cfg.tiebreaker = 1;
+        cfg.trickle = true;
+        Agent agent{cfg};
+
+        const auto base = TransportAddress::ipv4({10, 0, 0, 1}, 5000);
+        const auto remote_addr = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
+        auto srflx = candidate_of(CandidateType::ServerReflexive, base, base, kComponentRtp, "1");
+        auto remote =
+            candidate_of(CandidateType::Host, remote_addr, remote_addr, kComponentRtp, "2");
+
+        (void)agent.handle_write(add_local_candidate(srflx));
+        (void)agent.handle_write(add_remote_candidate(remote));
+        (void)agent.handle_write(start_ice_checks());
+        REQUIRE(agent.checklist().pairs().size() == 1);
+        CHECK(agent.checklist().pairs().front().local.type == CandidateType::ServerReflexive);
+
+        // A host candidate trickles in sharing the same base -- higher
+        // priority, so it should replace the redundant srflx-based pair.
+        auto host = candidate_of(CandidateType::Host, base, base, kComponentRtp, "3");
+        (void)agent.handle_write(add_local_candidate(host));
+        REQUIRE(agent.checklist().pairs().size() == 1);
+        CHECK(agent.checklist().pairs().front().local.type == CandidateType::Host);
+
+        // A lower-priority candidate sharing the same base must NOT displace
+        // the now-higher-priority host-based pair.
+        auto relay = candidate_of(CandidateType::Relay, base, base, kComponentRtp, "4");
+        (void)agent.handle_write(add_local_candidate(relay));
+        REQUIRE(agent.checklist().pairs().size() == 1);
+        CHECK(agent.checklist().pairs().front().local.type == CandidateType::Host);
     }
 }

@@ -1,0 +1,160 @@
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <array>
+#include <cstdint>
+
+#include "byoio/core/transport_address.hpp"
+#include "byoio/ice/candidate.hpp"
+#include "byoio/ice/sdp_candidate.hpp"
+#include "doctest.h"
+
+using namespace byoio::core;
+using namespace byoio::ice;
+
+TEST_SUITE("SDP candidate-attribute parsing (RFC 8839 §5.1)") {
+    TEST_CASE("parses a plain UDP host candidate") {
+        auto r =
+            parse_candidate_attribute("candidate:1 1 UDP 2130706431 192.168.1.5 54321 typ host");
+        REQUIRE(r);
+        const auto& c = r.value();
+        CHECK(c.foundation == "1");
+        CHECK(c.component == kComponentRtp);
+        CHECK(c.priority == 2130706431u);
+        CHECK(c.type == CandidateType::Host);
+        CHECK(c.address == TransportAddress::ipv4({192, 168, 1, 5}, 54321));
+        CHECK(c.address == c.base);
+        CHECK_FALSE(c.related_address.has_value());
+    }
+
+    TEST_CASE("accepts an 'a=' prefixed SDP attribute line") {
+        auto r = parse_candidate_attribute("a=candidate:1 1 UDP 100 10.0.0.1 1000 typ host");
+        REQUIRE(r);
+        CHECK(r.value().priority == 100u);
+    }
+
+    TEST_CASE("parses srflx with raddr/rport") {
+        auto r = parse_candidate_attribute(
+            "candidate:2 1 UDP 1694498815 203.0.113.9 54321 typ srflx raddr 192.168.1.5 rport "
+            "54321");
+        REQUIRE(r);
+        const auto& c = r.value();
+        CHECK(c.type == CandidateType::ServerReflexive);
+        CHECK(c.address == TransportAddress::ipv4({203, 0, 113, 9}, 54321));
+        REQUIRE(c.related_address.has_value());
+        CHECK(*c.related_address == TransportAddress::ipv4({192, 168, 1, 5}, 54321));
+    }
+
+    TEST_CASE("relay and prflx type tokens parse correctly") {
+        auto relay = parse_candidate_attribute("candidate:3 2 UDP 1 198.51.100.1 3000 typ relay");
+        REQUIRE(relay);
+        CHECK(relay.value().type == CandidateType::Relay);
+        CHECK(relay.value().component == kComponentRtcp);
+
+        auto prflx = parse_candidate_attribute("candidate:4 1 UDP 1 198.51.100.2 3001 typ prflx");
+        REQUIRE(prflx);
+        CHECK(prflx.value().type == CandidateType::PeerReflexive);
+    }
+
+    TEST_CASE("transport is case-insensitive but must be UDP") {
+        CHECK(parse_candidate_attribute("candidate:1 1 udp 1 10.0.0.1 1 typ host"));
+        auto tcp = parse_candidate_attribute("candidate:1 1 TCP 1 10.0.0.1 1 typ host");
+        CHECK_FALSE(tcp.has_value());
+    }
+
+    TEST_CASE("rejects unsupported candidate type") {
+        auto r = parse_candidate_attribute("candidate:1 1 UDP 1 10.0.0.1 1 typ bogus");
+        CHECK_FALSE(r.has_value());
+    }
+
+    TEST_CASE("rejects too few fields") {
+        auto r = parse_candidate_attribute("candidate:1 1 UDP 1 10.0.0.1 1");
+        CHECK_FALSE(r.has_value());
+    }
+
+    TEST_CASE("rejects a non-'candidate:' attribute") {
+        auto r = parse_candidate_attribute("ice-ufrag:abcd");
+        CHECK_FALSE(r.has_value());
+    }
+
+    TEST_CASE("rejects an FQDN / mDNS connection-address") {
+        auto r = parse_candidate_attribute("candidate:1 1 UDP 1 host.local 1 typ host");
+        CHECK_FALSE(r.has_value());
+    }
+
+    TEST_CASE("rejects raddr without a matching rport and vice versa") {
+        CHECK_FALSE(
+            parse_candidate_attribute("candidate:1 1 UDP 1 10.0.0.1 1 typ srflx raddr 10.0.0.2")
+                .has_value());
+    }
+
+    TEST_CASE("component id must be in [1, 256]") {
+        CHECK_FALSE(
+            parse_candidate_attribute("candidate:1 0 UDP 1 10.0.0.1 1 typ host").has_value());
+        CHECK(parse_candidate_attribute("candidate:1 256 UDP 1 10.0.0.1 1 typ host").has_value());
+        CHECK_FALSE(
+            parse_candidate_attribute("candidate:1 257 UDP 1 10.0.0.1 1 typ host").has_value());
+    }
+
+    TEST_CASE("rejects malformed IPv4 literals") {
+        CHECK_FALSE(
+            parse_candidate_attribute("candidate:1 1 UDP 1 999.1.1.1 1 typ host").has_value());
+        CHECK_FALSE(parse_candidate_attribute("candidate:1 1 UDP 1 1.2.3 1 typ host").has_value());
+        CHECK_FALSE(
+            parse_candidate_attribute("candidate:1 1 UDP 1 1.2.3.4.5 1 typ host").has_value());
+    }
+
+    TEST_CASE("parses IPv6 literals, with and without '::' compression") {
+        auto full = parse_candidate_attribute(
+            "candidate:1 1 UDP 1 2001:0db8:0000:0000:0000:0000:0000:0001 1 typ host");
+        REQUIRE(full);
+        std::array<std::uint8_t, 16> expected{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0,
+                                              0,    0,    0,    0,    0, 0, 0, 1};
+        CHECK(full.value().address == TransportAddress::ipv6(expected, 1));
+
+        auto compressed = parse_candidate_attribute("candidate:1 1 UDP 1 2001:db8::1 1 typ host");
+        REQUIRE(compressed);
+        CHECK(compressed.value().address == TransportAddress::ipv6(expected, 1));
+
+        auto loopback = parse_candidate_attribute("candidate:1 1 UDP 1 ::1 1 typ host");
+        REQUIRE(loopback);
+        std::array<std::uint8_t, 16> loop_expected{};
+        loop_expected[15] = 1;
+        CHECK(loopback.value().address == TransportAddress::ipv6(loop_expected, 1));
+    }
+
+    TEST_CASE("rejects malformed IPv6 literals") {
+        CHECK_FALSE(
+            parse_candidate_attribute("candidate:1 1 UDP 1 2001:db8::1::2 1 typ host").has_value());
+        CHECK_FALSE(
+            parse_candidate_attribute("candidate:1 1 UDP 1 2001:db8:1 1 typ host").has_value());
+        CHECK_FALSE(
+            parse_candidate_attribute("candidate:1 1 UDP 1 2001:zzzz::1 1 typ host").has_value());
+    }
+}
+
+TEST_SUITE("SDP candidate-attribute formatting (RFC 8839 §5.1)") {
+    TEST_CASE("format(parse(x)) round-trips for a host candidate") {
+        const std::string original = "candidate:1 1 UDP 2130706431 192.168.1.5 54321 typ host";
+        auto parsed = parse_candidate_attribute(original);
+        REQUIRE(parsed);
+        CHECK(format_candidate_attribute(parsed.value()) == original);
+    }
+
+    TEST_CASE("format(parse(x)) round-trips for a srflx candidate with raddr/rport") {
+        const std::string original =
+            "candidate:2 1 UDP 1694498815 203.0.113.9 54321 typ srflx raddr 192.168.1.5 rport "
+            "54321";
+        auto parsed = parse_candidate_attribute(original);
+        REQUIRE(parsed);
+        CHECK(format_candidate_attribute(parsed.value()) == original);
+    }
+
+    TEST_CASE("format(parse(x)) round-trips for an IPv6 candidate") {
+        const std::string original = "candidate:1 1 UDP 1 2001:db8::1 1 typ host";
+        auto parsed = parse_candidate_attribute(original);
+        REQUIRE(parsed);
+        // Formatting doesn't re-compress "::"; compare via re-parsing instead.
+        auto reparsed = parse_candidate_attribute(format_candidate_attribute(parsed.value()));
+        REQUIRE(reparsed);
+        CHECK(reparsed.value().address == parsed.value().address);
+    }
+}

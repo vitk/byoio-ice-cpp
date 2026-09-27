@@ -97,3 +97,11 @@ target_link_libraries(byoio_ice_agent_tests PRIVATE byoio::ice byoio::crypto::op
 target_compile_features(byoio_ice_agent_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_ice_agent_tests COMMAND byoio_ice_agent_tests)
 byoio_coverage_track(byoio_ice_agent_tests)
+
+# M9a: SDP candidate-attribute string parse/format (RFC 8839 §5.1). Pure
+# string<->Candidate conversion, no networking.
+add_executable(byoio_ice_sdp_candidate_tests ice_sdp_candidate_tests.cpp)
+target_link_libraries(byoio_ice_sdp_candidate_tests PRIVATE byoio::ice byoio_doctest)
+target_compile_features(byoio_ice_sdp_candidate_tests PRIVATE cxx_std_20)
+add_test(NAME byoio_ice_sdp_candidate_tests COMMAND byoio_ice_sdp_candidate_tests)
+byoio_coverage_track(byoio_ice_sdp_candidate_tests)
