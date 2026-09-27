@@ -127,6 +127,28 @@ TEST_SUITE("Checklist ordinary check selection (RFC 8445 §6.1.4.2)") {
     }
 }
 
+TEST_SUITE("Checklist next_triggered_check() (RFC 8445 §8.2.1, ICE-lite)") {
+    TEST_CASE("only ever returns a triggered pair, never falling back to Waiting/Frozen") {
+        Checklist cl;
+        std::vector<CandidatePair> pairs;
+        pairs.push_back(make_test_pair("F1", "f1", kComponentRtp, 100));
+        pairs.push_back(make_test_pair("F2", "f2", kComponentRtp, 200));
+        cl.initialize(std::move(pairs));  // both pairs start Waiting (distinct foundations)
+
+        CHECK_FALSE(cl.next_triggered_check().has_value());  // nothing triggered yet
+
+        cl.trigger(0);
+        auto idx = cl.next_triggered_check();
+        REQUIRE(idx.has_value());
+        CHECK(*idx == 0);
+        CHECK(cl.pair(0).state == CandidatePairState::InProgress);
+
+        // The still-Waiting pair 1 is never picked without being triggered.
+        CHECK_FALSE(cl.next_triggered_check().has_value());
+        CHECK(cl.pair(1).state == CandidatePairState::Waiting);
+    }
+}
+
 TEST_SUITE("Checklist triggered-check queue (RFC 8445 §7.2.5.4)") {
     TEST_CASE("triggered checks take priority over ordinary Waiting pairs, in FIFO order") {
         Checklist cl;
