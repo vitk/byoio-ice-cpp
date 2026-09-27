@@ -1,7 +1,7 @@
 // byoio::ice — ICE candidate gathering (RFC 8445 §5.1.1).
 //
-// CandidateGatherer turns local interfaces (M11a) and, starting in M11b,
-// configured STUN/TURN servers into ICE Candidates. It composes the existing
+// CandidateGatherer turns local interfaces, and configured STUN/TURN
+// servers, into ICE Candidates. It composes the existing
 // StunClientTransaction/TurnClient machinery rather than duplicating protocol
 // logic; it does not itself touch a socket or the OS interface list -- that's
 // the adapter's job via the InterfaceEnumerator concept below, following the
@@ -18,32 +18,50 @@
 // event tells the caller when to call IceAgent::local_candidates_done()
 // (RFC 8838 §13).
 //
-// M11a scope: host candidates only, from an adapter-supplied interface list.
-// Server-reflexive (StunClientTransaction) and relay (TurnClient) gathering
-// land in M11b; mDNS-obfuscated host candidates (RFC 8828) land in M11c.
+// M11a: host candidates from an adapter-supplied interface list.
+// M11b (this file): for each surviving interface, one StunClientTransaction
+// per configured STUN server yields a server-reflexive candidate, and one
+// TurnClient per configured TURN server yields a relay candidate (plus its
+// srflx as the related address). Both run concurrently, keyed by
+// (interface, server) so one slow/failing server never blocks the others. A
+// TurnClient allocation is kept alive (refreshed) for as long as the caller
+// keeps driving handle_timeout() -- gathering doesn't tear down relay
+// allocations once the candidate has been emitted, since the relay
+// candidate stays usable only while the allocation lives. mDNS-obfuscated
+// host candidates (RFC 8828) land in M11c.
 #pragma once
 
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <optional>
+#include <set>
+#include <string>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include "byoio/core/bytes.hpp"
 #include "byoio/core/concepts.hpp"
 #include "byoio/core/error.hpp"
 #include "byoio/core/result.hpp"
 #include "byoio/core/transport_address.hpp"
+#include "byoio/crypto/openssl_crypto.hpp"
 #include "byoio/ice/candidate.hpp"
+#include "byoio/stun/client.hpp"
 #include "byoio/stun/retx.hpp"  // TimePoint: shared clock type across stun/turn/ice
+#include "byoio/turn/client.hpp"
 
 namespace byoio::ice {
 
+using byoio::core::Bytes;
 using byoio::core::Error;
 using byoio::core::ErrorCategory;
 using byoio::core::result;
 using byoio::core::TransportAddress;
+using byoio::stun::kDefaultRetxPolicy;
+using byoio::stun::RetxPolicy;
 using byoio::stun::TimePoint;
 
 // ---- Interface enumeration (adapter-satisfied) ----
@@ -93,10 +111,49 @@ inline constexpr std::uint16_t kDefaultLocalPreference = 65535;
 
 // ---- Gatherer configuration ----
 
+// A STUN server to query for a server-reflexive candidate per interface.
+struct StunServerConfig {
+    TransportAddress address;
+    bool operator==(const StunServerConfig&) const = default;
+};
+
+// A TURN server to allocate a relay candidate from, per interface. Realm and
+// nonce are learned automatically from the server's 401 challenge (see
+// TurnClient::Credentials), so only username/password are needed here.
+struct TurnServerConfig {
+    TransportAddress address;
+    std::string username;
+    std::string password;
+};
+
 struct GatherConfig {
     std::uint16_t component = kComponentRtp;
     bool include_loopback = false;
     bool include_link_local = false;
+    std::vector<StunServerConfig> stun_servers;
+    std::vector<TurnServerConfig> turn_servers;
+    // Applied to every internal StunClientTransaction/TurnClient Allocate;
+    // override for a tighter/looser gathering deadline than the RFC 8489
+    // §7.2.1 default (mainly useful for tests).
+    RetxPolicy retx_policy = kDefaultRetxPolicy;
+};
+
+// A datagram received from a STUN/TURN server, tagged with which local
+// interface received it -- CandidateGatherer runs one check/allocation per
+// (interface, server) pair and needs to know which local socket a response
+// arrived on to demultiplex it (mirrors IceInboundDatagram's `local` field).
+struct GatherInboundDatagram {
+    TransportAddress local;
+    TransportAddress from;
+    Bytes data;
+};
+
+// An outbound datagram this gatherer wants sent, and which local
+// interface/socket to send it from.
+struct GatherOutboundDatagram {
+    Bytes bytes;
+    TransportAddress local;
+    TransportAddress to;
 };
 
 // ---- Application/adapter commands ----
@@ -133,17 +190,20 @@ struct GatheredCandidate {
     Candidate candidate{};  // valid when kind == Candidate
 };
 
-// Protocol<Rin=std::monostate (M11a; wire datagrams land in M11b),
-//   Win=GatherCmd, Ein=std::monostate, Rout=GatheredCandidate,
-//   Wout=std::monostate (M11a), Eout=EnumerateInterfacesRequest, Error=Error,
-//   Time=TimePoint>.
+// Protocol<Rin=GatherInboundDatagram, Win=GatherCmd, Ein=std::monostate,
+//   Rout=GatheredCandidate, Wout=GatherOutboundDatagram,
+//   Eout=EnumerateInterfacesRequest, Error=Error, Time=TimePoint>.
+template <class CP = byoio::crypto::OpenSSLCrypto>
 class CandidateGatherer {
 public:
-    using rin_type = std::monostate;
+    using StunTxn = byoio::stun::StunClientTransaction<CP>;
+    using TurnClientT = byoio::turn::TurnClient<CP>;
+
+    using rin_type = GatherInboundDatagram;
     using win_type = GatherCmd;
     using ein_type = std::monostate;
     using rout_type = GatheredCandidate;
-    using wout_type = std::monostate;
+    using wout_type = GatherOutboundDatagram;
     using eout_type = EnumerateInterfacesRequest;
     using error_type = Error;
     using time_type = TimePoint;
@@ -165,15 +225,51 @@ public:
                 on_interfaces(std::move(cmd.interfaces));
                 return {};
             case GatherCmd::Kind::Cancel:
+                cancel_all();
                 state_ = State::Done;
                 return {};
         }
         return {};
     }
 
-    result<void, Error> handle_read(std::monostate) { return {}; }
+    result<void, Error> handle_read(GatherInboundDatagram dg) {
+        for (auto& [key, txn] : stun_checks_) {
+            if (interfaces_[key.iface_idx] != dg.local) continue;
+            if (cfg_.stun_servers[key.server_idx].address != dg.from) continue;
+            byoio::stun::RawDatagram inner{dg.from, std::move(dg.data)};
+            auto r = txn.handle_read(std::move(inner));
+            drain_stun(key);
+            maybe_signal_complete();
+            return r;
+        }
+        for (auto& [key, txn] : turn_allocs_) {
+            if (interfaces_[key.iface_idx] != dg.local) continue;
+            if (cfg_.turn_servers[key.server_idx].address != dg.from) continue;
+            byoio::turn::RawDatagram inner{dg.from, std::move(dg.data)};
+            auto r = txn.handle_read(std::move(inner));
+            drain_turn(key);
+            maybe_signal_complete();
+            return r;
+        }
+        return {};
+    }
+
     result<void, Error> handle_event(std::monostate) { return {}; }
-    result<void, Error> handle_timeout(TimePoint /*now*/) { return {}; }
+
+    result<void, Error> handle_timeout(TimePoint now) {
+        StunTxn::now() = now;
+        TurnClientT::now() = now;
+        for (auto& [key, txn] : stun_checks_) {
+            (void)txn.handle_timeout(now);
+            drain_stun(key);
+        }
+        for (auto& [key, txn] : turn_allocs_) {
+            (void)txn.handle_timeout(now);
+            drain_turn(key);
+        }
+        maybe_signal_complete();
+        return {};
+    }
 
     std::optional<EnumerateInterfacesRequest> poll_event() {
         if (state_ == State::EnumeratingInterfaces && !request_emitted_) {
@@ -188,10 +284,27 @@ public:
         results_.pop_front();
         return r;
     }
-    std::optional<std::monostate> poll_write() { return std::nullopt; }
-    std::optional<TimePoint> poll_timeout() { return std::nullopt; }
+    std::optional<GatherOutboundDatagram> poll_write() {
+        if (outbound_.empty()) return std::nullopt;
+        auto o = std::move(outbound_.front());
+        outbound_.pop_front();
+        return o;
+    }
+    std::optional<TimePoint> poll_timeout() {
+        std::optional<TimePoint> best;
+        for (auto& [key, txn] : stun_checks_) {
+            auto t = txn.poll_timeout();
+            if (t && (!best || *t < *best)) best = t;
+        }
+        for (auto& [key, txn] : turn_allocs_) {
+            auto t = txn.poll_timeout();
+            if (t && (!best || *t < *best)) best = t;
+        }
+        return best;
+    }
 
     result<void, Error> close() {
+        cancel_all();
         state_ = State::Done;
         return {};
     }
@@ -199,6 +312,19 @@ public:
     [[nodiscard]] bool done() const noexcept { return state_ == State::Done; }
 
 private:
+    // Identifies one (interface, server) gathering attempt; `server_idx`
+    // indexes into cfg_.stun_servers for stun_checks_ and cfg_.turn_servers
+    // for turn_allocs_ (the two maps use independent server-index spaces).
+    struct Key {
+        std::size_t iface_idx = 0;
+        std::size_t server_idx = 0;
+        bool operator==(const Key&) const = default;
+        bool operator<(const Key& o) const {
+            if (iface_idx != o.iface_idx) return iface_idx < o.iface_idx;
+            return server_idx < o.server_idx;
+        }
+    };
+
     void on_interfaces(std::vector<InterfaceAddress> ifaces) {
         for (auto& iface : ifaces) {
             if (!cfg_.include_loopback && is_loopback(iface.address)) continue;
@@ -210,22 +336,136 @@ private:
             c.component = cfg_.component;
             c.foundation = foundations_.assign(CandidateType::Host, c.base, std::nullopt);
             c.priority = compute_priority(c.type, kDefaultLocalPreference, c.component);
+            interfaces_.push_back(iface.address);
             results_.push_back(GatheredCandidate{GatheredCandidate::Kind::Candidate, std::move(c)});
         }
-        // M11a: host candidates are the only source, so gathering is
-        // complete as soon as the interface list has been processed.
-        // M11b adds STUN/TURN sources that must also finish first.
+        state_ = State::Gathering;
+        start_stun_checks();
+        start_turn_allocs();
+        // Covers the case of zero configured servers (or zero interfaces):
+        // nothing left to wait for, so signal completion right away.
+        maybe_signal_complete();
+    }
+
+    void start_stun_checks() {
+        for (std::size_t i = 0; i < interfaces_.size(); ++i) {
+            for (std::size_t s = 0; s < cfg_.stun_servers.size(); ++s) {
+                const Key key{i, s};
+                byoio::stun::StunClientCmd cmd;
+                cmd.server = cfg_.stun_servers[s].address;
+                StunTxn txn{byoio::stun::StunClientCmd{}, cfg_.retx_policy};
+                (void)txn.handle_write(cmd);
+                stun_checks_.emplace(key, std::move(txn));
+                drain_stun(key);
+            }
+        }
+    }
+
+    void start_turn_allocs() {
+        for (std::size_t i = 0; i < interfaces_.size(); ++i) {
+            for (std::size_t s = 0; s < cfg_.turn_servers.size(); ++s) {
+                const Key key{i, s};
+                const auto& server = cfg_.turn_servers[s];
+                typename TurnClientT::Credentials creds{server.username, /*realm=*/"",
+                                                        server.password, /*nonce=*/""};
+                TurnClientT client{server.address, creds, cfg_.retx_policy};
+                byoio::turn::TurnClientCmd cmd;
+                cmd.kind = byoio::turn::TurnClientCmd::Kind::Allocate;
+                (void)client.handle_write(cmd);
+                turn_allocs_.emplace(key, std::move(client));
+                drain_turn(key);
+            }
+        }
+    }
+
+    void drain_stun(const Key& key) {
+        auto it = stun_checks_.find(key);
+        if (it == stun_checks_.end()) return;
+        while (auto out = it->second.poll_write()) {
+            outbound_.push_back(GatherOutboundDatagram{out->bytes, interfaces_[key.iface_idx],
+                                                       cfg_.stun_servers[key.server_idx].address});
+        }
+        while (auto ev = it->second.poll_read()) {
+            // Only the first terminal event counts -- StunClientTransaction
+            // is one-shot, but guard against acting twice regardless.
+            if (!stun_finished_.insert(key).second) continue;
+            if (ev->kind != byoio::stun::StunClientEvent::Kind::Success) continue;
+            Candidate c;
+            c.type = CandidateType::ServerReflexive;
+            c.address = ev->srflx;
+            c.base = interfaces_[key.iface_idx];
+            c.related_address = c.base;
+            c.component = cfg_.component;
+            c.foundation = foundations_.assign(CandidateType::ServerReflexive, c.base,
+                                               cfg_.stun_servers[key.server_idx].address);
+            c.priority = compute_priority(c.type, kDefaultLocalPreference, c.component);
+            results_.push_back(GatheredCandidate{GatheredCandidate::Kind::Candidate, std::move(c)});
+        }
+    }
+
+    void drain_turn(const Key& key) {
+        auto it = turn_allocs_.find(key);
+        if (it == turn_allocs_.end()) return;
+        while (auto out = it->second.poll_write()) {
+            outbound_.push_back(GatherOutboundDatagram{out->bytes, interfaces_[key.iface_idx],
+                                                       cfg_.turn_servers[key.server_idx].address});
+        }
+        while (auto ev = it->second.poll_read()) {
+            if (ev->kind == byoio::turn::TurnClientEvent::Kind::Allocated) {
+                if (!turn_finished_.insert(key).second) continue;
+                Candidate c;
+                c.type = CandidateType::Relay;
+                c.address = ev->relayed;
+                c.base = interfaces_[key.iface_idx];
+                c.related_address = ev->srflx;
+                c.component = cfg_.component;
+                c.foundation = foundations_.assign(CandidateType::Relay, c.base,
+                                                   cfg_.turn_servers[key.server_idx].address);
+                c.priority = compute_priority(c.type, kDefaultLocalPreference, c.component);
+                results_.push_back(
+                    GatheredCandidate{GatheredCandidate::Kind::Candidate, std::move(c)});
+            } else if (ev->kind == byoio::turn::TurnClientEvent::Kind::Error) {
+                // Covers both an outright Allocate failure and a 300 Try
+                // Alternate -- gathering doesn't chase alternate servers,
+                // to keep the (interface, server) key space simple.
+                turn_finished_.insert(key);
+            }
+            // Other event kinds (AllocationRefreshed, PermissionOk, ...)
+            // never occur here: gathering only ever issues Allocate.
+        }
+    }
+
+    void maybe_signal_complete() {
+        if (state_ != State::Gathering) return;
+        if (stun_finished_.size() < stun_checks_.size()) return;
+        if (turn_finished_.size() < turn_allocs_.size()) return;
         state_ = State::Done;
         results_.push_back(GatheredCandidate{GatheredCandidate::Kind::Complete, {}});
     }
 
-    enum class State { Idle, EnumeratingInterfaces, Done } state_{State::Idle};
+    void cancel_all() {
+        for (auto& [key, txn] : stun_checks_) (void)txn.close();
+        for (auto& [key, txn] : turn_allocs_) (void)txn.close();
+        stun_checks_.clear();
+        turn_allocs_.clear();
+        stun_finished_.clear();
+        turn_finished_.clear();
+    }
+
+    enum class State { Idle, EnumeratingInterfaces, Gathering, Done } state_{State::Idle};
     GatherConfig cfg_;
     bool request_emitted_ = false;
     FoundationTable foundations_;
+    std::vector<TransportAddress> interfaces_;  // post-filter interfaces, index-stable
+    std::map<Key, StunTxn> stun_checks_;
+    std::map<Key, TurnClientT> turn_allocs_;
+    std::set<Key> stun_finished_;
+    std::set<Key> turn_finished_;
+    std::deque<GatherOutboundDatagram> outbound_;
     std::deque<GatheredCandidate> results_;
 };
 
-static_assert(byoio::core::Protocol<CandidateGatherer, std::monostate, GatherCmd, std::monostate>);
+static_assert(byoio::core::Protocol<CandidateGatherer<byoio::crypto::OpenSSLCrypto>,
+                                    GatherInboundDatagram, GatherCmd, std::monostate>);
 
 }  // namespace byoio::ice

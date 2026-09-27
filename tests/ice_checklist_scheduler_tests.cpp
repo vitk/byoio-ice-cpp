@@ -247,6 +247,22 @@ TEST_SUITE("Checklist state (RFC 8445 §6.1.2.1 / §8)") {
         cl.pair(0).state = CandidatePairState::Failed;
         CHECK(cl.state({kComponentRtp}) == ChecklistState::Failed);
     }
+
+    TEST_CASE(
+        "a Succeeded-but-unnominated pair is still pending, not Failed (the controlled side "
+        "never self-nominates)") {
+        Checklist cl;
+        std::vector<CandidatePair> pairs;
+        pairs.push_back(make_test_pair("F1", "f1", kComponentRtp, 100));
+        cl.initialize(std::move(pairs));
+        cl.pair(0).state = CandidatePairState::Succeeded;
+        // Not yet nominated -- the peer's nomination (or this side's own,
+        // if controlling) hasn't arrived/happened yet.
+        CHECK(cl.state({kComponentRtp}) == ChecklistState::Running);
+
+        cl.pair(0).nominated = true;
+        CHECK(cl.state({kComponentRtp}) == ChecklistState::Completed);
+    }
 }
 
 TEST_SUITE("Checklist best_valid_pair (RFC 8445 §8.1.1)") {

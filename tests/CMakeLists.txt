@@ -106,11 +106,11 @@ target_compile_features(byoio_ice_sdp_candidate_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_ice_sdp_candidate_tests COMMAND byoio_ice_sdp_candidate_tests)
 byoio_coverage_track(byoio_ice_sdp_candidate_tests)
 
-# M11a: candidate gathering -- host candidates from an adapter-supplied
-# interface list (RFC 8445 §5.1.1). Pure data-structure milestone so far, no
-# networking; STUN/TURN gathering lands in M11b.
+# M11a/M11b: candidate gathering -- host candidates from an adapter-supplied
+# interface list (RFC 8445 §5.1.1), plus server-reflexive (StunClientTransaction)
+# and relay (TurnClient) candidates from configured STUN/TURN servers.
 add_executable(byoio_ice_gather_tests ice_gather_tests.cpp)
-target_link_libraries(byoio_ice_gather_tests PRIVATE byoio::ice byoio_doctest)
+target_link_libraries(byoio_ice_gather_tests PRIVATE byoio::ice byoio::crypto::openssl byoio_doctest)
 target_compile_features(byoio_ice_gather_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_ice_gather_tests COMMAND byoio_ice_gather_tests)
 byoio_coverage_track(byoio_ice_gather_tests)

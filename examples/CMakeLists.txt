@@ -36,3 +36,12 @@ target_link_libraries(turn_echo PRIVATE byoio::turn byoio::stun byoio::crypto::o
 target_compile_features(turn_echo PRIVATE cxx_std_20)
 target_link_libraries(turn_echo PRIVATE Threads::Threads)
 add_test(NAME turn_echo COMMAND turn_echo)
+
+# ICE echo loopback integration (M11b): two IceAgents each gather a host
+# candidate via CandidateGatherer from a real loopback UDP socket, exchange
+# candidates/credentials in-process, and converge over real loopback UDP.
+# Self-contained — no external STUN/TURN server required.
+add_executable(ice_echo ice_echo.cpp)
+target_link_libraries(ice_echo PRIVATE byoio::ice byoio::crypto::openssl)
+target_compile_features(ice_echo PRIVATE cxx_std_20)
+add_test(NAME ice_echo COMMAND ice_echo)
