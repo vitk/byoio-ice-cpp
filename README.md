@@ -544,6 +544,15 @@ If coturn is not reachable the test skips (ctest exit 77). Override the endpoint
 and credentials via `BYOIO_COTURN_HOST`, `BYOIO_COTURN_PORT`, `BYOIO_COTURN_USER`,
 `BYOIO_COTURN_PASS`, and `BYOIO_COTURN_REALM`.
 
+### RFC reference tooling
+
+`tools/rfc_tool.py` fetches the IETF's own plaintext RFCs into a local,
+gitignored cache (`tools/rfcs/cache/`) and provides line-accurate `toc`,
+`section`, `grep`, and `search` commands (page boilerplate stripped) instead
+of re-fetching/re-rendering the same document repeatedly during development.
+See [tools/README.md](tools/README.md) for usage; `tools/rfcs/manifest.json`
+is the committed, curated list of RFCs this project cares about.
+
 ## Conformance notes
 
 - **MESSAGE-INTEGRITY** (HMAC-SHA1) and **FINGERPRINT** (CRC-32 ⊕ `0x5354554E`) are

@@ -14,3 +14,7 @@ compile_commands.json
 .vscode/
 *.user
 CMakeUserPresets.json
+
+# Locally fetched RFC plaintext (tools/rfc_tool.py) -- re-fetchable, not
+# committed. tools/rfcs/manifest.json (the curated RFC list) IS committed.
+/tools/rfcs/cache/
