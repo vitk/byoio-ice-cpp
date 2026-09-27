@@ -38,16 +38,17 @@ duplicating it.
   401/437/440/441/442/443/486/508, allocation quota, and allocation/permission/channel
   expiry. The Allocate success response is deferred until the adapter reports the relay
   socket bind.
-- **ICE (RFC 8445), core + orchestration (M6-M8)**: candidate model + RFC 8445 §5.1.2
+- **ICE (RFC 8445), core + orchestration (M6-M10)**: candidate model + RFC 8445 §5.1.2
   priority/foundation math; pairing + pruning (§6.1.2); the `Checklist` scheduler
   (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks); PRIORITY/USE-CANDIDATE/
   ICE-CONTROL(LED|LING) STUN attributes; `CheckClientTransaction` (per-pair
-  connectivity check with retransmission); and `IceAgent` -- Ta-paced checks,
+  connectivity check with retransmission); `IceAgent` -- Ta-paced checks,
   inbound-check (server-side) handling, peer-reflexive candidate learning,
-  role-conflict detection/repair, and regular nomination + concluding ICE.
-  Trickle ICE, SDP candidate-attribute strings, ICE-lite, consent freshness,
-  restart, and candidate *gathering* (wiring `IceAgent` to real STUN/TURN/
-  interface enumeration) are not yet implemented -- see
+  role-conflict detection/repair, and regular nomination + concluding ICE;
+  trickle ICE (RFC 8838) and SDP candidate-attribute strings (RFC 8839 §5.1);
+  ICE-lite mode (RFC 8445 §4.2); consent freshness (RFC 7675); and ICE restart
+  (RFC 8445 §9). Candidate *gathering* (wiring `IceAgent` to real STUN/TURN/
+  interface enumeration) and mDNS candidates are not yet implemented -- see
   [`docs/conformance.md`](docs/conformance.md).
 - **Pluggable crypto**: `CryptoProvider` concept (HMAC-SHA1/SHA256, SHA-256, MD5,
   CRC-32); `OpenSSLCrypto` default backend, `NullCrypto`/stub for tests.
@@ -145,9 +146,10 @@ the sans-IO design principle this library follows). The namespaces mirror the de
 | 7064 | STUN URI | `stun:`/`stuns:` parsing (default ports 3478/5349, IPv4/bracketed IPv6) + sans-IO `StunDiscovery`/`DnsResolver` |
 | 5769 | STUN Test Vectors | conformance (RFC 5769 vectors decoded + verified byte-exact) |
 | 6062 | TURN TCP allocations | parsed by the codec; client/server flow not implemented |
-| 8445 | Interactive Connectivity Establishment (ICE) | core algorithms + orchestration (M6-M8): candidate model/priority/foundation, pairing/pruning, `Checklist` frozen/triggered-check scheduling, connectivity checks (client+server), role conflict, peer-reflexive learning, regular nomination, concluding ICE. Not yet: ICE-lite, consent freshness (RFC 7675), restart, candidate gathering wired to real STUN/TURN/interfaces |
+| 8445 | Interactive Connectivity Establishment (ICE) | core algorithms + orchestration (M6-M10): candidate model/priority/foundation, pairing/pruning, `Checklist` frozen/triggered-check scheduling, connectivity checks (client+server), role conflict, peer-reflexive learning, regular nomination, concluding ICE, ICE-lite (§4.2/§8.2.1), ICE restart (§9). Not yet: candidate gathering wired to real STUN/TURN/interfaces, the both-lite (§8.2.2) case, aggressive nomination |
 | 8838 | Trickle ICE | `IceAgent` supports post-`Start()` incremental candidate addition + pairing/pruning and local/remote end-of-candidates signaling (M9b), opt-in via `IceAgentConfig::trickle` |
 | 8839 | SDP Offer/Answer for ICE | `parse_candidate_attribute()`/`format_candidate_attribute()` for the `a=candidate:...` line grammar (§5.1, M9a); no SDP document parsing |
+| 7675 | STUN Usage for Consent Freshness | `IceAgent` sends periodic post-completion Binding checks per component and reports `ConsentLost` after 30s (configurable) without a valid response, opt-in via `IceAgentConfig::consent` |
 
 A per-feature checklist with covered/partial/gap status lives in
 [`docs/conformance.md`](docs/conformance.md).
@@ -166,16 +168,17 @@ A per-feature checklist with covered/partial/gap status lives in
   reuses them.
 - `include/byoio/turn/` — TURN message + attribute codec, ChannelData framing, and the
   sans-IO `TurnClient` and `TurnServer` state machines; reuses the STUN header/TLV codec.
-- `include/byoio/ice/` — ICE (RFC 8445, M6-M9): `candidate.hpp` (`Candidate`,
+- `include/byoio/ice/` — ICE (RFC 8445, M6-M10): `candidate.hpp` (`Candidate`,
   priority/foundation), `candidate_pair.hpp` (`CandidatePair`, pair priority, `IceRole`),
-  `checklist.hpp` (`form_pairs`/`prune_pairs` + the stateful `Checklist` scheduler),
-  `check.hpp` (connectivity-check message building/parsing + role-conflict resolution),
-  `check_transaction.hpp` (`CheckClientTransaction`, per-pair check with retransmission),
-  `agent.hpp` (`IceAgent`, the orchestration layer, including RFC 8838 trickle support),
-  `sdp_candidate.hpp` (RFC 8839 §5.1 `a=candidate:...` string parse/format). New
-  PRIORITY/USE-CANDIDATE/ICE-CONTROL(LED|LING) attributes live in `byoio/stun/attr.hpp`
-  alongside the existing STUN attributes, since ICE checks are plain STUN Binding
-  messages.
+  `checklist.hpp` (`form_pairs`/`prune_pairs` + the stateful `Checklist` scheduler,
+  including the ICE-lite-only `next_triggered_check()`), `check.hpp` (connectivity-check
+  message building/parsing + role-conflict resolution), `check_transaction.hpp`
+  (`CheckClientTransaction`, per-pair check with retransmission), `agent.hpp`
+  (`IceAgent`, the orchestration layer: trickle (RFC 8838), ICE-lite (§4.2), consent
+  freshness (RFC 7675), and ICE restart (§9)), `sdp_candidate.hpp` (RFC 8839 §5.1
+  `a=candidate:...` string parse/format). New PRIORITY/USE-CANDIDATE/
+  ICE-CONTROL(LED|LING) attributes live in `byoio/stun/attr.hpp` alongside the existing
+  STUN attributes, since ICE checks are plain STUN Binding messages.
 - `include/byoio/transport/` — `blocking_udp.hpp`: the blocking-UDP adapter (`UdpSocket`,
   address conversions, `run_blocking_client`/`run_blocking_server`).
 - `src/openssl_crypto.cpp` — OpenSSL 3.0 backend: HMAC-SHA1/SHA256 and SHA-256/MD5 via
@@ -340,11 +343,14 @@ auto out = discovery.poll_read();   // -> Discovered{addresses}
 
 ### ICE agent (sans-IO; adapter drives handle_*/poll_*)
 
-Candidates must be gathered by the application/adapter today (M6-M9 cover
-core/orchestration + trickle, not gathering). By default all candidates are
-added before `Start`; set `IceAgentConfig::trickle = true` to keep adding
-candidates afterward and signal `local_candidates_done()`/
-`remote_candidates_done()` once each side's generation is complete (RFC 8838):
+Candidates must be gathered by the application/adapter today (M6-M10 cover
+core/orchestration, trickle, ICE-lite, consent, and restart -- not gathering).
+By default all candidates are added before `Start`; set
+`IceAgentConfig::trickle = true` to keep adding candidates afterward and
+signal `local_candidates_done()`/`remote_candidates_done()` once each side's
+generation is complete (RFC 8838). Set `IceAgentConfig::lite = true` for an
+ICE-lite agent, `consent = true` for RFC 7675 consent freshness, and send
+`restart_ice(new_local, new_remote)` for an RFC 8445 §9 ICE restart:
 
 ```cpp
 byoio::ice::IceAgentConfig cfg;
@@ -390,15 +396,20 @@ with no sockets under a fake clock:
   `FakeDnsResolver`.
 - **ICE**: candidate priority/foundation worked examples and pair-priority formula checks;
   checklist forming/pruning; the `Checklist` scheduler's frozen-algorithm initial states,
-  ordinary/triggered check selection, success-triggered unfreezing, and state transitions;
-  `CheckClientTransaction` driven with canned peer responses and a fake clock (success,
-  role conflict vs. generic error, retransmission, timeout); full two-`IceAgent`
-  (controlling+controlled) end-to-end convergence, including a both-sides-Controlling
-  role-conflict scenario and a responder learning its peer as a peer-reflexive candidate;
-  trickle ICE (candidates added after `Start()`, deferred Failed detection until both
-  sides signal end-of-candidates, redundant-pair pruning on trickled candidates); and
-  the SDP candidate-attribute parser/formatter (round-trips, IPv4/IPv6 literals with
-  `::` compression, malformed input rejection).
+  ordinary/triggered check selection (including the ICE-lite-only `next_triggered_check()`
+  never falling back to Waiting/Frozen), success-triggered unfreezing, and state
+  transitions; `CheckClientTransaction` driven with canned peer responses and a fake
+  clock (success, role conflict vs. generic error, retransmission, timeout); full
+  two-`IceAgent` (controlling+controlled) end-to-end convergence, including a
+  both-sides-Controlling role-conflict scenario and a responder learning its peer as a
+  peer-reflexive candidate; trickle ICE (candidates added after `Start()`, deferred
+  Failed detection until both sides signal end-of-candidates, redundant-pair pruning on
+  trickled candidates); the SDP candidate-attribute parser/formatter (round-trips,
+  IPv4/IPv6 literals with `::` compression, malformed input rejection); ICE-lite (forced
+  Controlled role, host-only candidate restriction, convergence against a full peer);
+  consent freshness (healthy periodic checks vs. `ConsentLost` once the peer goes
+  silent past the timeout); and ICE restart (state reset under fresh credentials
+  followed by a second convergence).
 - **Loopback integration**: `stun_loopback_test` runs the blocking-UDP STUN server in a
   thread and a Binding client in the main thread over real loopback UDP with OpenSSL
   crypto, asserting the server-reflexive address matches the client's local address.
@@ -424,11 +435,14 @@ with no sockets under a fake clock:
   target runs ctest, merges profiles, and emits a text + HTML line/region/branch report.
   Current library-header coverage is ~95% lines / ~80% branches.
 
-The base build has 15 doctest unit/integration suites (9 STUN/TURN + 6 ICE); the Clang
-build adds 3 libFuzzer regression runs. With `-DBYOIO_BUILD_EXAMPLES=ON` the build adds
-the `stun_loopback_test`, `turn_echo`, and `turn_coturn_test` entries (`turn_coturn_test`
-skips with exit 77 if no coturn is reachable; `turn_echo` is self-contained). An
-ASan+UBSan build is green with no sanitizer trips. clang-format is clean.
+The base build has 15 doctest unit/integration suites (9 STUN/TURN + 6 ICE) -- the
+`ice_agent`/`ice_checklist_scheduler` suites gained ICE-lite, consent freshness, ICE
+restart, and `next_triggered_check()` test cases in M10 without adding new top-level
+ctest entries; the Clang build adds 3 libFuzzer regression runs. With
+`-DBYOIO_BUILD_EXAMPLES=ON` the build adds the `stun_loopback_test`, `turn_echo`, and
+`turn_coturn_test` entries (`turn_coturn_test` skips with exit 77 if no coturn is
+reachable; `turn_echo` is self-contained). An ASan+UBSan build is green with no
+sanitizer trips. clang-format is clean.
 clang-tidy is advisory (config in `.clang-tidy`); wire it into CI to verify
 automatically.
 
@@ -485,7 +499,7 @@ and credentials via `BYOIO_COTURN_HOST`, `BYOIO_COTURN_PORT`, `BYOIO_COTURN_USER
 - **M7** ICE STUN attributes (PRIORITY/USE-CANDIDATE/ICE-CONTROL(LED|LING)) + connectivity-check messages + `CheckClientTransaction` + role-conflict resolution (RFC 8445 §7) — done
 - **M8** `IceAgent` orchestration — `Checklist` frozen/triggered-check scheduling, Ta pacing, peer-reflexive learning, role conflict, regular nomination + concluding ICE (RFC 8445 §6.1.4/§7/§8) — done
 - **M9** trickle ICE (RFC 8838) + SDP candidate-attribute string parse/format (RFC 8839 §5.1) — done
-- **M10** consent freshness (RFC 7675) + ICE restart (§9) + ICE-lite mode — planned
+- **M10** consent freshness (RFC 7675) + ICE restart (RFC 8445 §9) + ICE-lite mode (§4.2) — done
 - **M11** mDNS candidates (RFC 8828) + candidate gathering wired to `StunDiscovery`/`TurnClient`/interface enumeration + hardening (fuzz, ASan/UBSan, interop) — planned
 
 ## License

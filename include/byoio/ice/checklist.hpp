@@ -148,17 +148,7 @@ public:
     // is left to check (see state() to tell Completed from Failed). Moves
     // the chosen pair to InProgress.
     [[nodiscard]] std::optional<std::size_t> next_check() {
-        while (!triggered_.empty()) {
-            const std::size_t idx = triggered_.front();
-            triggered_.pop_front();
-            if (idx >= pairs_.size()) continue;
-            CandidatePairState& st = pairs_[idx].state;
-            if (st == CandidatePairState::Waiting || st == CandidatePairState::Frozen ||
-                st == CandidatePairState::Failed || st == CandidatePairState::InProgress) {
-                st = CandidatePairState::InProgress;
-                return idx;
-            }
-        }
+        if (auto idx = pop_triggered()) return idx;
         if (auto idx = highest_priority_in_state(CandidatePairState::Waiting)) {
             pairs_[*idx].state = CandidatePairState::InProgress;
             return idx;
@@ -169,6 +159,14 @@ public:
         }
         return std::nullopt;
     }
+
+    // RFC 8445 §8.2.1 "Peer Is Full": an ICE-lite agent never runs the
+    // ordinary-check scheduling algorithm (it doesn't gather beyond host
+    // candidates or nominate), but it MUST still perform a triggered check
+    // when a request reveals a pair that needs one. This is next_check()
+    // without the Waiting/Frozen fallback -- only ever returns a pair that
+    // was explicitly trigger()-ed.
+    [[nodiscard]] std::optional<std::size_t> next_triggered_check() { return pop_triggered(); }
 
     // RFC 8445 §7.2.5.3.3: once the pair at `index` succeeds, unfreeze every
     // other Frozen pair in *this* checklist sharing its foundation.
@@ -235,6 +233,21 @@ public:
     }
 
 private:
+    [[nodiscard]] std::optional<std::size_t> pop_triggered() {
+        while (!triggered_.empty()) {
+            const std::size_t idx = triggered_.front();
+            triggered_.pop_front();
+            if (idx >= pairs_.size()) continue;
+            CandidatePairState& st = pairs_[idx].state;
+            if (st == CandidatePairState::Waiting || st == CandidatePairState::Frozen ||
+                st == CandidatePairState::Failed || st == CandidatePairState::InProgress) {
+                st = CandidatePairState::InProgress;
+                return idx;
+            }
+        }
+        return std::nullopt;
+    }
+
     [[nodiscard]] std::optional<std::size_t> highest_priority_in_state(
         CandidatePairState wanted) const {
         std::optional<std::size_t> best;

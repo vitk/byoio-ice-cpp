@@ -100,9 +100,10 @@ unit/integration tests; gaps are noted explicitly.
 | Concluding ICE / updating states (abandon non-nominated Waiting/Frozen pairs) | §8.1.2 | covered | M8 |
 | Checklist state (Running/Completed/Failed) | §6.1.2.1/§8 | covered | M8 |
 | Multi-stream sessions (multiple checklists, cross-checklist foundation coordination) | §6.1.4.1 | not covered: one `IceAgent` runs exactly one checklist; running multiple streams means running multiple `IceAgent`s and manually propagating `unfreeze_foundation()` | — |
-| ICE-lite mode | §4.2/§7.2.2 | not covered | M10 |
-| Consent freshness (periodic post-completion Binding checks) | RFC 7675 | not covered | M10 |
-| ICE restart | §9 | not covered | M10 |
+| ICE-lite mode: forced Controlled role, host-only candidates, no self-initiated ordinary checks | §4.2/§8.2.1 | covered, opt-in via `IceAgentConfig::lite` | M10 |
+| ICE-lite: reply 487 instead of switching to Controlling on a role-conflict instruction | §4.2 (defensive) | covered | M10 |
+| Both-peers-lite case (no checks at all; pick highest-priority pair directly) | §8.2.2 | not covered | — |
+| ICE restart (fresh ufrag/pwd, full state reset) | §9 | covered via `restart_ice()`, opt-in call; simplified vs. the RFC's "run old and new checklists side by side" model -- the caller keeps using the last known selected pair until a new one is nominated | M10 |
 | mDNS-obfuscated host candidates | RFC 8828 | not covered | M11 |
 | Candidate gathering: host (interface enumeration), server-reflexive (`StunClientTransaction`/`StunDiscovery`), relay (`TurnClient`) wired into `IceAgent` | §5.1.1 (Full ICE) | not covered: `IceAgent` takes already-gathered `Candidate`s via `add_local_candidate`/`add_remote_candidate` | M11 |
 | Aggressive nomination | §8.1.1.2 | not covered (regular nomination only) | — |
@@ -118,6 +119,18 @@ unit/integration tests; gaps are noted explicitly.
 | End-of-candidates indication (local + remote) gating Failed detection | §13/§14 | covered via `local_candidates_done()`/`remote_candidates_done()`; Failed is only declared once both sides are done and nothing remains pending | M9 |
 | Determining/discovering Trickle ICE support (ICE option token, half trickle) | §3/§16 | not covered: signaling-protocol concern, out of this library's scope | — |
 | Candidate order preservation while trickling | §17 | not covered: candidates are processed in whatever order `handle_write()` receives them | — |
+
+## RFC 7675 — STUN Usage for Consent Freshness
+
+| Feature | Section | Status | Milestone |
+| --- | --- | --- | --- |
+| Periodic consent check on each component's nominated pair (plain Binding request, no USE-CANDIDATE) | §5.1 | covered, opt-in via `IceAgentConfig::consent` (ignored when `lite` is set, per §1) | M10 |
+| Jittered interval (0.8x-1.2x a 5s default period) | §5.1 | covered; jitter uses a small deterministic PRNG seeded from the session tiebreaker rather than a cryptographic RNG (load-spreading, not security) | M10 |
+| No retransmission per check (a fresh one is sent every interval regardless of outcome) | §5.1 | covered (`CheckClientTransaction` configured with `max_retrans = 0`) | M10 |
+| 30s consent expiry -> cease transmission | §5.1 | covered as a `ConsentLost` event (default `consent_timeout` 30s, configurable); this library doesn't itself carry media, so "cease transmission" is left to the application | M10 |
+| Late response after expiry does not re-establish consent | §5.1 | covered: `ConsentLost` latches per component | M10 |
+| ICE-lite agents only answer, never generate consent checks | §1 | covered (consent is skipped whenever `lite` is set) | M10 |
+| DiffServ treatment for consent traffic | §6 | not covered: this library doesn't set DSCP/traffic-class bits on outbound datagrams | — |
 | ICE restart interaction | §15 | not covered (ICE restart itself isn't implemented yet) | M10 |
 
 ## RFC 8839 §5.1 — SDP "candidate" attribute
