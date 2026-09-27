@@ -107,11 +107,13 @@ GatherConfig fast_retx_cfg() {
 }  // namespace
 
 TEST_SUITE("CandidateGatherer host candidates (M11a)") {
-    TEST_CASE("Start emits exactly one EnumerateInterfacesRequest") {
+    TEST_CASE("Start emits exactly one EnumerateInterfaces request") {
         CandidateGatherer<> g;
         CHECK(!g.poll_event().has_value());
         CHECK(g.handle_write(start_gathering()));
-        CHECK(g.poll_event() == EnumerateInterfacesRequest{});
+        auto ev = g.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == GatherRequest::Kind::EnumerateInterfaces);
         CHECK(!g.poll_event().has_value());  // one-shot
     }
 
@@ -469,7 +471,66 @@ TEST_SUITE("CandidateGatherer relay candidates (M11b)") {
         REQUIRE(ev.has_value());
         CHECK(ev->kind == GatheredCandidate::Kind::Complete);
     }
+}
 
+TEST_SUITE("CandidateGatherer mDNS opt-in (M11c)") {
+    TEST_CASE("a host candidate gets an mdns_name and a RegisterMdnsName request when mdns=true") {
+        GatherConfig cfg;
+        cfg.mdns = true;
+        CandidateGatherer<> g{cfg};
+        CHECK(g.handle_write(start_gathering()));
+        auto enum_req = g.poll_event();
+        REQUIRE(enum_req.has_value());
+        CHECK(enum_req->kind == GatherRequest::Kind::EnumerateInterfaces);
+
+        const auto addr = v4(10, 0, 0, 5, 5000);
+        CHECK(g.handle_write(supply_interfaces({InterfaceAddress{addr}})));
+
+        auto reg_req = g.poll_event();
+        REQUIRE(reg_req.has_value());
+
+        auto ev = g.poll_read();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == GatheredCandidate::Kind::Candidate);
+        REQUIRE(ev->candidate.mdns_name.has_value());
+        CHECK(*ev->candidate.mdns_name == reg_req->mdns_name);
+        // The real address is still tracked locally for pairing purposes.
+        CHECK(ev->candidate.address == addr);
+        CHECK(ev->candidate.base == addr);
+    }
+
+    TEST_CASE("without mdns=true, no RegisterMdnsName request is ever emitted") {
+        CandidateGatherer<> g;
+        CHECK(g.handle_write(start_gathering()));
+        (void)g.poll_event();
+        CHECK(g.handle_write(supply_interfaces({InterfaceAddress{v4(10, 0, 0, 5, 5000)}})));
+
+        CHECK(!g.poll_event().has_value());
+        auto ev = g.poll_read();
+        REQUIRE(ev.has_value());
+        CHECK(!ev->candidate.mdns_name.has_value());
+    }
+
+    TEST_CASE("two interfaces get distinct mdns names") {
+        GatherConfig cfg;
+        cfg.mdns = true;
+        CandidateGatherer<> g{cfg};
+        CHECK(g.handle_write(start_gathering()));
+        (void)g.poll_event();
+        CHECK(g.handle_write(supply_interfaces(
+            {InterfaceAddress{v4(10, 0, 0, 5, 5000)}, InterfaceAddress{v4(10, 0, 0, 6, 5000)}})));
+
+        auto reg1 = g.poll_event();
+        auto reg2 = g.poll_event();
+        REQUIRE(reg1.has_value());
+        REQUIRE(reg2.has_value());
+        CHECK(reg1->kind == GatherRequest::Kind::RegisterMdnsName);
+        CHECK(reg2->kind == GatherRequest::Kind::RegisterMdnsName);
+        CHECK(reg1->mdns_name != reg2->mdns_name);
+    }
+}
+
+TEST_SUITE("CandidateGatherer server-reflexive/relay slow-server interplay") {
     TEST_CASE("a slow TURN server doesn't block a STUN server's srflx candidate") {
         const auto iface = v4(10, 0, 0, 5, 5000);
         const auto stun_server = v4(198, 51, 100, 1, 3478);

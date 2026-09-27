@@ -21,9 +21,12 @@
 // Scope limits (documented, not silently guessed at):
 //   * Only UDP candidates are represented (this library only gathers UDP);
 //     a non-UDP `transport` token is a parse error.
-//   * `connection-address` must be an IPv4 or IPv6 literal. FQDN hosts
-//     (including mDNS ".local" names, RFC 8828) are not resolved here and
-//     are rejected as unsupported.
+//   * `connection-address` must be an IPv4 or IPv6 literal, or (opt-in via
+//     parse_candidate_attribute's `allow_mdns` parameter) an RFC 8828
+//     ".local" mDNS name -- returned unresolved in Candidate::mdns_name,
+//     with `address`/`base` left as a sentinel until the application
+//     resolves it (see mdns.hpp). Any other FQDN is rejected as
+//     unsupported.
 //   * The IPv6 literal parser supports "::" compression but not an embedded
 //     IPv4 tail (e.g. "::ffff:192.0.2.1") -- rare in practice for candidates.
 //   * Unknown extension attributes (anything after `raddr`/`rport`) are
@@ -42,6 +45,7 @@
 #include "byoio/core/result.hpp"
 #include "byoio/core/transport_address.hpp"
 #include "byoio/ice/candidate.hpp"
+#include "byoio/ice/mdns.hpp"
 
 namespace byoio::ice {
 
@@ -196,6 +200,27 @@ template <class T>
     return TransportAddress::ipv4(r.value().octets, port);
 }
 
+// The result of parsing a connection-address when mDNS names are allowed:
+// either a literal address, or an unresolved ".local" name (RFC 8828).
+// Exactly one of the two is set.
+struct ParsedConnectionAddress {
+    std::optional<TransportAddress> address;
+    std::optional<std::string> mdns_name;
+};
+
+// Like parse_connection_address(), but when `allow_mdns` is set, a
+// non-literal host ending in ".local" is accepted and returned unresolved
+// rather than rejected. Any other non-literal host is still an error.
+[[nodiscard]] inline result<ParsedConnectionAddress, Error> parse_connection_address_mdns(
+    std::string_view host, std::uint16_t port, bool allow_mdns) {
+    if (allow_mdns && host.find(':') == std::string_view::npos && has_mdns_suffix(host)) {
+        return ParsedConnectionAddress{std::nullopt, std::string(host)};
+    }
+    auto r = parse_connection_address(host, port);
+    if (!r) return r.error();
+    return ParsedConnectionAddress{r.value(), std::nullopt};
+}
+
 [[nodiscard]] inline std::string format_connection_address(const TransportAddress& a) {
     if (a.family == Family::IPv4) {
         const auto& ip = std::get<Ipv4>(a.ip);
@@ -243,8 +268,15 @@ template <class T>
 // bare attribute value ("candidate:...") or a full SDP attribute line
 // ("a=candidate:..."). Returns an error on a malformed attribute, an
 // unsupported transport (non-UDP), an unsupported candidate type, or a
-// non-literal (FQDN/mDNS) address.
-[[nodiscard]] inline result<Candidate, Error> parse_candidate_attribute(std::string_view s) {
+// non-literal, non-mDNS address. When `allow_mdns` is set (RFC 8828), a
+// ".local" connection-address or raddr is accepted and returned unresolved:
+// the candidate's `address`/`base` (or `related_address`) are left as a
+// default-constructed sentinel and the name is stashed in
+// Candidate::mdns_name (for the primary address only -- see the file
+// comment); the application must resolve it via an MdnsResolver before
+// handing the candidate to IceAgent::add_remote_candidate().
+[[nodiscard]] inline result<Candidate, Error> parse_candidate_attribute(std::string_view s,
+                                                                        bool allow_mdns = false) {
     if (s.size() >= 2 && s[0] == 'a' && s[1] == '=') s.remove_prefix(2);
     constexpr std::string_view kPrefix = "candidate:";
     if (s.size() < kPrefix.size() || s.substr(0, kPrefix.size()) != kPrefix) {
@@ -281,7 +313,8 @@ template <class T>
     if (!priority) return priority.error();
     auto port = detail::parse_uint<std::uint32_t>(tok[5], 65535);
     if (!port) return port.error();
-    auto addr = detail::parse_connection_address(tok[4], static_cast<std::uint16_t>(port.value()));
+    auto addr = detail::parse_connection_address_mdns(
+        tok[4], static_cast<std::uint16_t>(port.value()), allow_mdns);
     if (!addr) return addr.error();
     if (tok[6] != "typ") return Error{ErrorCategory::Parse, 0, "expected 'typ'"};
     auto type = detail::type_from_token(tok[7]);
@@ -307,8 +340,15 @@ template <class T>
 
     Candidate c;
     c.type = *type;
-    c.address = addr.value();
-    c.base = addr.value();  // wire format carries no base; harmless for remote candidates
+    if (addr.value().address) {
+        c.address = *addr.value().address;
+        c.base =
+            *addr.value().address;  // wire format carries no base; harmless for remote candidates
+    } else {
+        // RFC 8828: unresolved mDNS name; address/base stay a sentinel until
+        // the application resolves it (see mdns.hpp / the file comment).
+        c.mdns_name = addr.value().mdns_name;
+    }
     c.component = static_cast<std::uint16_t>(component.value());
     c.foundation = std::string(foundation);
     c.priority = priority.value();
@@ -321,11 +361,17 @@ template <class T>
 }
 
 // Format a Candidate as an SDP "candidate" attribute value (no "a=" prefix).
+// RFC 8828: when `c.mdns_name` is set, that name is written in place of the
+// literal connection-address (the port is still the real port -- only the
+// host is obfuscated); `related_address`, if present, is always written
+// literally.
 [[nodiscard]] inline std::string format_candidate_attribute(const Candidate& c) {
-    std::string out =
-        "candidate:" + c.foundation + " " + std::to_string(c.component) + " UDP " +
-        std::to_string(c.priority) + " " + detail::format_connection_address(c.address) + " " +
-        std::to_string(c.address.port) + " typ " + std::string(detail::token_from_type(c.type));
+    const std::string connection_address =
+        c.mdns_name ? *c.mdns_name : detail::format_connection_address(c.address);
+    std::string out = "candidate:" + c.foundation + " " + std::to_string(c.component) + " UDP " +
+                      std::to_string(c.priority) + " " + connection_address + " " +
+                      std::to_string(c.address.port) + " typ " +
+                      std::string(detail::token_from_type(c.type));
     if (c.related_address) {
         out += " raddr " + detail::format_connection_address(*c.related_address) + " rport " +
                std::to_string(c.related_address->port);
