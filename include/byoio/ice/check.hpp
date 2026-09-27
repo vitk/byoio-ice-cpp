@@ -55,6 +55,8 @@ struct IceCredentials {
 // optionally USE-CANDIDATE (regular nomination), with MESSAGE-INTEGRITY
 // keyed by the *peer's* password — per §7.2.2 the peer verifies the request
 // against its own password, so the requester must sign with that same value.
+// Per §7.2.4, "the FINGERPRINT mechanism MUST be used for connectivity
+// checks"; it's appended last, after MESSAGE-INTEGRITY.
 template <class CP>
 [[nodiscard]] result<Bytes, Error> build_check_request(const byoio::stun::TxnId& txn_id,
                                                        const std::string& local_ufrag,
@@ -79,6 +81,7 @@ template <class CP>
     if (auto r = add_message_integrity(encoded, to_span(short_term_key(peer.pwd)), crypto); !r) {
         return r.error();
     }
+    if (auto r = add_fingerprint(encoded, crypto); !r) return r.error();
     return encoded;
 }
 
@@ -147,7 +150,8 @@ template <class CP>
 // Build a successful connectivity-check response (RFC 8445 §7.3.1.2):
 // XOR-MAPPED-ADDRESS = the requester's observed address, MESSAGE-INTEGRITY
 // keyed by *this* agent's own password — the same key the request was
-// verified with, as §7.3.1 requires.
+// verified with, as §7.3.1 requires. Per §7.3, the agent "MUST utilize the
+// FINGERPRINT mechanism" for the response too.
 template <class CP>
 [[nodiscard]] result<Bytes, Error> build_check_success_response(const byoio::stun::TxnId& txn_id,
                                                                 const TransportAddress& mapped,
@@ -163,11 +167,13 @@ template <class CP>
     if (auto r = add_message_integrity(encoded, to_span(short_term_key(local_pwd)), crypto); !r) {
         return r.error();
     }
+    if (auto r = add_fingerprint(encoded, crypto); !r) return r.error();
     return encoded;
 }
 
 // Build a 487 Role Conflict error response (RFC 8445 §7.3.1.1), signed with
-// the same key the (still-valid) request's MESSAGE-INTEGRITY was verified with.
+// the same key the (still-valid) request's MESSAGE-INTEGRITY was verified
+// with, and FINGERPRINT per §7.3's blanket requirement on all responses.
 template <class CP>
 [[nodiscard]] result<Bytes, Error> build_role_conflict_response(const byoio::stun::TxnId& txn_id,
                                                                 const std::string& local_pwd,
@@ -182,6 +188,7 @@ template <class CP>
     if (auto r = add_message_integrity(encoded, to_span(short_term_key(local_pwd)), crypto); !r) {
         return r.error();
     }
+    if (auto r = add_fingerprint(encoded, crypto); !r) return r.error();
     return encoded;
 }
 

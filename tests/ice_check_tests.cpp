@@ -95,6 +95,18 @@ TEST_SUITE("ICE connectivity check messages (RFC 8445 §7.2/§7.3)") {
         CHECK(!parsed.value().peer_controlled_tiebreaker.has_value());
     }
 
+    TEST_CASE("request carries a valid FINGERPRINT (RFC 8445 §7.2.4 MUST)") {
+        // libnice and other interoperating implementations validate FINGERPRINT
+        // on connectivity checks; omitting it causes real peers to silently
+        // discard the request instead of replying.
+        OpenSSLCrypto crypto;
+        const IceCredentials peer{"bbbb", "bobpwd"};
+        auto req = build_check_request(make_txn(0x3a), "aaaa", peer, 1, IceRole::Controlling, 1,
+                                       false, crypto);
+        REQUIRE(req);
+        CHECK(*verify_fingerprint(to_span(req.value()), crypto));
+    }
+
     TEST_CASE("USE-CANDIDATE nomination flag survives the round-trip") {
         OpenSSLCrypto crypto;
         const IceCredentials peer{"remote", "remotepwd"};
@@ -162,10 +174,12 @@ TEST_SUITE("ICE connectivity check messages (RFC 8445 §7.2/§7.3)") {
         REQUIRE(decoded);
         CHECK(decoded.value().cls == MsgClass::Success);
         CHECK(decoded.value().txn_id == txn);
-        REQUIRE(decoded.value().attrs.size() == 2);  // XOR-MAPPED-ADDRESS + MESSAGE-INTEGRITY
+        // XOR-MAPPED-ADDRESS + MESSAGE-INTEGRITY + FINGERPRINT (RFC 8445 §7.3 MUST).
+        REQUIRE(decoded.value().attrs.size() == 3);
         CHECK(std::get<XorMappedAddr>(decoded.value().attrs[0].value).addr == mapped);
         const auto key = short_term_key("sharedpwd");
         CHECK(*verify_message_integrity(to_span(resp.value()), to_span(key), crypto));
+        CHECK(*verify_fingerprint(to_span(resp.value()), crypto));
     }
 
     TEST_CASE("role conflict response carries error code 487") {
@@ -176,9 +190,11 @@ TEST_SUITE("ICE connectivity check messages (RFC 8445 §7.2/§7.3)") {
         auto decoded = decode(to_span(resp.value()));
         REQUIRE(decoded);
         CHECK(decoded.value().cls == MsgClass::Error);
-        REQUIRE(decoded.value().attrs.size() == 2);  // ERROR-CODE + MESSAGE-INTEGRITY
+        // ERROR-CODE + MESSAGE-INTEGRITY + FINGERPRINT (RFC 8445 §7.3 MUST).
+        REQUIRE(decoded.value().attrs.size() == 3);
         CHECK(std::get<ErrorCode>(decoded.value().attrs[0].value).code == kErrRoleConflict);
         CHECK(kErrRoleConflict == 487);
+        CHECK(*verify_fingerprint(to_span(resp.value()), crypto));
     }
 }
 
