@@ -100,14 +100,39 @@ unit/integration tests; gaps are noted explicitly.
 | Concluding ICE / updating states (abandon non-nominated Waiting/Frozen pairs) | §8.1.2 | covered | M8 |
 | Checklist state (Running/Completed/Failed) | §6.1.2.1/§8 | covered | M8 |
 | Multi-stream sessions (multiple checklists, cross-checklist foundation coordination) | §6.1.4.1 | not covered: one `IceAgent` runs exactly one checklist; running multiple streams means running multiple `IceAgent`s and manually propagating `unfreeze_foundation()` | — |
-| Trickle ICE (incremental candidate exchange, end-of-candidates) | RFC 8838 | not covered: all candidates must be added before `Start()` | M9 |
-| SDP candidate-attribute string parse/format (`a=candidate:...`) | RFC 8839 §5.1 | not covered | M9 |
 | ICE-lite mode | §4.2/§7.2.2 | not covered | M10 |
 | Consent freshness (periodic post-completion Binding checks) | RFC 7675 | not covered | M10 |
 | ICE restart | §9 | not covered | M10 |
 | mDNS-obfuscated host candidates | RFC 8828 | not covered | M11 |
 | Candidate gathering: host (interface enumeration), server-reflexive (`StunClientTransaction`/`StunDiscovery`), relay (`TurnClient`) wired into `IceAgent` | §5.1.1 (Full ICE) | not covered: `IceAgent` takes already-gathered `Candidate`s via `add_local_candidate`/`add_remote_candidate` | M11 |
 | Aggressive nomination | §8.1.1.2 | not covered (regular nomination only) | — |
+
+## RFC 8838 — Trickle ICE
+
+| Feature | Section | Status | Milestone |
+| --- | --- | --- | --- |
+| Empty Checklist (a checklist that starts with zero pairs) | §2 | covered: `Checklist::state()` reports Running, not Failed, for zero pairs | M9 |
+| Post-`Start()` candidate addition + incremental pairing | §10 | covered, opt-in via `IceAgentConfig::trickle`; reuses `form_pairs()` for the single-new-candidate case | M9 |
+| Inserting a newly paired candidate as Waiting | §12 | covered via `Checklist::add_pair()` | M9 |
+| Pruning a newly formed pair redundant with an existing one | §10 | covered with a simplification: a pair that is Succeeded or InProgress is never displaced (its outcome/priority isn't renegotiated); otherwise the higher-priority pair's fields win | M9 |
+| End-of-candidates indication (local + remote) gating Failed detection | §13/§14 | covered via `local_candidates_done()`/`remote_candidates_done()`; Failed is only declared once both sides are done and nothing remains pending | M9 |
+| Determining/discovering Trickle ICE support (ICE option token, half trickle) | §3/§16 | not covered: signaling-protocol concern, out of this library's scope | — |
+| Candidate order preservation while trickling | §17 | not covered: candidates are processed in whatever order `handle_write()` receives them | — |
+| ICE restart interaction | §15 | not covered (ICE restart itself isn't implemented yet) | M10 |
+
+## RFC 8839 §5.1 — SDP "candidate" attribute
+
+| Feature | Status | Milestone |
+| --- | --- | --- |
+| `candidate-attribute` parsing/formatting (foundation, component, transport, priority, address, port, type) | covered (`parse_candidate_attribute()`/`format_candidate_attribute()`) | M9 |
+| `raddr`/`rport` (related address) | covered | M9 |
+| IPv4 literal connection-address | covered | M9 |
+| IPv6 literal connection-address (`::` compression) | covered; no embedded IPv4 tail (e.g. `::ffff:192.0.2.1`) | M9 |
+| FQDN / mDNS (`.local`) connection-address | not covered: rejected as an unsupported non-literal address | — |
+| Non-UDP transport (TCP candidates, RFC 6544) | not covered: rejected (this library only gathers UDP) | — |
+| Unknown extension attributes (`*(SP name SP value)` tail) | covered: accepted and ignored | M9 |
+| `ice-ufrag`/`ice-pwd`/`ice-lite`/`ice-mismatch`/`ice-options` SDP attributes | not covered: these are bare tokens, not part of the candidate line, and need no dedicated parser | — |
+| Full SDP document parsing (`m=`/`c=` lines, media sections) | not covered: out of scope, applications supply their own SDP layer | — |
 
 ## Optional / out of scope
 

@@ -6,10 +6,24 @@
 // check.hpp), peer-reflexive candidate learning (§7.3.1.3), role-conflict
 // handling (§7.3.1.1), and regular nomination + concluding ICE (§8).
 //
-// Scope for this milestone (M8), deliberately deferred to later milestones:
-//   * Trickle ICE (RFC 8838): candidates must all be added via
-//     add_local_candidate()/add_remote_candidate() *before* Start(): pairs
-//     are formed once, not incrementally. (M9.)
+// Trickle ICE (RFC 8838): when `IceAgentConfig::trickle` is set,
+// add_local_candidate()/add_remote_candidate() also work *after* Start(),
+// pairing the new candidate against every already-known candidate on the
+// other side (§10/§12 -- reusing form_pairs() for the single-candidate
+// case) and inserting the result as Waiting via Checklist::add_pair(). A
+// redundant new pair (same local base + remote address as an existing one)
+// is pruned against the existing pair, favoring priority except that a
+// pair with a live check (InProgress) or already Succeeded is never
+// replaced -- a conservative simplification of RFC 8838 §10's full pruning
+// rule that avoids invalidating an in-flight/validated check.
+// local_candidates_done()/remote_candidates_done() mark each side's
+// candidate generation complete (RFC 8838 §13/§14); Failed is only
+// declared once both sides are done *and* nothing is left to try, so a
+// still-trickling session isn't misdiagnosed as failed. When `trickle` is
+// unset (the default), Start() marks both sides done immediately,
+// preserving the M8 one-shot behavior exactly.
+//
+// Scope still deliberately deferred to later milestones:
 //   * Multi-stream sessions: one IceAgent runs exactly one checklist, for
 //     one or more *components* of a single media stream. Running several
 //     streams means running several IceAgents and propagating a succeeded
@@ -22,6 +36,9 @@
 //     small latency most real stacks avoid by firing them right away.
 //   * Malformed or unauthenticated inbound checks are dropped silently
 //     rather than answered with a STUN error response.
+//   * Candidate order preservation while trickling (§17) and half-trickle
+//     interop (§16) are not specially handled -- candidates are processed
+//     in whatever order handle_write() receives them.
 #pragma once
 
 #include <chrono>
@@ -73,13 +90,30 @@ struct IceAgentConfig {
     std::vector<std::uint16_t> components{kComponentRtp};
     RetxPolicy retx_policy = kDefaultRetxPolicy;
     Duration ta{std::chrono::milliseconds(50)};
+    // RFC 8838 Trickle ICE: when true, add_local_candidate()/
+    // add_remote_candidate() keep working after Start() (incremental
+    // pairing), and Failed is only declared once both
+    // local_candidates_done()/remote_candidates_done() have been sent. When
+    // false (default), Start() behaves exactly as in M8: one-shot pairing,
+    // both sides implicitly "done" immediately.
+    bool trickle = false;
 };
 
-// Application commands. Add every local and remote candidate first (no
-// trickle in this milestone -- see file comment), then send Start exactly
-// once to form pairs and begin checking.
+// Application commands. Non-trickle usage: add every local and remote
+// candidate, then send Start exactly once to form pairs and begin
+// checking. Trickle usage (IceAgentConfig::trickle = true): Start may be
+// sent with zero or partial candidates already added; further
+// AddLocalCandidate/AddRemoteCandidate commands keep pairing incrementally,
+// and LocalCandidatesDone/RemoteCandidatesDone signal each side's candidate
+// generation is complete (RFC 8838 §13/§14).
 struct IceAgentCmd {
-    enum class Kind { AddLocalCandidate, AddRemoteCandidate, Start } kind;
+    enum class Kind {
+        AddLocalCandidate,
+        AddRemoteCandidate,
+        Start,
+        LocalCandidatesDone,
+        RemoteCandidatesDone,
+    } kind;
     Candidate candidate{};
 };
 [[nodiscard]] inline IceAgentCmd add_local_candidate(Candidate c) {
@@ -90,6 +124,16 @@ struct IceAgentCmd {
 }
 [[nodiscard]] inline IceAgentCmd start_ice_checks() {
     return {IceAgentCmd::Kind::Start, {}};
+}
+// RFC 8838 §13: signal that this side will never gather any more local
+// candidates for this generation.
+[[nodiscard]] inline IceAgentCmd local_candidates_done() {
+    return {IceAgentCmd::Kind::LocalCandidatesDone, {}};
+}
+// RFC 8838 §14: the peer's end-of-candidates indication, relayed in by the
+// application from whatever signaling channel carries it (e.g. SDP).
+[[nodiscard]] inline IceAgentCmd remote_candidates_done() {
+    return {IceAgentCmd::Kind::RemoteCandidatesDone, {}};
 }
 
 // An inbound datagram, tagged with which local candidate/socket received it
@@ -144,14 +188,30 @@ public:
 
     result<void, Error> handle_write(IceAgentCmd cmd) {
         switch (cmd.kind) {
-            case IceAgentCmd::Kind::AddLocalCandidate:
+            case IceAgentCmd::Kind::AddLocalCandidate: {
+                if (started_) {
+                    insert_trickled_pairs(form_pairs({cmd.candidate}, remote_candidates_, role_));
+                }
                 local_candidates_.push_back(std::move(cmd.candidate));
                 return {};
-            case IceAgentCmd::Kind::AddRemoteCandidate:
+            }
+            case IceAgentCmd::Kind::AddRemoteCandidate: {
+                if (started_) {
+                    insert_trickled_pairs(form_pairs(local_candidates_, {cmd.candidate}, role_));
+                }
                 remote_candidates_.push_back(std::move(cmd.candidate));
                 return {};
+            }
             case IceAgentCmd::Kind::Start:
                 return start();
+            case IceAgentCmd::Kind::LocalCandidatesDone:
+                local_done_ = true;
+                maybe_conclude();
+                return {};
+            case IceAgentCmd::Kind::RemoteCandidatesDone:
+                remote_done_ = true;
+                maybe_conclude();
+                return {};
         }
         return {};
     }
@@ -242,7 +302,43 @@ private:
         checklist_.initialize(std::move(pairs));
         started_ = true;
         paced_ = false;
+        if (!cfg_.trickle) {
+            // Non-trickle: every candidate is already known, so both sides
+            // are trivially "done" -- preserves M8's one-shot behavior.
+            local_done_ = true;
+            remote_done_ = true;
+        }
         return {};
+    }
+
+    // RFC 8838 §10/§12: insert freshly formed pairs for a trickled
+    // candidate. Each pair is pruned against any existing pair sharing the
+    // same (local base, remote address): if the existing pair is
+    // Succeeded or InProgress it is kept as-is and the new pair dropped
+    // (never discard proven/live connectivity); otherwise the
+    // higher-priority pair's fields win, keeping the existing slot's state
+    // (Waiting/Frozen/Failed pairs are all still eligible to be checked).
+    // A genuinely new pair is added as Waiting, per §12.
+    void insert_trickled_pairs(std::vector<CandidatePair> fresh) {
+        for (auto& np : fresh) {
+            auto existing = find_pair_index(np.local.base, np.remote.address);
+            if (existing) {
+                CandidatePair& old = checklist_.pair(*existing);
+                if (old.state == CandidatePairState::Succeeded ||
+                    old.state == CandidatePairState::InProgress) {
+                    continue;
+                }
+                if (np.priority > old.priority) {
+                    old.local = np.local;
+                    old.remote = np.remote;
+                    old.priority = np.priority;
+                }
+                continue;
+            }
+            np.state = CandidatePairState::Waiting;
+            (void)checklist_.add_pair(std::move(np));
+        }
+        maybe_conclude();
     }
 
     // ---- Client side: driving per-pair check transactions ----
@@ -361,7 +457,19 @@ private:
         if (st == ChecklistState::Completed) {
             concluded_ = true;
             events_.push_back(IceAgentEvent{IceAgentEvent::Kind::Completed, 0, {}, {}});
-        } else if (st == ChecklistState::Failed) {
+            return;
+        }
+        // RFC 8838: more candidates -- and therefore more pairs -- might
+        // still trickle in from either side, so Failed can't be declared
+        // until both sides have signaled their candidate generation is
+        // complete. (Non-trickle Start() sets both flags immediately, so
+        // this is a no-op restriction for M8-style one-shot usage.)
+        if (!(local_done_ && remote_done_)) return;
+        // An empty checklist reports Running (see Checklist::state()), which
+        // is correct while candidates may still arrive but wrong once both
+        // sides are done and nothing was ever paired -- treat that as Failed
+        // too.
+        if (st == ChecklistState::Failed || checklist_.pairs().empty()) {
             concluded_ = true;
             events_.push_back(IceAgentEvent{IceAgentEvent::Kind::Failed, 0, {}, {}});
         }
@@ -410,14 +518,23 @@ private:
         return {};
     }
 
+    // Look up an existing pair by (local base, remote address), the
+    // redundancy key both peer-reflexive learning and trickled-pair
+    // insertion prune against.
+    [[nodiscard]] std::optional<std::size_t> find_pair_index(
+        const TransportAddress& local_base, const TransportAddress& remote_addr) const {
+        for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
+            const CandidatePair& p = checklist_.pair(i);
+            if (p.local.base == local_base && p.remote.address == remote_addr) return i;
+        }
+        return std::nullopt;
+    }
+
     // Find the existing pair for (local, remote), or learn a new
     // peer-reflexive remote candidate and pair (RFC 8445 §7.3.1.3/.4).
     std::size_t find_or_learn_pair(const TransportAddress& local_addr,
                                    const TransportAddress& remote_addr, std::uint32_t priority) {
-        for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
-            const CandidatePair& p = checklist_.pair(i);
-            if (p.local.base == local_addr && p.remote.address == remote_addr) return i;
-        }
+        if (auto idx = find_pair_index(local_addr, remote_addr)) return *idx;
 
         const Candidate* local_cand = nullptr;
         for (const auto& c : local_candidates_) {
@@ -485,6 +602,8 @@ private:
     bool started_ = false;
     bool paced_ = false;
     bool concluded_ = false;
+    bool local_done_ = false;   // RFC 8838 §13: no more local candidates will ever be added
+    bool remote_done_ = false;  // RFC 8838 §14: peer signaled no more remote candidates
     TimePoint next_pace_{};
     CP crypto_{};
 };
