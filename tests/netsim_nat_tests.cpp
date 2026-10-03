@@ -167,6 +167,52 @@ TEST_SUITE("NatBox: port assignment (RFC 4787 §4.2.1)") {
         // traffic to it now resolves to host_b, not host_a.
         CHECK(*nat.peek_internal(ext_b, TimePoint{}) == host_b);
     }
+
+    TEST_CASE("sequential assignment reclaims expired mappings instead of exhausting the range") {
+        NatBoxConfig cfg;
+        cfg.port_assignment = PortAssignment::NoPreservationSequential;
+        cfg.mapping = MappingBehavior::AddressAndPortDependent;  // fresh mapping per call
+        cfg.binding_timeout = std::chrono::seconds(1);
+        NatBox nat{cfg, Ipv4{{203, 0, 113, 1}}};
+        const TransportAddress dest = v4(198, 51, 100, 1, 3478);
+        constexpr int kRangeSize = 65535 - 49152 + 1;  // 16384
+        for (int i = 0; i < kRangeSize; ++i) {
+            (void)nat.translate_outbound(v4(10, 0, 0, 1, static_cast<std::uint16_t>(i + 1)), dest,
+                                         TimePoint{});
+        }
+        // Every mapping above is now expired. A brand-new key must still get
+        // an external port -- previously this threw "range exhausted" because
+        // expired mappings were never actually reclaimed, only capped around.
+        const auto ext =
+            nat.translate_outbound(v4(10, 0, 0, 2, 1), dest, TimePoint{} + std::chrono::seconds(2));
+        CHECK(ext.family == Family::IPv4);
+    }
+
+    TEST_CASE(
+        "random assignment visits each candidate at most once, including port 65535 "
+        "(no false exhaustion; off-by-one fix)") {
+        NatBoxConfig cfg;
+        cfg.port_assignment = PortAssignment::NoPreservationRandom;
+        cfg.mapping = MappingBehavior::AddressAndPortDependent;
+        NatBox nat{cfg, Ipv4{{203, 0, 113, 1}}};
+        const TransportAddress dest = v4(198, 51, 100, 1, 3478);
+        // The dynamic/private range is inclusive of 65535: 65535 - 49152 + 1
+        // = 16384 ports. Occupy every candidate port but one; sampling with
+        // replacement could previously report false exhaustion here even
+        // though one port is still free (repeats are possible long before
+        // every port has actually been tried), and the old range size
+        // (missing the +1) could never even generate 65535 as a candidate --
+        // meaning only 16383 ports were ever reachable, so this exact loop
+        // would have exhausted all of them and the final call below would
+        // have thrown instead of succeeding.
+        constexpr int kRangeSize = 65535 - 49152 + 1;  // 16384
+        for (int i = 0; i < kRangeSize - 1; ++i) {
+            (void)nat.translate_outbound(v4(10, 0, 0, 1, static_cast<std::uint16_t>(i + 1)), dest,
+                                         TimePoint{});
+        }
+        const auto last = nat.translate_outbound(v4(10, 0, 0, 2, 1), dest, TimePoint{});
+        CHECK(last.family == Family::IPv4);
+    }
 }
 
 TEST_SUITE("NatBox: binding timeout and mapping refresh (RFC 4787 §4.3)") {

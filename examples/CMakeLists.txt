@@ -18,6 +18,13 @@ target_compile_features(stun_loopback_test PRIVATE cxx_std_20)
 target_link_libraries(stun_loopback_test PRIVATE Threads::Threads)
 add_test(NAME stun_loopback_test COMMAND stun_loopback_test)
 
+# Regression test: run_blocking_client must resync its injectable clock
+# before arming the initial request, not after (see blocking_udp.hpp).
+add_executable(blocking_udp_clock_test blocking_udp_clock_test.cpp)
+target_link_libraries(blocking_udp_clock_test PRIVATE byoio::stun byoio::crypto::openssl)
+target_compile_features(blocking_udp_clock_test PRIVATE cxx_std_20)
+add_test(NAME blocking_udp_clock_test COMMAND blocking_udp_clock_test)
+
 # TURN integration test against a real coturn server (env-configurable via
 # BYOIO_COTURN_HOST/PORT/USER/PASS/REALM; skips with exit 77 if coturn is
 # not reachable).  Uses the TURN client + blocking-UDP adapter + real OpenSSL.

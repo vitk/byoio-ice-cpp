@@ -223,13 +223,15 @@ private:
     // proceed.
     std::optional<result<void, Error>> authenticate(const StunMessage& req, TransportAddress src,
                                                     ByteSpan raw) {
-        bool has_integrity = false;
-        for (const auto& a : req.attrs) {
-            if (a.type == kAttrMessageIntegrity || a.type == kAttrMessageIntegritySha256) {
-                has_integrity = true;
-            }
-        }
-        if (!has_integrity) {
+        // RFC 8489 defines two integrity algorithms (§14.5/§14.6); a request may
+        // carry either (or, during migration, both). Verify with whichever
+        // algorithm the request actually used -- previously this always called
+        // the SHA1 verifier, so a SHA256-only request with a perfectly valid
+        // MAC was rejected with 401. Prefer SHA256 when both are present, per
+        // RFC 8489's bid-down-resistant intent.
+        const bool has_sha256 = has_attr(req, kAttrMessageIntegritySha256);
+        const bool has_sha1 = has_attr(req, kAttrMessageIntegrity);
+        if (!has_sha256 && !has_sha1) {
             return send_error(req, src, 401, "Unauthenticated");
         }
         auto username = text_attr(req, kAttrUsername);
@@ -240,7 +242,8 @@ private:
         if (!key) {
             return send_error(req, src, 401, "Unauthenticated");
         }
-        auto verified = verify_message_integrity(raw, to_span(*key), crypto_);
+        auto verified = has_sha256 ? verify_message_integrity_sha256(raw, to_span(*key), crypto_)
+                                   : verify_message_integrity(raw, to_span(*key), crypto_);
         if (!verified || !verified.value()) {
             return send_error(req, src, 401, "Unauthenticated");
         }
@@ -260,19 +263,25 @@ private:
     result<void, Error> send_response(const StunMessage& req, TransportAddress src,
                                       const StunMessage& resp) {
         Bytes enc = encode(resp);
-        // Authenticate the response if the request carried MESSAGE-INTEGRITY.
-        bool integrity = false;
-        for (const auto& a : req.attrs) {
-            if (a.type == kAttrMessageIntegrity) integrity = true;
-        }
-        if (integrity && creds_) {
+        // Authenticate the response with whichever integrity algorithm the
+        // request used (preferring SHA256 if both are present), mirroring
+        // authenticate()'s algorithm selection -- previously this only ever
+        // checked for/signed with MESSAGE-INTEGRITY (SHA1), so a SHA256-only
+        // request never got a signed response either.
+        const bool has_sha256 = has_attr(req, kAttrMessageIntegritySha256);
+        const bool has_sha1 = has_attr(req, kAttrMessageIntegrity);
+        if ((has_sha256 || has_sha1) && creds_) {
             // Long-term: key = ha1 for the username+realm from the request.
             for (const auto& a : req.attrs) {
                 if (a.type == kAttrUsername) {
                     if (const auto* t = std::get_if<TextAttr>(&a.value)) {
                         auto key = creds_->long_term_key(t->s, realm_of(req));
                         if (key) {
-                            (void)add_message_integrity(enc, to_span(*key), crypto_);
+                            if (has_sha256) {
+                                (void)add_message_integrity_sha256(enc, to_span(*key), crypto_);
+                            } else {
+                                (void)add_message_integrity(enc, to_span(*key), crypto_);
+                            }
                         }
                     }
                 }

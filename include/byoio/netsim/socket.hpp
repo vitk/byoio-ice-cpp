@@ -110,9 +110,14 @@ private:
 };
 
 // Structural stand-in for byoio::ice::InterfaceAddress (same single field),
-// kept local so this header doesn't depend on byoio::ice -- CandidateGatherer
-// accepts any type with this shape, so byoio::ice::InterfaceAddress and this
-// one are interchangeable for its purposes.
+// kept local so this header doesn't depend on byoio::ice. The two types are
+// NOT directly interchangeable, despite the identical shape: the
+// InterfaceEnumerator concept CandidateGatherer requires matches by exact
+// type (std::same_as), so code that wants to drive a real
+// byoio::ice::CandidateGatherer against a SimInterfaceEnumerator must bridge
+// the two via the separate include/byoio/netsim/ice_interface_adapter.hpp
+// (the one deliberate exception to this directory's core-only dependency
+// rule) rather than relying on structural similarity alone.
 struct InterfaceAddress {
     TransportAddress address;
     bool operator==(const InterfaceAddress&) const = default;

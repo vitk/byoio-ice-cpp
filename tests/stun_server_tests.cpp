@@ -7,7 +7,6 @@
 #include <string_view>
 #include <vector>
 
-#include "doctest.h"
 #include "byoio/core/bytes.hpp"
 #include "byoio/core/transport_address.hpp"
 #include "byoio/crypto/openssl_crypto.hpp"
@@ -18,6 +17,7 @@
 #include "byoio/stun/message.hpp"
 #include "byoio/stun/retx.hpp"
 #include "byoio/stun/server.hpp"
+#include "doctest.h"
 
 using namespace byoio::core;
 using namespace byoio::stun;
@@ -153,6 +153,68 @@ bool has_integrity(const StunMessage& m) {
         if (a.type == kAttrMessageIntegrity) return true;
     }
     return false;
+}
+
+bool has_integrity_sha256(const StunMessage& m) {
+    for (const auto& a : m.attrs) {
+        if (a.type == kAttrMessageIntegritySha256) return true;
+    }
+    return false;
+}
+
+// Credential policy using the SHA256 long-term key (RFC 8489 §9.2.2), for
+// SHA256-only / dual-integrity authentication tests.
+class TestCredsSha256 : public CredentialPolicy {
+public:
+    [[nodiscard]] std::optional<Bytes> long_term_key(std::string_view username,
+                                                     std::string_view realm) const override {
+        if (username == "alice:example.org") {
+            byoio::crypto::OpenSSLCrypto crypto;
+            return long_term_key_sha256("alice", realm, "secret", crypto);
+        }
+        return std::nullopt;
+    }
+};
+
+// Build an integrity-protected Binding request signed with
+// MESSAGE-INTEGRITY-SHA256 only (no MESSAGE-INTEGRITY).
+Bytes make_sha256_authed_binding_request(TxnId txn, std::string_view username,
+                                         std::string_view realm, std::string_view password,
+                                         std::string_view nonce) {
+    StunMessage m;
+    m.method = kMethodBinding;
+    m.cls = MsgClass::Request;
+    m.txn_id = txn;
+    m.attrs.push_back({kAttrUsername, TextAttr{std::string{username} + ":" + std::string{realm}}});
+    m.attrs.push_back({kAttrRealm, TextAttr{std::string{realm}}});
+    m.attrs.push_back({kAttrNonce, TextAttr{std::string{nonce}}});
+    Bytes enc = encode(m);
+    byoio::crypto::OpenSSLCrypto crypto;
+    auto key = long_term_key_sha256(username, realm, password, crypto);
+    (void)add_message_integrity_sha256(enc, to_span(key), crypto);
+    return enc;
+}
+
+// Build a request signed with *both* MESSAGE-INTEGRITY and
+// MESSAGE-INTEGRITY-SHA256 (MI first, then MI-SHA256 -- the order the
+// add_* helpers naturally produce), each with its own correctly-derived key.
+Bytes make_dual_integrity_binding_request(TxnId txn, std::string_view username,
+                                          std::string_view realm, std::string_view password,
+                                          std::string_view nonce) {
+    StunMessage m;
+    m.method = kMethodBinding;
+    m.cls = MsgClass::Request;
+    m.txn_id = txn;
+    m.attrs.push_back({kAttrUsername, TextAttr{std::string{username} + ":" + std::string{realm}}});
+    m.attrs.push_back({kAttrRealm, TextAttr{std::string{realm}}});
+    m.attrs.push_back({kAttrNonce, TextAttr{std::string{nonce}}});
+    Bytes enc = encode(m);
+    byoio::crypto::OpenSSLCrypto crypto;
+    const auto key_md5 = long_term_key_md5(username, realm, password, crypto);
+    (void)add_message_integrity(enc, to_span(key_md5), crypto);
+    const auto key_sha256 = long_term_key_sha256(username, realm, password, crypto);
+    (void)add_message_integrity_sha256(enc, to_span(key_sha256), crypto);
+    return enc;
 }
 
 }  // namespace
@@ -447,6 +509,48 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
             }
         }
         CHECK(found_401);
+    }
+
+    TEST_CASE("SHA256-only authed request -> accepted, response signed with SHA256") {
+        RealTestAccess::set_now(TimePoint{});
+        TestCredsSha256 creds;
+        RealServer agent{&creds};
+        TxnId txn{};
+        txn[0] = std::byte{0x07};
+        const auto req =
+            make_sha256_authed_binding_request(txn, "alice", "example.org", "secret", "nonce-abc");
+        (void)agent.handle_read({client, req});
+
+        auto o = agent.poll_write();
+        REQUIRE(o.has_value());
+        const auto resp = decode_response(to_span(o->bytes));
+        CHECK(resp.cls == MsgClass::Success);
+        CHECK(has_integrity_sha256(resp));
+        CHECK(!has_integrity(resp));  // signed with SHA256 only, not SHA1
+        byoio::crypto::OpenSSLCrypto crypto;
+        auto key = long_term_key_sha256("alice", "example.org", "secret", crypto);
+        auto v = verify_message_integrity_sha256(to_span(o->bytes), to_span(key), crypto);
+        REQUIRE(v.has_value());
+        CHECK(v.value());
+    }
+
+    TEST_CASE("Dual-integrity (SHA1 + SHA256) authed request -> verified via SHA256") {
+        RealTestAccess::set_now(TimePoint{});
+        TestCredsSha256 creds;
+        RealServer agent{&creds};
+        TxnId txn{};
+        txn[0] = std::byte{0x08};
+        const auto req =
+            make_dual_integrity_binding_request(txn, "alice", "example.org", "secret", "nonce-abc");
+        (void)agent.handle_read({client, req});
+
+        auto o = agent.poll_write();
+        REQUIRE(o.has_value());
+        const auto resp = decode_response(to_span(o->bytes));
+        // Accepted (not 401): proves the server actually verified via SHA256
+        // rather than failing on a SHA1 check against a SHA256-keyed policy.
+        CHECK(resp.cls == MsgClass::Success);
+        CHECK(has_integrity_sha256(resp));
     }
 
     TEST_CASE("Request with MESSAGE-INTEGRITY but missing REALM/NONCE -> 400 Bad Request") {

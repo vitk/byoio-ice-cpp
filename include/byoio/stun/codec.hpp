@@ -95,8 +95,24 @@ inline result<DecodedHeader, Error> decode_header(ByteSpan buf) {
 
 // Iterate the attribute TLVs in a message body, invoking on_attr(type, value, txn) for
 // each.  Reusable by byoio::turn::decode so TURN does not duplicate the loop logic.
+//
+// RFC 8489 §9: "agents MUST ignore all attributes that follow MESSAGE-INTEGRITY,
+// with the exception of the MESSAGE-INTEGRITY-SHA256 and FINGERPRINT attributes.
+// Similarly, agents MUST ignore all attributes that follow the
+// MESSAGE-INTEGRITY-SHA256 attribute if the MESSAGE-INTEGRITY attribute is not
+// present, with the exception of the FINGERPRINT attribute." Without this, an
+// on-path attacker who cannot forge the HMAC could still append or mutate
+// attributes the integrity check never covered and have them accepted as if
+// authenticated (e.g. a different XOR-MAPPED-ADDRESS after a valid
+// MESSAGE-INTEGRITY). The TLV stream is still fully walked for buffer-bounds
+// correctness; only delivery to on_attr is suppressed once the boundary is
+// crossed. This is the single shared iteration point for both byoio::stun::decode
+// and byoio::turn::decode, so the fix applies uniformly to every consumer.
 template <class F>
 inline result<void, Error> for_each_attr(ByteSpan body, const TxnId& txn, F&& on_attr) {
+    enum class IntegritySeen { None, MessageIntegrity, MessageIntegritySha256 };
+    IntegritySeen seen = IntegritySeen::None;
+
     Cursor c{body};
     while (!c.empty()) {
         auto atype = c.read_be16();
@@ -108,7 +124,22 @@ inline result<void, Error> for_each_attr(ByteSpan body, const TxnId& txn, F&& on
         if (!val) return val.error();
         auto skip = c.skip(padded - static_cast<std::size_t>(alen.value()));
         if (!skip) return skip.error();
-        if (auto r = on_attr(atype.value(), val.value(), txn); !r) return r.error();
+
+        const std::uint16_t type = atype.value();
+        bool deliver = true;
+        if (seen == IntegritySeen::MessageIntegrity) {
+            deliver = (type == kAttrMessageIntegritySha256 || type == kAttrFingerprint);
+        } else if (seen == IntegritySeen::MessageIntegritySha256) {
+            deliver = (type == kAttrFingerprint);
+        }
+        if (deliver) {
+            if (auto r = on_attr(type, val.value(), txn); !r) return r.error();
+        }
+        if (type == kAttrMessageIntegrity) {
+            seen = IntegritySeen::MessageIntegrity;
+        } else if (type == kAttrMessageIntegritySha256 && seen == IntegritySeen::None) {
+            seen = IntegritySeen::MessageIntegritySha256;
+        }
     }
     return {};
 }

@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <future>
 #include <thread>
+#include <utility>
 
 #include "byoio/core/transport_address.hpp"
 #include "byoio/stun/client.hpp"
@@ -68,10 +69,9 @@ int main() {
         StunClientCmd cmd;
         cmd.server = server;
         cmd.fingerprint = true;
-        (void)client.handle_write(std::move(cmd));
 
-        const auto result =
-            run_blocking_client(client, csock, server, Clock::now() + std::chrono::seconds(3));
+        const auto result = run_blocking_client(client, csock, server, std::move(cmd),
+                                                Clock::now() + std::chrono::seconds(3));
         if (!result) {
             rc = fail("no result within deadline");
         } else if (result->kind != StunClientEvent::Kind::Success) {

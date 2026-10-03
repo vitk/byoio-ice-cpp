@@ -242,8 +242,11 @@ private:
 
 // ---- Loop drivers (run a sans-IO Protocol machine over a blocking socket) ----
 
-// Drive a client transaction to completion: the caller has already called
-// handle_write(cmd) so the request is enqueued.  Sends poll_write bytes to
+// Drive a client transaction to completion: resyncs the injectable clock and
+// *then* calls handle_write(cmd) to arm and enqueue the request (in that
+// order -- resyncing afterwards would leave the retransmission deadline
+// computed from a stale, possibly long-idle static clock baseline, producing
+// an already-due initial retransmit timer). Sends poll_write bytes to
 // `server`, waits (bounded by the next retransmit deadline or `deadline`) for a
 // response, feeds it to handle_read, and retransmits on timeout.  Returns the
 // final StunClientEvent (Success/Error/AlternateServer/Timeout) or nullopt if
@@ -251,6 +254,7 @@ private:
 template <class Client>
 std::optional<typename Client::rout_type> run_blocking_client(Client& client, UdpSocket& sock,
                                                               TransportAddress server,
+                                                              typename Client::win_type cmd,
                                                               TimePoint deadline) {
     using Result = std::optional<typename Client::rout_type>;
     auto drain_write = [&]() {
@@ -259,6 +263,7 @@ std::optional<typename Client::rout_type> run_blocking_client(Client& client, Ud
     auto poll_result = [&]() -> Result { return client.poll_read(); };
 
     resync_injectable_clock<Client>();
+    (void)client.handle_write(std::move(cmd));
     drain_write();  // send the initial request
     if (auto r = poll_result()) return r;
 
