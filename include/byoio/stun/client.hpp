@@ -134,8 +134,29 @@ public:
             const bool exempt_challenge =
                 msg.cls == MsgClass::Error && is_challenge_code(peek_error_code(msg));
             if (!exempt_challenge) {
-                auto v = verify_message_integrity(to_span(dg.data), to_span(request_key_), crypto_);
-                if (!v || !v.value()) return {};  // discard: leave the transaction pending
+                bool verified = false;
+                if (!cmd_.realm.empty() && cmd_.username && cmd_.password &&
+                    has_attr(msg, kAttrMessageIntegritySha256)) {
+                    // RFC 8489 §9.2.5 (long-term): the response may carry either
+                    // MESSAGE-INTEGRITY or MESSAGE-INTEGRITY-SHA256 regardless of
+                    // which the request used; verify with whichever the response
+                    // actually carries (SHA256 preferred when present).
+                    auto key =
+                        long_term_key_sha256(*cmd_.username, cmd_.realm, *cmd_.password, crypto_);
+                    auto v =
+                        verify_message_integrity_sha256(to_span(dg.data), to_span(key), crypto_);
+                    verified = v && v.value();
+                } else {
+                    // RFC 8489 §9.1.4 (short-term): the response's algorithm MUST
+                    // match what the request used. We only ever send
+                    // MESSAGE-INTEGRITY for short-term requests, so looking only
+                    // for it here and discarding anything else (e.g. a response
+                    // that switched to MESSAGE-INTEGRITY-SHA256) is correct.
+                    auto v =
+                        verify_message_integrity(to_span(dg.data), to_span(request_key_), crypto_);
+                    verified = v && v.value();
+                }
+                if (!verified) return {};  // discard: leave the transaction pending
             }
         }
         retx_.cancel();
@@ -228,6 +249,13 @@ private:
             }
         }
         return 0;
+    }
+
+    [[nodiscard]] static bool has_attr(const StunMessage& msg, std::uint16_t type) noexcept {
+        for (const auto& a : msg.attrs) {
+            if (a.type == type) return true;
+        }
+        return false;
     }
 
     // Encode the Binding request with credentials + integrity + optional fingerprint.
@@ -332,7 +360,7 @@ private:
     CP crypto_{};
 };
 
-static_assert(byoio::core::Protocol<StunClientTransaction<byoio::crypto::OpenSSLCrypto>, RawDatagram,
-                                  StunClientCmd, std::monostate>);
+static_assert(byoio::core::Protocol<StunClientTransaction<byoio::crypto::OpenSSLCrypto>,
+                                    RawDatagram, StunClientCmd, std::monostate>);
 
 }  // namespace byoio::stun

@@ -6,7 +6,6 @@
 #include <string_view>
 #include <vector>
 
-#include "doctest.h"
 #include "byoio/core/bytes.hpp"
 #include "byoio/core/transport_address.hpp"
 #include "byoio/stun/attr.hpp"
@@ -16,6 +15,7 @@
 #include "byoio/turn/attr.hpp"
 #include "byoio/turn/client.hpp"
 #include "byoio/turn/codec.hpp"
+#include "doctest.h"
 
 using namespace byoio::core;
 using namespace byoio::stun;
@@ -209,6 +209,14 @@ Bytes sign(Bytes enc) {
     return enc;
 }
 
+// Like sign(), but adds MESSAGE-INTEGRITY-SHA256 instead -- StubCrypto's HMAC
+// ignores its inputs and always returns zero bytes, so any key "verifies".
+Bytes sign_sha256(Bytes enc) {
+    StubCrypto crypto;
+    (void)byoio::stun::add_message_integrity_sha256(enc, to_span(Bytes{}), crypto);
+    return enc;
+}
+
 // Does the TURN message carry an attribute of this type?
 bool has_attr(const TurnMessage& m, std::uint16_t type) {
     for (const auto& a : m.attrs)
@@ -314,7 +322,8 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         m.cls = MsgClass::Error;
         m.txn_id = txn;
         m.attrs.push_back(shared_attr(kAttrErrorCode, AttrValue{ErrorCode{300, "Try Alternate"}}));
-        m.attrs.push_back(shared_attr(byoio::stun::kAttrAlternateServer, AttrValue{MappedAddr{alt}}));
+        m.attrs.push_back(
+            shared_attr(byoio::stun::kAttrAlternateServer, AttrValue{MappedAddr{alt}}));
         h.deliver(byoio::turn::encode(m));
 
         const auto ev = h.poll_event();
@@ -857,6 +866,31 @@ TEST_SUITE("TurnClient sans-IO: response validation") {
         TransportAddress relayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
         TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
         h.deliver(make_alloc_success(txn, relayed, srflx, 600));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::Allocated);
+        CHECK(h.tc.allocated());
+    }
+
+    TEST_CASE("a response signed with MESSAGE-INTEGRITY-SHA256 is accepted") {
+        // RFC 8489 §9.2.5 (TURN always uses long-term creds, RFC 8656 §5):
+        // the response may carry either MESSAGE-INTEGRITY or
+        // MESSAGE-INTEGRITY-SHA256 regardless of which the request used.
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        const auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+
+        h.deliver(
+            make_error(txn, kMethodAllocate, 401, "Unauthenticated", "example.org", "nonce123"));
+        (void)h.poll_event();
+        const auto out2 = h.drain_one();
+        const auto txn2 = txn_of(to_span(out2.bytes));
+
+        TransportAddress relayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
+        TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+        h.deliver(sign_sha256(make_alloc_success(txn2, relayed, srflx, 600)));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
         CHECK(ev->kind == TurnClientEvent::Kind::Allocated);
