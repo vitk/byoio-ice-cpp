@@ -78,7 +78,6 @@ using byoio::stun::kMethodCreatePermission;
 using byoio::stun::kMethodData;
 using byoio::stun::kMethodRefresh;
 using byoio::stun::kMethodSend;
-using byoio::stun::long_term_key_sha256;
 using byoio::stun::MsgClass;
 using byoio::stun::RetxPolicy;
 using byoio::stun::RetxState;
@@ -408,16 +407,6 @@ private:
                                               crypto_provider_);
     }
 
-    // SHA-256 variant of current_key(), used to verify a response signed with
-    // MESSAGE-INTEGRITY-SHA256 (RFC 8489 §9.2.5, inherited via RFC 8656 §5).
-    // Requests are still always signed via current_key()/MESSAGE-INTEGRITY
-    // (full password-algorithm negotiation is not implemented); this is only
-    // used to accept whichever algorithm the server's response actually used.
-    [[nodiscard]] Bytes current_key_sha256() const {
-        return long_term_key_sha256(creds_.username, creds_.realm, creds_.password,
-                                    crypto_provider_);
-    }
-
     [[nodiscard]] static bool has_attr(const TurnMessage& msg, std::uint16_t type) noexcept {
         for (const auto& a : msg.attrs) {
             if (a.type == type) return true;
@@ -579,10 +568,15 @@ private:
                 // RFC 8489 §9.2.5 (TURN always uses long-term credentials, RFC
                 // 8656 §5): accept either MESSAGE-INTEGRITY or
                 // MESSAGE-INTEGRITY-SHA256 in the response, regardless of which
-                // algorithm the request used.
+                // algorithm the request used. The HMAC function and the
+                // password-key-derivation algorithm are independent axes
+                // (§9.2.2): absent PASSWORD-ALGORITHM negotiation (not
+                // implemented here), the key is always current_key() (the MD5
+                // ha1), regardless of which integrity attribute the response
+                // uses to carry the MAC.
                 bool verified = false;
                 if (has_attr(msg, kAttrMessageIntegritySha256)) {
-                    auto v = verify_message_integrity_sha256(raw, to_span(current_key_sha256()),
+                    auto v = verify_message_integrity_sha256(raw, to_span(current_key()),
                                                              crypto_provider_);
                     verified = v && v.value();
                 } else {
