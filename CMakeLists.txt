@@ -93,6 +93,24 @@ target_link_libraries(byoio_ice INTERFACE byoio::core byoio::stun byoio::turn)
 target_compile_features(byoio_ice INTERFACE cxx_std_20)
 set_target_properties(byoio_ice PROPERTIES EXPORT_NAME ice)
 
+# ---- byoio::netsim (header-only: simulated-network NAT-traversal test harness,
+#      M12) ----
+# An adapter-layer library symmetrical to byoio::transport (see that target's
+# comment below): links only byoio::core (TransportAddress/Bytes), never
+# byoio::stun/turn/ice, so it stays protocol-agnostic plumbing that just moves
+# opaque byte payloads between simulated endpoints. Unlike byoio::transport it
+# needs no real socket headers or threads, so it is not gated behind
+# BYOIO_BUILD_EXAMPLES -- it's available whenever BYOIO_BUILD_TESTS is on,
+# since tests are where it's actually used.
+add_library(byoio_netsim INTERFACE)
+add_library(byoio::netsim ALIAS byoio_netsim)
+target_include_directories(byoio_netsim INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>)
+target_link_libraries(byoio_netsim INTERFACE byoio::core)
+target_compile_features(byoio_netsim INTERFACE cxx_std_20)
+set_target_properties(byoio_netsim PROPERTIES EXPORT_NAME netsim)
+
 # ---- OpenSSL crypto backend ----
 if(BYOIO_CRYPTO STREQUAL "openssl")
     find_package(OpenSSL REQUIRED)
@@ -128,7 +146,7 @@ endif()
 # ---- Install + pkg-config + CMake package config ----
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
-install(TARGETS byoio_core byoio_crypto byoio_stun byoio_turn byoio_ice
+install(TARGETS byoio_core byoio_crypto byoio_stun byoio_turn byoio_ice byoio_netsim
         EXPORT byoioTargets
         INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 if(BYOIO_CRYPTO STREQUAL "openssl")
