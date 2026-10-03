@@ -290,7 +290,12 @@ cmake --build build-cov --target byoio-coverage   # ctest + llvm-profdata merge 
 # HTML report: build-cov/coverage-report/index.html
 ```
 
-Supported toolchains: GCC 13+, Clang 17+, MSVC 2022 17.6+.
+Supported toolchains: GCC 13+ and Clang 17+ for the full build. The header-only
+core/crypto/stun/turn/ice/netsim libraries are portable C++20 and are expected to build
+with MSVC 2022 17.6+, but `byoio::transport`'s blocking-UDP adapter (and the examples
+that use it, gated behind `BYOIO_BUILD_EXAMPLES`) use POSIX-only headers
+(`arpa/inet.h`, `sys/socket.h`, `poll.h`, `unistd.h`) and have not been verified on
+MSVC/Windows.
 
 ### Install + pkg-config
 
@@ -362,6 +367,12 @@ Build once, install, then consume from any CMake or pkg-config-based project -- 
     with an explicit error rather than a cryptic missing-target one.
 
 ## Usage
+
+Except where noted otherwise (e.g. the `stun_binding_client`/`stun_server` examples, which
+are real, runnable programs under `examples/`), the snippets below are illustrative
+fragments excerpted to show each API's shape -- some elide setup (e.g. `server_addr`,
+`creds`) or use placeholder comments for wire bytes -- not standalone, compilable
+programs.
 
 ### Decode / encode a STUN message
 

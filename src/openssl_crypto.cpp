@@ -7,29 +7,53 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <memory>
+#include <stdexcept>
 #include <vector>
 
 namespace byoio::crypto {
 namespace {
 
-// HMAC via the OpenSSL 3.0 EVP_MAC API (non-deprecated).
+// RAII wrappers so a thrown exception (on any failed EVP_* call below) still
+// frees the EVP_MAC/EVP_MAC_CTX via stack unwinding, without duplicating
+// cleanup calls at every error-check site.
+struct EvpMacDeleter {
+    void operator()(EVP_MAC* m) const noexcept { EVP_MAC_free(m); }
+};
+struct EvpMacCtxDeleter {
+    void operator()(EVP_MAC_CTX* c) const noexcept { EVP_MAC_CTX_free(c); }
+};
+
+// HMAC via the OpenSSL 3.0 EVP_MAC API (non-deprecated). Every EVP_* call
+// here can fail (e.g. the requested digest unavailable under a restrictive
+// provider/FIPS configuration); silently ignoring that previously produced a
+// zero-filled "MAC" instead of a clear failure, which is the wrong failure
+// mode for security-sensitive code. Throw instead.
 std::vector<unsigned char> hmac_digest(const char* mdname, const unsigned char* key, size_t keylen,
                                        const unsigned char* msg, size_t msglen) {
-    EVP_MAC* mac = EVP_MAC_fetch(nullptr, "HMAC", nullptr);
+    std::unique_ptr<EVP_MAC, EvpMacDeleter> mac{EVP_MAC_fetch(nullptr, "HMAC", nullptr)};
+    if (!mac) throw std::runtime_error("OpenSSLCrypto: EVP_MAC_fetch(HMAC) failed");
     OSSL_PARAM params[2];
     params[0] =
         OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST, const_cast<char*>(mdname), 0);
     params[1] = OSSL_PARAM_construct_end();
-    EVP_MAC_CTX* ctx = EVP_MAC_CTX_new(mac);
-    EVP_MAC_init(ctx, key, keylen, params);
-    EVP_MAC_update(ctx, msg, msglen);
+    std::unique_ptr<EVP_MAC_CTX, EvpMacCtxDeleter> ctx{EVP_MAC_CTX_new(mac.get())};
+    if (!ctx) throw std::runtime_error("OpenSSLCrypto: EVP_MAC_CTX_new failed");
+    if (EVP_MAC_init(ctx.get(), key, keylen, params) != 1) {
+        throw std::runtime_error("OpenSSLCrypto: EVP_MAC_init failed");
+    }
+    if (EVP_MAC_update(ctx.get(), msg, msglen) != 1) {
+        throw std::runtime_error("OpenSSLCrypto: EVP_MAC_update failed");
+    }
     size_t outlen = 0;
-    EVP_MAC_final(ctx, nullptr, &outlen, 0);
+    if (EVP_MAC_final(ctx.get(), nullptr, &outlen, 0) != 1) {
+        throw std::runtime_error("OpenSSLCrypto: EVP_MAC_final (size query) failed");
+    }
     std::vector<unsigned char> out(outlen);
-    EVP_MAC_final(ctx, out.data(), &outlen, out.size());
+    if (EVP_MAC_final(ctx.get(), out.data(), &outlen, out.size()) != 1) {
+        throw std::runtime_error("OpenSSLCrypto: EVP_MAC_final failed");
+    }
     out.resize(outlen);
-    EVP_MAC_CTX_free(ctx);
-    EVP_MAC_free(mac);
     return out;
 }
 
@@ -37,7 +61,9 @@ std::vector<unsigned char> hmac_digest(const char* mdname, const unsigned char* 
 std::vector<unsigned char> plain_digest(const EVP_MD* md, const unsigned char* msg, size_t msglen) {
     std::vector<unsigned char> out(static_cast<size_t>(EVP_MD_size(md)));
     unsigned int n = 0;
-    EVP_Digest(msg, msglen, out.data(), &n, md, nullptr);
+    if (EVP_Digest(msg, msglen, out.data(), &n, md, nullptr) != 1) {
+        throw std::runtime_error("OpenSSLCrypto: EVP_Digest failed");
+    }
     out.resize(n);
     return out;
 }

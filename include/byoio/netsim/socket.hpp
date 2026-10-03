@@ -1,18 +1,22 @@
 // byoio::netsim — SimSocket: the per-endpoint adapter over a SimNetwork.
 //
-// Mirrors byoio::transport::UdpSocket's surface (open/bind/local_addr/sendto,
-// plus a non-blocking poll_recv() in place of wait_readable()+recvfrom(),
-// since there's no real fd to block on) so test code wiring a sans-IO
-// Protocol to a SimSocket looks the same as wiring one to a real UdpSocket --
-// see byoio/transport/blocking_udp.hpp and examples/ice_echo.cpp for the real
-// adapter this is deliberately parallel to.
+// Mirrors byoio::transport::UdpSocket's surface (bind/local_addr/sendto --
+// construction against a SimNetwork stands in for UdpSocket::open(), since
+// there's no real fd to allocate), plus a non-blocking recvfrom() in place of
+// wait_readable()+recvfrom(), since there's no real fd to block on either. Test
+// code wiring a sans-IO Protocol to a SimSocket looks the same as wiring one
+// to a real UdpSocket -- see byoio/transport/blocking_udp.hpp and
+// examples/ice_echo.cpp for the real adapter this is deliberately parallel to.
 //
-// SimInterfaceEnumerator satisfies byoio::ice::InterfaceEnumerator's concept
-// shape structurally (same `enumerate() -> result<vector<InterfaceAddress>,
-// Error>` signature) without including byoio/ice/gather.hpp or linking
-// byoio::ice -- this library stays protocol-agnostic (see network.hpp's file
-// comment); CandidateGatherer<> accepts anything with that shape because
-// InterfaceEnumerator is a C++20 concept, not a base class.
+// SimInterfaceEnumerator's `enumerate() -> result<vector<InterfaceAddress>,
+// Error>` is structurally, but not nominally, the same shape as
+// byoio::ice::InterfaceEnumerator's -- this header deliberately does not
+// include byoio/ice/gather.hpp or link byoio::ice, keeping this library
+// protocol-agnostic (see network.hpp's file comment). Code that wants to
+// drive a real byoio::ice::CandidateGatherer against a SimInterfaceEnumerator
+// should use the separate include/byoio/netsim/ice_interface_adapter.hpp,
+// which bridges the two (and is the one deliberate exception to this
+// directory's core-only dependency rule).
 #pragma once
 
 #include <optional>

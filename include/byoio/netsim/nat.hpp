@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -275,15 +276,26 @@ private:
         std::uint16_t port{};
         constexpr std::uint16_t kRangeLo = 49152u;  // RFC 6335 dynamic/private range
         constexpr std::uint32_t kRangeSize = 65535u - kRangeLo;
-        do {
+        // by_external_ only ever grows via lazy expiry (see peek_internal()'s
+        // comment); an expired mapping's port stays "in use" as far as
+        // port_in_use() is concerned until something touches that exact
+        // (internal, dest) pair again. A sustained, high-churn test could
+        // therefore exhaust this NAT's entire ephemeral-port range with dead
+        // entries. Bound the retry loop so that looks like a clear, fast
+        // failure instead of an infinite loop; actively reclaiming expired
+        // entries (rather than just capping the search) is a further
+        // improvement, not attempted here.
+        for (std::uint32_t attempt = 0; attempt < kRangeSize; ++attempt) {
             if (cfg_.port_assignment == PortAssignment::NoPreservationRandom) {
                 port = static_cast<std::uint16_t>(kRangeLo + (rng_.next() % kRangeSize));
             } else {
                 port = next_port_++;
                 if (next_port_ == 0) next_port_ = kRangeLo;  // wrap away from 0
             }
-        } while (port_in_use(port));
-        return TransportAddress::ipv4(external_ip_.octets, port);
+            if (!port_in_use(port)) return TransportAddress::ipv4(external_ip_.octets, port);
+        }
+        throw std::runtime_error(
+            "NatBox::assign_external: ephemeral port range exhausted on this external IP");
     }
 
     static constexpr std::uint16_t kOverloadPort = 40000;
