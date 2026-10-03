@@ -56,6 +56,18 @@ duplicating it.
   for the full per-feature status.
 - **Pluggable crypto**: `CryptoProvider` concept (HMAC-SHA1/SHA256, SHA-256, MD5,
   CRC-32); `OpenSSLCrypto` default backend, `NullCrypto`/stub for tests.
+- **Simulated-network NAT-traversal testing (`byoio::netsim`, M12)**: a configurable
+  fake UDP fabric -- segments with their own address pools, a `NatBox` modeling every
+  RFC 4787 axis independently (mapping/filtering behavior, port assignment, mapping
+  refresh, hairpinning, binding timeout) plus the RFC 3489 Full/Restricted/
+  Port-Restricted Cone and Symmetric presets, and per-link impairment (latency,
+  jitter, loss, duplication) -- that `StunClientTransaction`/`StunServerAgent`,
+  `TurnClient`/`TurnServerAgent`, and `CandidateGatherer`/`IceAgent` run over
+  completely unmodified via `SimSocket`/`SimInterfaceEnumerator` adapters, turning the
+  full NAT-traversal scenario matrix (works and correctly-doesn't-work cases alike)
+  into fast, deterministic, in-process unit tests. See
+  [`docs/conformance.md`](docs/conformance.md)'s RFC 4787 section for the two
+  technical findings this surfaced.
 - **Blocking-UDP adapter + examples**: `byoio::transport` ships a header-only blocking
   UDP adapter and example STUN client/server plus a loopback integration test.
 - **Hardening**: libFuzzer targets, ASan/UBSan build option, clang-tidy config, CMake
@@ -139,6 +151,7 @@ the sans-IO design principle this library follows). The namespaces mirror the de
 | `byoio::turn` | TURN (RFC 8656): message + attribute codec, ChannelData framing, and the sans-IO `TurnClient` and `TurnServer` state machines (Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data; server enforces 401/437/440/441/442/443/486/508 and allocation/permission/channel expiry) |
 | `byoio::ice` | ICE (RFC 8445, M6-M11): candidate model + priority/foundation (§5.1), pairing/pruning (§6.1.2), the `Checklist` scheduler (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks), new STUN attributes (PRIORITY/USE-CANDIDATE/ICE-CONTROL(LED\|LING)) added to `byoio::stun::attr`, `CheckClientTransaction` (per-pair check with retransmission), `IceAgent` (Ta pacing, inbound checks, peer-reflexive learning, role conflict, nomination, trickle, ICE-lite, consent freshness, ICE restart), `CandidateGatherer` (host/srflx/relay gathering, RFC 8828 mDNS opt-in), and SDP candidate-attribute parse/format (RFC 8839 §5.1, with opt-in mDNS `.local` support) |
 | `byoio::transport` | Blocking-UDP I/O adapter (examples/integration only): `UdpSocket`, `TransportAddress`↔`sockaddr`, `getaddrinfo` resolve, and `run_blocking_client`/`run_blocking_server` loop drivers that run a sans-IO machine over a real socket with retransmission timers via `poll_timeout` + `poll(2)` |
+| `byoio::netsim` | Simulated-network NAT-traversal test fabric (M12, tests-only adapter layer): `SimNetwork` (segments, address pools, virtual clock, link impairment, NAT-aware routing), `NatBox` (RFC 4787 mapping/filtering/port-assignment/refresh/hairpinning + RFC 3489 presets), `SimSocket`/`SimInterfaceEnumerator` adapters mirroring `byoio::transport`'s shape so every protocol layer above runs over it unmodified |
 
 ## Supported RFCs
 
@@ -155,6 +168,7 @@ the sans-IO design principle this library follows). The namespaces mirror the de
 | 8839 | SDP Offer/Answer for ICE | `parse_candidate_attribute()`/`format_candidate_attribute()` for the `a=candidate:...` line grammar (§5.1, M9a), with opt-in RFC 8828 mDNS `.local` name support (M11c); no SDP document parsing |
 | 7675 | STUN Usage for Consent Freshness | `IceAgent` sends periodic post-completion Binding checks per component and reports `ConsentLost` after 30s (configurable) without a valid response, opt-in via `IceAgentConfig::consent` |
 | 8828 | mDNS candidates in ICE | `CandidateGatherer::mdns` opt-in assigns a random `<uuid>.local` name per host candidate + `MdnsRegistrar` adapter concept; `MdnsResolver` concept + `parse_candidate_attribute(..., allow_mdns=true)` for the receiving side (resolution itself is the application's job, M11c) |
+| 4787 | NAT Behavioral Requirements for Unicast UDP | simulated (`byoio::netsim::NatBox`, M12): mapping/filtering behavior, port assignment, mapping refresh, hairpinning, binding timeout, all independently configurable, plus RFC 3489-style presets; used to drive `StunClientTransaction`/`TurnClient`/`CandidateGatherer`/`IceAgent` through the full NAT-traversal scenario matrix in-process |
 
 A per-feature checklist with covered/partial/gap status lives in
 [`docs/conformance.md`](docs/conformance.md).
@@ -190,9 +204,22 @@ A per-feature checklist with covered/partial/gap status lives in
   STUN attributes, since ICE checks are plain STUN Binding messages.
 - `include/byoio/transport/` — `blocking_udp.hpp`: the blocking-UDP adapter (`UdpSocket`,
   address conversions, `run_blocking_client`/`run_blocking_server`).
+- `include/byoio/netsim/` — simulated-network NAT-traversal test fabric (M12,
+  tests-only): `network.hpp` (`SimNetwork`: segments, address pools, virtual clock,
+  link impairment, NAT-aware two-phase ascend/search-downward routing), `nat.hpp`
+  (`NatBox`: RFC 4787 mapping/filtering/port-assignment/mapping-refresh/hairpinning,
+  `NatPresets::{full_cone,restricted_cone,port_restricted_cone,symmetric}`),
+  `socket.hpp` (`SimSocket`/`SimInterfaceEnumerator`, mirroring `byoio::transport`'s
+  shape and `byoio::ice::InterfaceEnumerator` respectively), `time.hpp`/
+  `detail/xorshift64.hpp` (shared virtual-clock aliases + deterministic PRNG). Links
+  only `byoio::core` -- deliberately protocol-agnostic, like `byoio::transport`.
 - `src/openssl_crypto.cpp` — OpenSSL 3.0 backend: HMAC-SHA1/SHA256 and SHA-256/MD5 via
   libcrypto, plus in-house CRC-32 (poly 0xEDB88320).
-- `tests/` — doctest unit + integration tests (doctest is vendored under `third_party/`).
+- `tests/` — doctest unit + integration tests (doctest is vendored under `third_party/`),
+  including the M12 `byoio::netsim` fabric/NAT-box tests (`netsim_network_tests`,
+  `netsim_nat_tests`), protocol-over-NAT tests (`netsim_stun_tests`,
+  `netsim_turn_tests`), and the full ICE NAT-traversal scenario matrix
+  (`ice_nat_sim_tests`).
 - `fuzz/` — libFuzzer targets (`stun_decode_fuzz`, `turn_decode_fuzz`,
   `channel_data_fuzz`); gated behind `-DBYOIO_BUILD_FUZZ=ON` (Clang only).
 - `examples/` — blocking-UDP STUN binding client + server + a loopback integration test
@@ -493,6 +520,20 @@ with no sockets under a fake clock:
   does. Skips (ctest exit 77) if libnice's `sdp-example` isn't found; set
   `BYOIO_NICE_AGENT` to its path to run it for real -- verified to converge to
   `Completed` against a real libnice 0.1.21 build.
+- **Simulated-network NAT traversal (M12)**: `netsim_network_tests`/`netsim_nat_tests`
+  exercise the `SimNetwork` fabric and `NatBox` (every RFC 4787 axis, the RFC 3489
+  presets, double-NAT chains, hairpinning) directly; `netsim_stun_tests`/
+  `netsim_turn_tests` drive the real `StunClientTransaction`/`StunServerAgent` and
+  `TurnClient`/`TurnServerAgent` state machines over it, confirming gathered
+  server-reflexive/relay addresses are genuinely usable under each NAT type; and
+  `ice_nat_sim_tests` drives `CandidateGatherer` + `IceAgent` unmodified across the
+  full scenario matrix -- no-NAT control, Full/Restricted/Port-Restricted Cone,
+  same-LAN (bypasses the NAT entirely), hairpinning on/off, double-NAT/NAT444 chains,
+  consent freshness vs. a short NAT binding timeout, port-assignment-independent
+  gathering, a lossy/latent path, and -- the two scenarios that matter most for
+  correctness -- both peers behind independent Symmetric NATs correctly reporting
+  `Failed` without TURN and `Completed` via relayed candidates with it. All
+  deterministic, in-process, no real sockets or wall-clock time.
 - **Crypto vectors**: HMAC-SHA1 (RFC 2202), HMAC-SHA256 (RFC 4231), SHA-256, MD5,
   CRC-32 (`0xCBF43926`) verified against OpenSSL.
 - **Fuzz**: libFuzzer on `stun::decode`, `turn::decode`, and `turn::decode_channel_data`
@@ -509,8 +550,10 @@ with no sockets under a fake clock:
   `ice_check_transaction_tests` and indirectly via `IceAgent` in `ice_agent_tests`),
   not untested behavior.
 
-The base build has 17 doctest unit/integration suites (9 STUN/TURN + 8 ICE) -- M11
-added `byoio_ice_gather_tests` and `byoio_ice_mdns_tests`; the Clang build adds 3
+The base build has 22 doctest unit/integration suites (9 STUN/TURN + 8 ICE + 5 M12
+`byoio::netsim`) -- M11 added `byoio_ice_gather_tests` and `byoio_ice_mdns_tests`; M12
+added `byoio_netsim_network_tests`, `byoio_netsim_nat_tests`, `byoio_netsim_stun_tests`,
+`byoio_netsim_turn_tests`, and `byoio_ice_nat_sim_tests`. The Clang build adds 3
 libFuzzer regression runs. With `-DBYOIO_BUILD_EXAMPLES=ON` the build adds the
 `stun_loopback_test`, `turn_echo`, `turn_coturn_test`, `ice_echo`, and
 `ice_nice_interop_test` entries (`turn_coturn_test`/`ice_nice_interop_test` skip via
@@ -592,6 +635,23 @@ is the committed, curated list of RFCs this project cares about.
   receiver's filtering table never saw. It's that combination -- not a bare absence of
   any mapping -- that breaks unassisted ICE, which is also exactly why a TURN relay
   (not a smarter STUN-only trick) is the standard fix.
+- **Routing ICE checks through a TURN relay candidate needs explicit adapter bridging.**
+  `CandidateGatherer`'s gathered Relay candidate sets `base` to the physical gathering
+  interface (correct for signaling, consistent with every other candidate type it
+  gathers), not the relayed address -- so a generic adapter that sends every
+  `IceOutboundDatagram` as a plain `sendto()` has no way to tell a Relay-local pair
+  apart from a Host/Srflx one and route it through `TurnClient::SendTo`/
+  `SendDataChannel` instead. `tests/ice_nat_sim_tests.cpp`'s TURN-rescue scenario
+  works around this in the test harness (a standalone `TurnClient` + a Relay candidate
+  constructed with `base == address`); see
+  [docs/conformance.md](docs/conformance.md)'s RFC 4787 section for the full writeup.
+- **An ICE check's RTO must stay below its actual round trip**, or RFC 8445 §7.3.1.4's
+  re-trigger (documented in `checklist.hpp` as restarting an already-`InProgress`
+  pair's check from scratch, at most once per `IceAgentConfig::ta` pacing tick) can
+  have both sides perpetually reset each other's in-flight attempt before a reply ever
+  lands -- a livelock observed directly when routing checks through a simulated TURN
+  relay's multi-hop latency with the default 50ms `ta`. See
+  [docs/conformance.md](docs/conformance.md)'s RFC 4787 section for the full writeup.
 
 ## Milestones
 
@@ -612,6 +672,10 @@ is the committed, curated list of RFCs this project cares about.
 - **M11b** `CandidateGatherer` server-reflexive (`StunClientTransaction`) + relay (`TurnClient`) candidates + `ice_echo` loopback example — done
 - **M11c** RFC 8828 mDNS-obfuscated host candidates (`MdnsRegistrar`/`MdnsResolver`, `CandidateGatherer::mdns`, SDP `.local` support) — done
 - **M11d** hardening (ASan/UBSan pass) + docs + libnice interop test (`ice_nice_interop_test`, skip-if-unavailable) — done
+- **M12a** `byoio::netsim::SimNetwork` fabric -- segments, address pools, virtual clock, link impairment, NAT-less routing; `SimSocket`/`SimInterfaceEnumerator` adapters — done
+- **M12b** `NatBox` -- RFC 4787 mapping/filtering/port-assignment/mapping-refresh/hairpinning, wired into `SimNetwork`'s routing; RFC 3489 presets — done
+- **M12c** `StunClientTransaction`/`StunServerAgent` and `TurnClient`/`TurnServerAgent` driven over `SimNetwork` through real NAT configs — done
+- **M12d** full `CandidateGatherer` + `IceAgent` NAT-traversal scenario matrix (`ice_nat_sim_tests`) + docs — done
 
 ## License
 

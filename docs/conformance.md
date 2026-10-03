@@ -147,7 +147,7 @@ unit/integration tests; gaps are noted explicitly.
 | `ice-ufrag`/`ice-pwd`/`ice-lite`/`ice-mismatch`/`ice-options` SDP attributes | not covered: these are bare tokens, not part of the candidate line, and need no dedicated parser | — |
 | Full SDP document parsing (`m=`/`c=` lines, media sections) | not covered: out of scope, applications supply their own SDP layer | — |
 
-## RFC 4787 — NAT Behavioral Requirements for Unicast UDP (simulated, M12 — in progress)
+## RFC 4787 — NAT Behavioral Requirements for Unicast UDP (simulated, M12)
 
 | Feature | Section | Status | Milestone |
 | --- | --- | --- | --- |
@@ -192,6 +192,64 @@ STUN-only technique: a relay's address isn't subject to either side's mapping
 behavior at all. See `include/byoio/netsim/nat.hpp`'s file comment and
 `tests/netsim_nat_tests.cpp`'s `"the real symmetric-vs-symmetric mechanism..."`
 test case for the full derivation and a machine-checked demonstration.
+
+### M12c/M12d — protocol and full-ICE verification over the simulated fabric
+
+| Feature | Status | Milestone |
+| --- | --- | --- |
+| `StunClientTransaction`/`StunServerAgent` srflx correctness under each NAT preset; NAT'd server with no forwarded mapping is unreachable | covered | M12c |
+| `TurnClient`/`TurnServerAgent` relay candidate bypassing the client's own NAT mapping/filtering entirely (Symmetric-NAT client) | covered | M12c |
+| Full `CandidateGatherer` + `IceAgent` convergence across the scenario matrix: no-NAT control, Full/Restricted/Port-Restricted Cone, same-LAN (never touches the NAT), hairpinning on/off, double-NAT/NAT444 chains, consent freshness keeping a short-binding-timeout mapping alive, port-assignment-independent srflx correctness, and convergence over a lossy/latent/reordering-prone path | covered | M12d |
+| Symmetric-vs-symmetric NAT, no TURN: `IceAgent` reports `Failed`, not a false `Completed` or an unasserted timeout | covered | M12d |
+| Symmetric-vs-symmetric NAT, rescued by TURN: `IceAgent` reports `Completed` via relayed candidates | covered | M12d |
+
+**Finding: `CandidateGatherer`'s gathered Relay candidate isn't wired for an
+adapter to actually route checks through the TURN allocation.** `gather.hpp`
+sets a gathered Relay candidate's `base` to the *physical gathering
+interface* (matching every other candidate type it gathers), not the relayed
+address itself. That's fine for signaling (SDP only needs `address`), but it
+means a generic adapter that sends every `IceOutboundDatagram` as a plain
+`sendto()` -- which is exactly how `local` is used everywhere else in this
+codebase (see `examples/ice_echo.cpp`) -- cannot tell "this pair's local
+candidate is a Relay, send it via `TurnClient::SendTo`/`SendDataChannel`
+instead" from the datagram alone, since `local` is just the same physical
+address regardless of candidate type. Routing it as a plain send degrades
+silently to a direct UDP send that bypasses the relay's actual
+mapping/permission semantics -- under a Symmetric NAT this just doesn't work.
+`tests/ice_nat_sim_tests.cpp`'s TURN-rescue scenario works around this
+purely in the test harness: a dedicated `RelayPeer` drives its own standalone
+`TurnClient` (separate from `CandidateGatherer`) and manually bridges
+`IceAgent`'s outbound/inbound datagrams through `TurnClient::SendTo()`/
+`DataFromPeer`, constructing its Relay candidate with `base == address`
+(the RFC 8445-correct choice for a relay candidate's base) so the bridging
+condition (`out.local == relay_candidate.base`) is unambiguous. No protocol
+header needed to change for this -- see that file's header comment for the
+full reasoning. A real relay-aware production adapter would need the same
+kind of explicit bridging; `CandidateGatherer`'s relay candidates remain
+correct for signaling purposes but were never intended (per `gather.hpp`'s
+own file comment on the gatherer/agent decoupling) to make that bridging
+automatic.
+
+**Finding: an ICE check's RTO must stay comfortably below its actual round
+trip, or RFC 8445 §7.3.1.4's re-trigger can livelock it.** `checklist.hpp`'s
+`trigger()`/`pop_triggered()` restart an already-`InProgress` pair's check
+from scratch (a fresh `begin_check()`, discarding the in-flight
+`CheckClientTransaction`) whenever another copy of the peer's request arrives
+for it -- itself correct per the RFC, and documented as "IceAgent's job" in
+that header's own comment. But that restart dispatch happens at most once per
+`IceAgentConfig::ta` pacing tick, independent of the check's own `RetxPolicy`.
+Over a path whose round trip exceeds `ta` (routing through
+`tests/ice_nat_sim_tests.cpp`'s simulated TURN relay costs several "schedule
+now, deliver on the next `advance()`" hops each way -- around 120-200ms of
+virtual time even with zero configured link latency, well over the default
+50ms `ta`), each side can keep restarting the other's in-flight attempt
+before a reply ever has a chance to land, livelocking the pair indefinitely
+(observed directly: the pair sat `InProgress` for the entire 15s test
+deadline instead of ever reaching `Succeeded` or even timing out to
+`Failed`). The fix applied in that test is a larger `ta` (1s) for the
+relay-routed agents, comfortably above the relay path's round trip -- not a
+protocol-header change; this is a legitimate tuning consideration for any
+real deployment relaying ICE checks over a path with non-trivial latency.
 
 ## Optional / out of scope
 

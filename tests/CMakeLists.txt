@@ -164,3 +164,15 @@ target_link_libraries(byoio_netsim_turn_tests PRIVATE byoio::turn byoio::stun by
 target_compile_features(byoio_netsim_turn_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_netsim_turn_tests COMMAND byoio_netsim_turn_tests)
 byoio_coverage_track(byoio_netsim_turn_tests)
+
+# M12d: the full ICE NAT-traversal scenario matrix -- CandidateGatherer +
+# IceAgent, unmodified, driven over SimNetwork across the RFC 8445 scenario
+# matrix (no-NAT control, Full/Restricted/Port-Restricted Cone, the
+# symmetric-vs-symmetric MUST-fail case and its TURN-rescued MUST-succeed
+# counterpart, same-LAN/hairpinning, double-NAT/NAT444, consent freshness vs
+# binding timeout, port-assignment robustness, and a lossy/latent path).
+add_executable(byoio_ice_nat_sim_tests ice_nat_sim_tests.cpp)
+target_link_libraries(byoio_ice_nat_sim_tests PRIVATE byoio::ice byoio::turn byoio::stun byoio::netsim byoio::crypto::openssl byoio_doctest)
+target_compile_features(byoio_ice_nat_sim_tests PRIVATE cxx_std_20)
+add_test(NAME byoio_ice_nat_sim_tests COMMAND byoio_ice_nat_sim_tests)
+byoio_coverage_track(byoio_ice_nat_sim_tests)
