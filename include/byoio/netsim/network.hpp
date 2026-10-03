@@ -10,65 +10,17 @@
 // TurnClient, CandidateGatherer, IceAgent, ...) cannot tell whether the bytes
 // it's handed came from a real socket or from here.
 //
-// ---- Model ----
-// A SimNetwork is a forest of named Segments (e.g. "alice-lan", "public"),
-// each with its own address pool. A segment optionally has a *parent* segment
-// it's connected to (an uplink): `connect()` wires a plain bidirectional link
-// (impairment only, no translation); `attach_nat()` wires the same link but
-// with a NatBox (nat.hpp) rewriting/filtering traffic crossing it. A segment
-// with no parent is a tree root.
+// See README.md (this directory) for the topology model, the full two-phase
+// ascend/search-downward routing algorithm SimNetwork::send() implements
+// below, hairpinning semantics, and diagrams -- kept there instead of here so
+// it's one browsable, diagrammed narrative rather than a wall of text atop
+// the code.
 //
-// ---- Routing, precisely ----
-// Addresses are not globally meaningful once NAT is involved: the same
-// external (addr, port) a sender targets may, over the lifetime of the
-// simulation, belong to different internal hosts, and only exists as an
-// entry in one specific NatBox's mapping table (not as a registered
-// endpoint). So `send()` cannot simply look up the destination once; it
-// alternates two phases:
-//   1. *Ascend* from the sender's own segment toward the root, one hop at a
-//      time. At every segment visited (including the very first, the
-//      sender's own), attempt a *downward search* for the destination
-//      address (phase 2) before ascending further. Ascending through a
-//      NatBox calls NatBox::translate_outbound(), which rewrites the
-//      packet's apparent source and is keyed by the *original* destination
-//      address throughout (it never changes mid-ascent -- only the source
-//      does, hop by hop).
-//   2. *Search downward* from a given segment S for a given (possibly
-//      already partially NAT-translated) address A: if A is a real bound
-//      endpoint on S, found. Otherwise, for every child segment of S, if
-//      that child has a NatBox, ask it (read-only) whether it currently
-//      owns A as a live external mapping (NatBox::peek_internal()); if so,
-//      recurse the search into that child with A replaced by the mapping's
-//      internal address. A plain (NAT-less) child is searched directly with
-//      A unchanged. This recursion is what finds a peer behind a *different*
-//      NAT sharing an ancestor segment, a server sitting directly on an
-//      ancestor segment, and -- recursing through more than one level -- a
-//      double-NAT/NAT444 chain, all via the same logic.
-// Once a downward search succeeds, the resulting top-down chain of NatBox
-// hops is walked again applying *filtering* (NatBox::permits()) against the
-// single apparent-source address the ascent phase computed (a NAT only ever
-// rewrites a packet's source on the way *out* through its own boundary, so
-// that address does not change again while descending through other NATs
-// further down the tree -- this is also why only one filtering pass, not a
-// second translation pass, happens on the way down). Any hop's filter
-// rejecting the packet drops it entirely; passing every hop commits each
-// one's NatBox::note_inbound_accepted() (for mapping_refresh) and schedules
-// delivery with the combined latency/jitter of every edge crossed, in either
-// direction.
-//
-// Hairpinning (NatBox::config().hairpinning): ascending through a NAT with
-// hairpinning *disabled* excludes that same child segment as a downward-
-// search candidate on the very next search -- without this, the algorithm
-// above would always find a packet addressed to one's own NAT's sibling
-// internal host (that's exactly how a hairpin-*capable* NAT behaves), which
-// is correct only when hairpinning is actually enabled.
-//
-// ---- Virtual clock ----
-// `now()` only ever changes via `advance(Duration)`/`advance_to(TimePoint)`,
-// never real wall time -- the same fake-clock idiom already used by
-// StunClientTransaction::now()/TurnClient::now() in this codebase's existing
-// tests, just centralized once per simulated network instead of duplicated
-// per protocol object.
+// Virtual clock: now() only ever changes via advance(Duration)/
+// advance_to(TimePoint), never real wall time -- the same fake-clock idiom
+// already used by StunClientTransaction::now()/TurnClient::now(), just
+// centralized once per simulated network instead of duplicated per protocol
+// object.
 #pragma once
 
 #include <algorithm>
@@ -157,7 +109,7 @@ public:
     }
 
     // Wires `child`'s uplink to `parent` with the given (bidirectional)
-    // impairment and no address translation at all (see the file comment).
+    // impairment and no address translation at all (see README.md).
     void connect(SegmentId child, SegmentId parent, LinkConfig link = {}) {
         segments_[child].parent = parent;
         segments_[child].link_to_parent = link;
@@ -228,8 +180,8 @@ public:
     // Enqueues `data` from endpoint `from` toward `to`. Silently drops if `to`
     // cannot be resolved to a live endpoint (unroutable: no such host, or a
     // NAT's filtering policy rejects it) -- exactly as a real network would,
-    // with no error surfaced to the sender (matches UDP). See the file
-    // comment for the full two-phase (ascend + downward-search) algorithm.
+    // with no error surfaced to the sender (matches UDP). See README.md for
+    // the full two-phase (ascend + downward-search) algorithm and a diagram.
     void send(EndpointId from, const TransportAddress& to, ByteSpan data) {
         TransportAddress apparent_src = *endpoints_[from].address;
         const TransportAddress original_dest = to;
@@ -333,7 +285,7 @@ private:
     // real bound endpoint on `seg` itself; otherwise recurses into every
     // child of `seg`, consulting that child's NatBox (if any) to translate
     // `addr` first. `excluded_child`, when set, skips that one child outright
-    // (the hairpin-disabled case -- see the file comment). Returns the found
+    // (the hairpin-disabled case -- see README.md). Returns the found
     // endpoint plus the top-down chain of hops crossed to reach it.
     [[nodiscard]] std::optional<std::pair<EndpointId, std::vector<DownwardStep>>> search_downward(
         SegmentId seg, const TransportAddress& addr,

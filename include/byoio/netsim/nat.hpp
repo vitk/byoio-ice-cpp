@@ -21,27 +21,11 @@
 // unusual real-world-observed ones RFC 4787 explicitly anticipates (e.g.
 // symmetric mapping with endpoint-independent filtering).
 //
-// ---- The actual symmetric-vs-symmetric NAT traversal failure, precisely ----
-// It's tempting to describe "symmetric NAT breaks ICE" as "the peer's check
-// arrives at an external port with no mapping at all". That's not quite
-// right, and getting it right here matters for correctness: the destination
-// peer *does* usually have a live mapping at the port being targeted (that's
-// exactly the port its STUN Binding request created, which is still live).
-// NatBox::peek_internal() (mapping lookup) therefore typically *succeeds*.
-// What actually fails is NatBox::permits() (filtering): because the
-// *sender's own* NAT also has Address-and-Port-Dependent mapping, it assigns
-// a *different* external (addr, port) for this new destination than it used
-// for its own STUN gathering -- so the apparent source the receiver's NAT
-// sees was never recorded as a destination the receiver's own mapping had
-// previously sent to, and Address-and-Port-Dependent filtering rejects it.
-// It's the combination -- sender's mapping changes per-destination, and
-// receiver's filtering demands an exact previously-seen match -- that
-// breaks connectivity, not a bare absence of any mapping. (A standalone
-// "no mapping at all" failure is also modeled, and does occur, e.g. sending
-// to a stale/expired or entirely made-up port -- but it isn't the mechanism
-// behind the classic symmetric-vs-symmetric ICE failure.) See network.hpp's
-// SimNetwork::send() for how peek_internal()/permits() are actually used
-// together while walking the topology.
+// See README.md (this directory), "Finding: the precise symmetric-vs-
+// symmetric mechanism", for why the common "the peer's check arrives at a
+// port with no mapping at all" explanation of the classic symmetric-vs-
+// symmetric ICE failure is imprecise -- and what NatBox::peek_internal() /
+// NatBox::permits() actually do about it, together with SimNetwork::send().
 #pragma once
 
 #include <algorithm>
@@ -141,8 +125,8 @@ namespace NatPresets {
 }
 
 // "Symmetric": a fresh external mapping per destination (addr, port), and
-// only that exact destination may use it -- see the file comment for
-// precisely why this is the combination that breaks unassisted ICE.
+// only that exact destination may use it -- see README.md for precisely why
+// this is the combination that breaks unassisted ICE.
 [[nodiscard]] inline NatBoxConfig symmetric() {
     NatBoxConfig cfg;
     cfg.mapping = MappingBehavior::AddressAndPortDependent;
