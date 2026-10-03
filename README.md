@@ -674,6 +674,27 @@ If coturn is not reachable the test skips (ctest exit 77). Override the endpoint
 and credentials via `BYOIO_COTURN_HOST`, `BYOIO_COTURN_PORT`, `BYOIO_COTURN_USER`,
 `BYOIO_COTURN_PASS`, and `BYOIO_COTURN_REALM`.
 
+**If a system-wide coturn is already running on the default port (3478)** without
+`--allow-loopback-peers`, `turn_coturn_test` will *not* skip -- it reaches a real
+server, so it runs and fails instead (the test only skips when coturn is entirely
+unreachable). Observed failure modes against a restrictive default instance:
+
+- `got TURN error code 403: Forbidden IP` on the very first Allocate -- the
+  server's policy rejects loopback allocations outright.
+- A timeout waiting for `PermissionOk` after a successful Allocate -- a coturn
+  that allocates for loopback clients but still blocks `CreatePermission` to a
+  loopback peer (the CVE-2020-26262 mitigation; the predecessor to outright
+  rejecting the allocation).
+
+Both are the external coturn daemon's own access-control policy, not a defect in
+this library. Confirmed by running the dedicated `--allow-loopback-peers`
+instance above on an alternate port and pointing the test at it with
+`BYOIO_COTURN_PORT=13478`: the full Allocate/CreatePermission/ChannelBind/
+Data/Refresh/Delete lifecycle passes in milliseconds. If `ctest -R
+turn_coturn_test` fails on a given machine, start the dedicated instance and
+re-run with `BYOIO_COTURN_PORT` (and `BYOIO_COTURN_HOST` if remote) pointed at
+it, rather than treating the failure as a library regression.
+
 ### RFC reference tooling
 
 `tools/rfc_tool.py` fetches the IETF's own plaintext RFCs into a local,
