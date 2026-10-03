@@ -124,3 +124,12 @@ target_link_libraries(byoio_ice_mdns_tests PRIVATE byoio::ice byoio_doctest)
 target_compile_features(byoio_ice_mdns_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_ice_mdns_tests COMMAND byoio_ice_mdns_tests)
 byoio_coverage_track(byoio_ice_mdns_tests)
+
+# M12a: byoio::netsim fabric -- segments, address pools, endpoints, virtual
+# clock, link impairment, multi-segment routing (no NAT translation yet; that
+# lands in M12b). No crypto/protocol dependency, only byoio::core.
+add_executable(byoio_netsim_network_tests netsim_network_tests.cpp)
+target_link_libraries(byoio_netsim_network_tests PRIVATE byoio::netsim byoio_doctest)
+target_compile_features(byoio_netsim_network_tests PRIVATE cxx_std_20)
+add_test(NAME byoio_netsim_network_tests COMMAND byoio_netsim_network_tests)
+byoio_coverage_track(byoio_netsim_network_tests)
