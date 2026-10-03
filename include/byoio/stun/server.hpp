@@ -24,6 +24,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -118,9 +119,13 @@ public:
         const auto& req = r.value();
         // Only Request class is processed by a server.
         if (req.cls != MsgClass::Request) return {};
-        // Retransmission idempotency: if we've seen this txn id recently,
-        // re-send the cached response (RFC 8489 §6.3.1).
-        auto cached = txn_cache_.find(req.txn_id);
+        // Retransmission idempotency: if we've seen this (source, txn id) pair
+        // recently, re-send the cached response (RFC 8489 §6.3.1). Keying by
+        // txn id *and* source -- not txn id alone -- matters: two different
+        // clients whose transaction ids happen to collide must never receive
+        // each other's cached response (which could leak the first client's
+        // XOR-MAPPED-ADDRESS, among other things).
+        auto cached = txn_cache_.find({dg.from, req.txn_id});
         if (cached != txn_cache_.end()) {
             outbound_.push_back(ServerOutbound{dg.from, cached->second.response});
             return {};
@@ -132,7 +137,7 @@ public:
     result<void, Error> handle_event(std::monostate) { return {}; }
 
     result<void, Error> handle_timeout(TimePoint now) {
-        // Evict expired transaction-id cache entries (older than 40s).
+        // Evict expired (source, txn id) cache entries (older than 40s).
         for (auto it = txn_cache_.begin(); it != txn_cache_.end();) {
             if (now >= it->second.expiry) {
                 it = txn_cache_.erase(it);
@@ -273,8 +278,9 @@ private:
                 }
             }
         }
-        // Cache for retransmission idempotency (40s, RFC 8489 §6.3.1).
-        txn_cache_[req.txn_id] = {enc, now() + std::chrono::seconds(40)};
+        // Cache for retransmission idempotency (40s, RFC 8489 §6.3.1), keyed
+        // by (source, txn id) -- see the lookup in handle_read() for why.
+        txn_cache_[{src, req.txn_id}] = {enc, now() + std::chrono::seconds(40)};
         enqueue(src, enc);
         return {};
     }
@@ -363,7 +369,9 @@ private:
     CredentialPolicy* creds_ = nullptr;
     std::string default_realm_{"example.org"};
     std::string nonce_{"nonce-abc"};
-    std::map<TxnId, CacheEntry> txn_cache_;
+    // Keyed by (source, txn id), not txn id alone -- see send_response()/
+    // handle_read() for why.
+    std::map<std::pair<TransportAddress, TxnId>, CacheEntry> txn_cache_;
     std::map<std::uint16_t,
              std::function<std::optional<StunMessage>(const StunMessage&, TransportAddress)>>
         handlers_;

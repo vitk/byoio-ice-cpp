@@ -373,9 +373,19 @@ TEST_SUITE("MESSAGE-INTEGRITY / FINGERPRINT error paths") {
                    to_span(stun_msg_with_attr(kAttrMessageIntegritySha256, zbytes(0))),
                    to_span(key), crypto)
                    .has_value());
-        // alen=3 -> digest_len < 4.
+        // alen=3 -> digest_len < 16 (RFC 8489 §14.6 minimum).
         CHECK(!verify_message_integrity_sha256(
                    to_span(stun_msg_with_attr(kAttrMessageIntegritySha256, zbytes(3))),
+                   to_span(key), crypto)
+                   .has_value());
+        // alen=15 -> just below the 16-byte minimum.
+        CHECK(!verify_message_integrity_sha256(
+                   to_span(stun_msg_with_attr(kAttrMessageIntegritySha256, zbytes(15))),
+                   to_span(key), crypto)
+                   .has_value());
+        // alen=17 -> within 16..32 but not a multiple of 4.
+        CHECK(!verify_message_integrity_sha256(
+                   to_span(stun_msg_with_attr(kAttrMessageIntegritySha256, zbytes(17))),
                    to_span(key), crypto)
                    .has_value());
         // alen=36 -> digest_len > 32.
@@ -396,6 +406,14 @@ TEST_SUITE("MESSAGE-INTEGRITY / FINGERPRINT error paths") {
         auto good = minimal_stun();
         CHECK(!add_message_integrity_sha256(good, to_span(key), crypto, 3).has_value());
         CHECK(!add_message_integrity_sha256(good, to_span(key), crypto, 33).has_value());
+        // RFC 8489 §14.6: below the 16-byte minimum, and not a multiple of 4.
+        CHECK(!add_message_integrity_sha256(good, to_span(key), crypto, 15).has_value());
+        CHECK(!add_message_integrity_sha256(good, to_span(key), crypto, 17).has_value());
+        // The permitted lengths (16/20/24/28/32) all succeed.
+        for (std::size_t len : {16, 20, 24, 28, 32}) {
+            auto buf = minimal_stun();
+            CHECK(add_message_integrity_sha256(buf, to_span(key), crypto, len).has_value());
+        }
         Bytes short_buf = zbytes(10);
         CHECK(!add_message_integrity_sha256(short_buf, to_span(key), crypto, 32).has_value());
     }
@@ -420,6 +438,11 @@ TEST_SUITE("STUN attribute decode size guards") {
         CHECK(!decode(to_span(stun_msg_with_attr(kAttrMessageIntegritySha256, zbytes(2))))
                    .has_value());
         CHECK(!decode(to_span(stun_msg_with_attr(kAttrMessageIntegritySha256, zbytes(36))))
+                   .has_value());
+        // RFC 8489 §14.6: below the 16-byte minimum, and not a multiple of 4.
+        CHECK(!decode(to_span(stun_msg_with_attr(kAttrMessageIntegritySha256, zbytes(15))))
+                   .has_value());
+        CHECK(!decode(to_span(stun_msg_with_attr(kAttrMessageIntegritySha256, zbytes(17))))
                    .has_value());
     }
     TEST_CASE("ERROR-CODE too short -> error") {

@@ -29,6 +29,7 @@
 #include <deque>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -163,6 +164,19 @@ public:
             addr =
                 TransportAddress::ipv4(seg.pool.allocate_host().octets, seg.pool.allocate_port());
         }
+        // Reject (rather than silently steal) an address already owned by a
+        // different live endpoint -- a real bind() on an in-use address fails
+        // too, and the alternative (overwriting address_table_[addr] below)
+        // would misroute all future traffic meant for the original owner.
+        if (auto existing = address_table_.find(addr);
+            existing != address_table_.end() && existing->second != id) {
+            throw std::invalid_argument("SimNetwork::bind: address already in use");
+        }
+        // Rebinding this endpoint to a new address must drop its old route, or
+        // the old address would keep delivering to it indefinitely.
+        if (endpoints_[id].address && *endpoints_[id].address != addr) {
+            address_table_.erase(*endpoints_[id].address);
+        }
         endpoints_[id].address = addr;
         address_table_[addr] = id;
         return addr;
@@ -183,7 +197,11 @@ public:
     // with no error surfaced to the sender (matches UDP). See README.md for
     // the full two-phase (ascend + downward-search) algorithm and a diagram.
     void send(EndpointId from, const TransportAddress& to, ByteSpan data) {
-        TransportAddress apparent_src = *endpoints_[from].address;
+        // .value() rather than operator*: calling send() before bind() is a
+        // precondition violation that should throw a clear
+        // std::bad_optional_access, not silently read an engaged-looking but
+        // unset optional (UB).
+        TransportAddress apparent_src = endpoints_[from].address.value();
         const TransportAddress original_dest = to;
         SegmentId current_seg = endpoints_[from].segment;
         std::vector<const LinkConfig*> impairment;

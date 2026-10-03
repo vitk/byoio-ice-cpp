@@ -357,6 +357,9 @@ Build once, install, then consume from any CMake or pkg-config-based project -- 
   `CryptoProvider`-concept type instead (see
   [`include/byoio/crypto/README.md`](include/byoio/crypto/README.md)) if you want to
   avoid an OpenSSL dependency altogether.
+  - Requires `-DBYOIO_BUILD_TESTS=OFF`: every test target links `byoio::crypto::openssl`
+    directly, so configuring `BYOIO_CRYPTO=none` with tests on (the default) fails fast
+    with an explicit error rather than a cryptic missing-target one.
 
 ## Usage
 

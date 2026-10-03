@@ -89,7 +89,7 @@ struct MsgIntegrity {
     bool operator==(const MsgIntegrity&) const = default;
 };
 struct MsgIntegritySha256 {
-    std::vector<std::byte> mac;  // 4..32 bytes
+    std::vector<std::byte> mac;  // 16..32 bytes, a multiple of 4 (RFC 8489 §14.6)
     bool operator==(const MsgIntegritySha256&) const = default;
 };
 struct Fingerprint {
@@ -204,7 +204,8 @@ inline result<AttrValue, Error> decode_attr_value(std::uint16_t type, ByteSpan v
             return m;
         }
         case kAttrMessageIntegritySha256: {
-            if (val.size() < 4 || val.size() > 32) {
+            // RFC 8489 §14.6: 16..32 bytes, a multiple of 4.
+            if (val.size() < 16 || val.size() > 32 || val.size() % 4 != 0) {
                 return Error{ErrorCategory::Parse, 0,
                              "MESSAGE-INTEGRITY-SHA256 length out of range"};
             }

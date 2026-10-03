@@ -46,13 +46,18 @@ public:
     ~SimSocket() { close(); }
     SimSocket(const SimSocket&) = delete;
     SimSocket& operator=(const SimSocket&) = delete;
-    SimSocket(SimSocket&& o) noexcept : net_(o.net_), id_(o.id_) { o.net_ = nullptr; }
+    SimSocket(SimSocket&& o) noexcept : net_(o.net_), id_(o.id_), local_(o.local_) {
+        o.net_ = nullptr;
+        o.local_.reset();
+    }
     SimSocket& operator=(SimSocket&& o) noexcept {
         if (this != &o) {
             close();
             net_ = o.net_;
             id_ = o.id_;
+            local_ = o.local_;
             o.net_ = nullptr;
+            o.local_.reset();
         }
         return *this;
     }

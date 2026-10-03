@@ -330,6 +330,15 @@ private:
         return peer.family != relayed.family;
     }
 
+    // RFC 8656 §9: permissions are installed per peer *IP address*, independent
+    // of port -- a permission for 203.0.113.5:1 also covers 203.0.113.5:2.
+    // `Allocation::permissions` is therefore keyed by this port-zeroed form,
+    // never the literal peer address a request/indication carried.
+    static TransportAddress permission_key(TransportAddress peer) noexcept {
+        peer.port = 0;
+        return peer;
+    }
+
     static bool req_had_integrity(const TurnMessage& m) noexcept {
         for (const auto& a : m.attrs) {
             if (a.type == kAttrMessageIntegrity) return true;
@@ -549,7 +558,8 @@ private:
             return send_error(req, src, kErrPeerAddressFamilyMismatch,
                               "Peer Address Family Mismatch");
         }
-        it->second.permissions[peer] = now() + std::chrono::seconds(permission_lifetime_);
+        it->second.permissions[permission_key(peer)] =
+            now() + std::chrono::seconds(permission_lifetime_);
         emit_action(act(ServerAction::Kind::InstallPermission, src, it->second.relayed, peer));
         TurnMessage resp;
         resp.method = kMethodCreatePermission;
@@ -590,7 +600,8 @@ private:
         }
         it->second.channels[channel] = {peer, now() + std::chrono::seconds(channel_lifetime_)};
         // ChannelBind also installs/refreshes a permission for the peer (RFC 8656 §12.2).
-        it->second.permissions[peer] = now() + std::chrono::seconds(permission_lifetime_);
+        it->second.permissions[permission_key(peer)] =
+            now() + std::chrono::seconds(permission_lifetime_);
         emit_action(act(ServerAction::Kind::BindChannel, src, it->second.relayed, peer, channel));
         TurnMessage resp;
         resp.method = kMethodChannelBind;
@@ -620,7 +631,7 @@ private:
         }
         if (!got_peer || data.empty()) return {};
         // RFC 8656 §11.1: relay only if a permission is installed for the peer.
-        if (it->second.permissions.count(peer) == 0) return {};
+        if (it->second.permissions.count(permission_key(peer)) == 0) return {};
         emit_action(act(ServerAction::Kind::SendToPeer, src, it->second.relayed, peer, 0, 0,
                         std::move(data)));
         return {};
@@ -698,7 +709,7 @@ private:
                     }
                 }
                 // Otherwise, if a permission exists -> forward as a Data indication.
-                if (alloc.permissions.count(peer) != 0) {
+                if (alloc.permissions.count(permission_key(peer)) != 0) {
                     TurnMessage ind;
                     ind.method = kMethodData;
                     ind.cls = MsgClass::Indication;
@@ -718,7 +729,10 @@ private:
         for (auto& [client, alloc] : allocations_) {
             if (alloc.relayed == relayed) {
                 // Relay the ICMP error only if a permission or channel exists.
-                if (alloc.permissions.count(peer) == 0 && !has_channel_for(alloc, peer)) return {};
+                if (alloc.permissions.count(permission_key(peer)) == 0 &&
+                    !has_channel_for(alloc, peer)) {
+                    return {};
+                }
                 TurnMessage ind;
                 ind.method = kMethodData;
                 ind.cls = MsgClass::Indication;

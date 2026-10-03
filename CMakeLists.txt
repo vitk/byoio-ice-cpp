@@ -18,6 +18,22 @@ option(BYOIO_BUILD_FUZZ "Build fuzz targets (M5, Clang only)" OFF)
 option(BYOIO_SANITIZERS "Build with Address+Undefined sanitizers" OFF)
 option(BYOIO_COVERAGE "Build with code coverage instrumentation" OFF)
 set(BYOIO_CRYPTO "openssl" CACHE STRING "Crypto backend: openssl|none")
+set_property(CACHE BYOIO_CRYPTO PROPERTY STRINGS openssl none)
+if(NOT BYOIO_CRYPTO STREQUAL "openssl" AND NOT BYOIO_CRYPTO STREQUAL "none")
+    message(FATAL_ERROR "BYOIO_CRYPTO must be 'openssl' or 'none' (got '${BYOIO_CRYPTO}')")
+endif()
+# Every test target in tests/CMakeLists.txt links byoio::crypto::openssl
+# directly (it only exists when BYOIO_CRYPTO=openssl), so BYOIO_BUILD_TESTS=ON
+# (the default) with any other backend fails configure deep inside that
+# subdirectory with a cryptic "target not found" error. Catch it here instead,
+# with an actionable message, rather than splitting every test target into
+# backend-conditional variants.
+if(BYOIO_BUILD_TESTS AND NOT BYOIO_CRYPTO STREQUAL "openssl")
+    message(FATAL_ERROR
+        "BYOIO_BUILD_TESTS=ON requires BYOIO_CRYPTO=openssl (every test target links "
+        "byoio::crypto::openssl). Configure with -DBYOIO_BUILD_TESTS=OFF to build with "
+        "BYOIO_CRYPTO=${BYOIO_CRYPTO} -- see README.md's \"Using this as a dependency\".")
+endif()
 
 # ---- Warning flags ----
 if(BYOIO_WARNINGS_AS_ERRORS)
@@ -178,6 +194,28 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/byoioConfig.cmake
               ${CMAKE_CURRENT_BINARY_DIR}/byoioConfigVersion.cmake
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/byoio)
 
+# Backend-conditional Libs/Requires.private: a `none`-backend build never
+# builds byoio::crypto::openssl, so the .pc must not claim it either (a
+# codec-only consumer linking against it would otherwise fail with
+# "cannot find -lbyoio_openssl_crypto"). The OpenSSL dependency itself is
+# expressed via Requires.private (pulled into static-linking consumers
+# through that package), so Libs.private need not repeat -lbyoio_openssl_crypto.
+if(BYOIO_CRYPTO STREQUAL "openssl")
+    set(BYOIO_PC_LIBS_EXTRA " -lbyoio_openssl_crypto")
+    set(BYOIO_PC_REQUIRES_PRIVATE_LINE "Requires.private: openssl")
+else()
+    set(BYOIO_PC_LIBS_EXTRA "")
+    set(BYOIO_PC_REQUIRES_PRIVATE_LINE "")
+endif()
+# Relocatable prefix: compute the installed .pc's directory's path back up to
+# the install prefix, so `prefix=${pcfiledir}/<relative>` resolves correctly
+# via pkg-config's own pcfiledir variable even if the tree is installed with
+# `cmake --install --prefix <other>` (overriding the configure-time prefix)
+# or moved after install, rather than baking in a configure-time-only absolute
+# path.
+file(RELATIVE_PATH BYOIO_PC_PREFIX_RELATIVE
+     "${CMAKE_INSTALL_FULL_LIBDIR}/pkgconfig"
+     "${CMAKE_INSTALL_PREFIX}")
 configure_file(cmake/byoio.pc.in byoio.pc @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/byoio.pc
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)

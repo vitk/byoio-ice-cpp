@@ -2,7 +2,9 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <utility>
 
 #include "byoio/core/bytes.hpp"
 #include "byoio/core/transport_address.hpp"
@@ -281,5 +283,107 @@ TEST_SUITE("SimNetwork: link impairment determinism (M12a)") {
         // Must have arrived well after latency + max jitter.
         net.advance(std::chrono::milliseconds(30));
         CHECK(srv.recvfrom().has_value());
+    }
+}
+
+TEST_SUITE("SimSocket: move semantics preserve the bound address") {
+    TEST_CASE("move-construct after bind() still reports the correct local_addr() and routes") {
+        SimNetwork net;
+        const SegmentId lan = net.add_segment("lan", Ipv4{{192, 168, 1, 0}});
+        SimSocket a{net, lan};
+        SimSocket peer{net, lan};
+        const auto addr_a = a.bind();
+        const auto addr_peer = peer.bind();
+
+        SimSocket moved{std::move(a)};
+        CHECK(moved.local_addr() == addr_a);
+
+        // The moved-to object still owns the endpoint and can send/receive.
+        moved.sendto(addr_peer, to_span(msg("hi")));
+        net.advance(std::chrono::milliseconds(0));
+        auto received = peer.recvfrom();
+        REQUIRE(received.has_value());
+        CHECK(received->first == addr_a);
+
+        peer.sendto(addr_a, to_span(msg("reply")));
+        net.advance(std::chrono::milliseconds(0));
+        CHECK(moved.recvfrom().has_value());
+    }
+
+    TEST_CASE("move-assign over an already-bound destination adopts the source's address") {
+        SimNetwork net;
+        const SegmentId lan = net.add_segment("lan", Ipv4{{192, 168, 1, 0}});
+        SimSocket a{net, lan};
+        SimSocket b{net, lan};
+        SimSocket peer{net, lan};
+        const auto addr_a = a.bind();
+        b.bind();  // b's own (different) address, about to be discarded
+        const auto addr_peer = peer.bind();
+
+        b = std::move(a);
+        CHECK(b.local_addr() == addr_a);
+
+        b.sendto(addr_peer, to_span(msg("from-b")));
+        net.advance(std::chrono::milliseconds(0));
+        auto received = peer.recvfrom();
+        REQUIRE(received.has_value());
+        CHECK(received->first == addr_a);
+    }
+}
+
+TEST_SUITE("SimNetwork: bind/rebind address-table correctness") {
+    TEST_CASE("binding an address already owned by a different live endpoint throws") {
+        SimNetwork net;
+        const SegmentId lan = net.add_segment("lan", Ipv4{{192, 168, 1, 0}});
+        SimSocket a{net, lan};
+        SimSocket b{net, lan};
+        const auto addr_a = a.bind();
+        CHECK_THROWS_AS(b.bind(addr_a), std::invalid_argument);
+    }
+
+    TEST_CASE("closing a non-colliding second binder does not remove the first's route") {
+        SimNetwork net;
+        const SegmentId lan = net.add_segment("lan", Ipv4{{192, 168, 1, 0}});
+        SimSocket a{net, lan};
+        const auto addr_a = a.bind();
+        {
+            SimSocket b{net, lan};
+            b.bind();  // a distinct, auto-allocated address
+        }  // b destroyed here
+
+        SimSocket peer{net, lan};
+        peer.bind();
+        peer.sendto(addr_a, to_span(msg("still-here")));
+        net.advance(std::chrono::milliseconds(0));
+        CHECK(a.recvfrom().has_value());
+    }
+
+    TEST_CASE("rebinding one endpoint to a new address stops the old address from routing to it") {
+        SimNetwork net;
+        const SegmentId lan = net.add_segment("lan", Ipv4{{192, 168, 1, 0}});
+        SimSocket a{net, lan};
+        SimSocket peer{net, lan};
+        const auto old_addr = a.bind();
+        peer.bind();
+
+        const auto new_addr = a.bind(TransportAddress::ipv4({192, 168, 1, 99}, 12345));
+        CHECK(new_addr != old_addr);
+
+        peer.sendto(old_addr, to_span(msg("to-old-address")));
+        net.advance(std::chrono::milliseconds(0));
+        CHECK(!a.recvfrom().has_value());  // the old route is gone
+
+        peer.sendto(new_addr, to_span(msg("to-new-address")));
+        net.advance(std::chrono::milliseconds(0));
+        CHECK(a.recvfrom().has_value());
+    }
+
+    TEST_CASE("send() before bind() throws instead of invoking undefined behavior") {
+        SimNetwork net;
+        const SegmentId lan = net.add_segment("lan", Ipv4{{192, 168, 1, 0}});
+        SimSocket a{net, lan};
+        SimSocket peer{net, lan};
+        const auto addr_peer = peer.bind();
+        CHECK_THROWS_AS(a.sendto(addr_peer, to_span(msg("too-early"))), std::bad_optional_access);
     }
 }
