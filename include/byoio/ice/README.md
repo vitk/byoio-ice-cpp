@@ -1,0 +1,231 @@
+# byoio::ice
+
+A sans-IO implementation of ICE (RFC 8445): the candidate model and
+priority math, pairing/pruning, the `Checklist` scheduler (frozen
+algorithm + triggered checks), connectivity-check messages, `IceAgent`
+(the orchestration layer -- Ta pacing, nomination, role conflict, trickle,
+ICE-lite, consent freshness, restart), `CandidateGatherer`, RFC 8828 mDNS,
+and RFC 8839 SDP candidate-attribute strings. This is the top of the
+dependency stack: it composes `byoio::stun` (connectivity checks are plain
+STUN Binding messages) and `byoio::turn` (relay candidates, via
+`CandidateGatherer`) rather than reimplementing either.
+
+## Files in this directory
+
+| File | Contents |
+| --- | --- |
+| `candidate.hpp` | `Candidate`, `CandidateType`, the §5.1.2.1 priority formula, `FoundationTable` |
+| `candidate_pair.hpp` | `CandidatePair`, `CandidatePairState`, `IceRole`, the §6.1.2.3 pair-priority formula |
+| `checklist.hpp` | `form_pairs()`/`prune_pairs()` (§6.1.2.2/.4) and the stateful `Checklist` scheduler (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks) |
+| `check.hpp` | Connectivity-check message building/parsing (§7.1-§7.3) and role-conflict resolution (§7.3.1.1) -- stateless, one message at a time |
+| `check_transaction.hpp` | `CheckClientTransaction`: one pair's check, with retransmission (client side only -- the server side is stateless, see `check.hpp`) |
+| `agent.hpp` | `IceAgent`: the orchestration layer wiring everything above into one `Protocol` |
+| `gather.hpp` | `CandidateGatherer`: host/srflx/relay candidate gathering, decoupled from `IceAgent` |
+| `mdns.hpp` | RFC 8828 `MdnsRegistrar`/`MdnsResolver` adapter concepts + `generate_mdns_name()` |
+| `sdp_candidate.hpp` | RFC 8839 §5.1 `a=candidate:...` string parse/format |
+
+New STUN attributes ICE needs (PRIORITY, USE-CANDIDATE, ICE-CONTROLLED,
+ICE-CONTROLLING) live in `byoio/stun/attr.hpp` alongside the existing STUN
+attributes, since a connectivity check is just a STUN Binding message with
+a few extra attributes -- there's no separate ICE message format.
+
+## The `Checklist` scheduler
+
+RFC 8445 §6.1.4's frozen algorithm groups pairs by foundation: only the
+highest-priority pair in each foundation group starts `Waiting`; the rest
+start `Frozen` until a same-foundation pair succeeds. `next_check()`
+prefers the triggered-check queue, then the highest-priority `Waiting`
+pair, then falls back to unfreezing the highest-priority `Frozen` one:
+
+```mermaid
+stateDiagram-v2
+    [*] --> Frozen: lower priority in its foundation group
+    [*] --> Waiting: highest priority in its foundation group
+    Frozen --> Waiting: unfreeze_same_foundation()<br/>(a same-foundation pair succeeded)
+    Waiting --> InProgress: next_check() dispatches it
+    Frozen --> InProgress: next_check() Frozen fallback<br/>(no Waiting pair left)
+    InProgress --> Succeeded: response received
+    InProgress --> Failed: error response or timeout
+```
+
+**A re-triggered `InProgress` pair restarts its check from scratch**, not
+shown as a state transition above since the `CandidatePairState` doesn't
+change: RFC 8445 §7.3.1.4 has the *receiving* side re-queue a pair into the
+triggered-check list whenever another copy of the peer's request arrives
+for it, and `Checklist::trigger()`/`pop_triggered()` dispatch that as a
+fresh `begin_check()` -- discarding whatever the in-flight
+`CheckClientTransaction` had already done. This is correct per the RFC, but
+it means a check's own RTO must stay comfortably below its actual round
+trip, or both sides can keep resetting each other's attempt before a reply
+ever lands; see [`docs/conformance.md`](../../../docs/conformance.md)'s
+RFC 4787 section for a livelock this caused in practice when routing
+checks through a simulated TURN relay.
+
+## `IceAgent` orchestration
+
+`IceAgent` drives the whole session: it dispatches checks at a fixed pace
+(`IceAgentConfig::ta`, default 50ms), answers the peer's inbound checks,
+learns peer-reflexive candidates from unrecognized senders, detects and
+repairs role conflicts, and declares `Nominated`/`Completed`/`Failed`:
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant Agent as IceAgent
+    participant Peer as Remote peer (via adapter)
+
+    App->>Agent: add_local_candidate / add_remote_candidate (repeat)
+    App->>Agent: handle_write(start_ice_checks())
+    loop every Ta (default 50ms)
+        Agent->>Agent: next_check() or next_triggered_check()
+        Agent->>Peer: Binding Request (CheckClientTransaction)
+        Peer-->>Agent: Success, Role Conflict, or timeout
+    end
+    Agent->>App: poll_read yields Nominated{component, local, remote}
+    Agent->>App: poll_read yields Completed
+```
+
+The controlling side nominates the highest-priority `Succeeded` pair per
+component once it has one (`maybe_nominate()`, RFC 8445 §8.1.1); the
+controlled side instead learns nomination from the peer's request carrying
+USE-CANDIDATE (§7.3.1.5). `maybe_conclude()` only ever reports
+`Completed`/`Failed` once every active check has resolved one way or
+another -- an in-flight nomination check doesn't change a pair's
+`CandidatePairState` (it's already `Succeeded`), so the checklist can't
+otherwise tell "waiting on a nomination response" apart from "nothing left
+to try".
+
+## `IceAgentConfig` knobs
+
+### Trickle ICE (RFC 8838)
+
+When `trickle = true`, `add_local_candidate()`/`add_remote_candidate()`
+keep working *after* `Start()`: each new candidate is paired against every
+already-known candidate on the other side (reusing `form_pairs()` for the
+single-candidate case) and inserted as `Waiting`. A redundant new pair
+(same local base + remote address as an existing one) is pruned against
+the existing pair, favoring priority -- except a pair with a live check
+(`InProgress`) or already `Succeeded` is never displaced, a conservative
+simplification of RFC 8838 §10's full pruning rule that avoids invalidating
+in-flight/validated work. `local_candidates_done()`/
+`remote_candidates_done()` mark each side's candidate generation complete
+(§13/§14); `Failed` is only declared once both sides are done *and*
+nothing is left to try, so a still-trickling session isn't misdiagnosed as
+failed. When `trickle` is unset (the default), `Start()` marks both sides
+done immediately, matching plain one-shot ICE.
+
+### ICE-lite (RFC 8445 §4.2/§8.2.1)
+
+When `lite = true`, the agent is forced to the `Controlled` role (a lite
+agent never controls) and never self-initiates an ordinary check --
+`handle_timeout()` only ever dispatches `Checklist::next_triggered_check()`
+(never the Waiting/Frozen fallback), and `maybe_nominate()` is already a
+no-op for a Controlled role. It still answers inbound checks and performs
+the resulting triggered check back to the peer exactly like a full agent
+(§7.3.1.4 applies regardless of lite status). `add_local_candidate()`
+rejects any candidate that isn't `Host` (a lite agent MUST NOT gather
+srflx/relay candidates). The rare "both agents are lite" case (§8.2.2: no
+checks at all, just pick the highest-priority pair) is out of scope.
+
+### Consent freshness (RFC 7675)
+
+When `consent = true` (and the agent isn't lite -- §1 exempts lite agents,
+which only ever answer), each component's nominated pair gets a periodic
+STUN Binding request once ICE concludes (reusing `check.hpp`'s
+`build_check_request` via a `CheckClientTransaction` configured with zero
+retransmissions, since §5.1 sends each consent check exactly once and just
+tries again next interval) at a jittered `consent_period` (default 5s,
+±20%). A `ConsentLost` event fires once `consent_timeout` (default 30s)
+elapses since the last valid response; per §5.1 a late response after that
+point does not un-latch it. Consent jitter uses a small deterministic
+xorshift PRNG seeded from the session tiebreaker rather than a
+cryptographic RNG -- §5.1's jitter goal is spreading load across many
+sessions, not security, so determinism (and reproducible tests) was chosen
+over unpredictability.
+
+### ICE restart (RFC 8445 §9)
+
+`restart_ice(new_local, new_remote)` resets the checklist, candidate
+lists, and all per-generation state (including consent) under fresh
+credentials, ready for the caller to add candidates and call `Start()`
+again. This is a full reset, not RFC 8445's more nuanced "run the old and
+new checklists side by side" model: the caller is responsible for keeping
+media flowing on the last known selected pair (from the most recent
+`Nominated` event) until a new one arrives.
+
+### Scope deliberately deferred
+
+- **Multi-stream sessions**: one `IceAgent` runs exactly one checklist, for
+  one or more *components* of a single media stream. Running several
+  streams means running several `IceAgent`s and propagating a succeeded
+  pair's foundation across them via each `Checklist`'s
+  `unfreeze_foundation()`.
+- **Triggered checks are only dispatched on the next Ta pacing tick**, not
+  immediately on arrival -- simpler clock handling at the cost of a small
+  latency most real stacks avoid by firing them right away.
+- **Malformed or unauthenticated inbound checks are dropped silently**
+  rather than answered with a STUN error response.
+- **Candidate order preservation while trickling** (§17) and half-trickle
+  interop (§16) are not specially handled -- candidates are processed in
+  whatever order `handle_write()` receives them.
+
+## Candidate gathering
+
+`CandidateGatherer` turns an adapter-supplied interface list, plus
+configured STUN/TURN servers, into `Candidate`s -- composing the existing
+`StunClientTransaction`/`TurnClient` machinery rather than duplicating
+protocol logic. It never touches a socket or the OS interface list itself;
+that's the adapter's job via the `InterfaceEnumerator` concept, the same
+"sans-IO core emits a request, adapter does the real I/O, pushes the
+result back" shape `StunDiscovery`/`DnsResolver` already use.
+
+```mermaid
+flowchart LR
+  Adapter["Adapter"] -->|"supply_interfaces(...)"| Gatherer["CandidateGatherer"]
+  Gatherer -->|"one per surviving interface"| Host["Host candidate"]
+  Gatherer -->|"one StunClientTransaction<br/>per (interface, STUN server)"| Srflx["Server-reflexive candidate"]
+  Gatherer -->|"one TurnClient<br/>per (interface, TURN server)"| Relay["Relay candidate<br/>(kept allocated/refreshed)"]
+  Host --> App["Application<br/>(feeds IceAgent)"]
+  Srflx --> App
+  Relay --> App
+```
+
+`CandidateGatherer` is deliberately decoupled from `IceAgent`: the
+application drains `poll_read()` and calls
+`agent.handle_write(add_local_candidate(...))` itself, pairing naturally
+with a trickle-enabled agent since gathering produces candidates
+incrementally -- the `GatheredCandidate::Kind::Complete` event tells the
+caller when to call `IceAgent::local_candidates_done()`. One
+`StunClientTransaction`/`TurnClient` runs concurrently per
+`(interface, server)` pair, keyed independently, so one slow or failing
+server never blocks the others; a `TurnClient` allocation is kept alive
+(refreshed) for as long as the caller keeps driving `handle_timeout()`,
+since the relay candidate stays usable only while the allocation lives.
+When `GatherConfig::mdns` is set, each host candidate is assigned a random
+`<uuid>.local` name (`mdns.hpp`) and a `RegisterMdnsName` request is
+emitted for the adapter to publish it (RFC 8828).
+
+**Relay candidates are signaling-only here** -- see
+[`docs/conformance.md`](../../../docs/conformance.md)'s RFC 4787 section
+for why a gathered Relay candidate's `base` (the physical interface, for
+signaling correctness) isn't enough for a generic adapter to route actual
+connectivity checks through the TURN allocation automatically, and what a
+relay-aware adapter needs to do instead.
+
+## Testing
+
+| Test file | Covers |
+| --- | --- |
+| `tests/ice_candidate_tests.cpp` | Candidate priority/foundation math, pairing/pruning |
+| `tests/ice_check_tests.cpp` | Connectivity-check message build/parse, role-conflict resolution |
+| `tests/ice_check_transaction_tests.cpp` | `CheckClientTransaction`: success, role conflict, retransmission, timeout |
+| `tests/ice_checklist_scheduler_tests.cpp` | `Checklist`: frozen-algorithm initial states, ordinary/triggered selection, unfreezing, state transitions |
+| `tests/ice_agent_tests.cpp` | Full two-`IceAgent` convergence, role conflict, peer-reflexive learning, trickle, ICE-lite, consent freshness, ICE restart, malformed-input robustness |
+| `tests/ice_sdp_candidate_tests.cpp` | SDP candidate-attribute parser/formatter round-trips, IPv4/IPv6 literals, mDNS `.local` support |
+| `tests/ice_gather_tests.cpp` | `CandidateGatherer`: host/srflx/relay sourcing, mDNS name assignment |
+| `tests/ice_mdns_tests.cpp` | `generate_mdns_name()`/`has_mdns_suffix()` format/determinism/uniqueness |
+| `tests/ice_nat_sim_tests.cpp` | Full `CandidateGatherer` + `IceAgent` convergence over `byoio::netsim`'s simulated NAT topologies |
+
+See [`tests/README.md`](../../../tests/README.md) for the full test-suite
+map, and `examples/ice_echo.cpp`/`examples/ice_nice_interop_test.cpp`
+(gated behind `BYOIO_BUILD_EXAMPLES`) for real-socket end-to-end runs.

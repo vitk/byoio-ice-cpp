@@ -1,0 +1,93 @@
+# byoio::stun
+
+A sans-IO implementation of STUN (RFC 8489): the message codec, both kinds
+of credential key derivation, MESSAGE-INTEGRITY/MESSAGE-INTEGRITY-SHA256/
+FINGERPRINT, a retransmitting client transaction, a server agent, and
+`stun:`/`stuns:` URI parsing + DNS discovery. TURN (`byoio::turn`) and ICE
+(`byoio::ice`) both build directly on this layer -- TURN messages are
+STUN-formatted and reuse the codec; ICE connectivity checks are plain STUN
+Binding requests carrying a few extra attributes.
+
+## Files in this directory
+
+| File | Contents |
+| --- | --- |
+| `message.hpp` | `StunMessage`, `MsgClass`, IANA method constants, the 14-bit message-type encode/decode (RFC 8489 §5 / App. A) |
+| `attr.hpp` | Attribute type constants, typed value structs, the `AttrValue` discriminated union, decode/encode for each attribute's value bytes |
+| `codec.hpp` | `decode()`/`encode()` for a whole message, RFC 7983 `classify()` demux, `decode_header()`/`for_each_attr()` (reused by `byoio::turn`) |
+| `auth.hpp` | Short-term key (the password itself) and long-term key derivation (`ha1 = H(user:realm:pass)`, MD5 or SHA-256), plus USERHASH |
+| `integrity.hpp` | `add_message_integrity[_sha256]()`/`add_fingerprint()` (append + sign) and the matching `verify_*()` functions |
+| `retx.hpp` | `RetxPolicy`/`RetxState`: parameterizable exponential-backoff retransmission, shared by `StunClientTransaction`, `TurnClient`, and ICE's `CheckClientTransaction` |
+| `client.hpp` | `StunClientTransaction`: one Binding transaction, client side |
+| `server.hpp` | `StunServerAgent`: the Binding handler TURN's server also builds on |
+| `uri.hpp` | `parse_stun_uri()` (RFC 7064) + the sans-IO `StunDiscovery` machine and `DnsResolver` concept |
+
+## A Binding exchange, precisely
+
+`StunClientTransaction` and `StunServerAgent` never talk to each other
+directly -- an adapter (a real `UdpSocket`, or `byoio::netsim`'s simulated
+fabric) carries the bytes between them. This sequence covers the three
+outcomes a client transaction can reach:
+
+```mermaid
+sequenceDiagram
+    participant App as Application
+    participant Client as StunClientTransaction
+    participant Server as StunServerAgent
+
+    App->>Client: handle_write(StunClientCmd{server, ...})
+    Client->>Server: Binding Request (txn X)
+    Note over Server: handle_read -> validate,<br/>authenticate via CredentialPolicy
+    alt success (no auth, or already authenticated)
+        Server-->>Client: 200 Success (XOR-MAPPED-ADDRESS)
+        Client->>App: poll_read() yields Success{srflx}
+    else long-term auth required
+        Server-->>Client: 401 Unauthorized (REALM, NONCE)
+        Note over Client: learn realm+nonce,<br/>recompute ha1, re-issue
+        Client->>Server: Binding Request (fresh txn, with credentials)
+        Server-->>Client: 200 Success
+        Client->>App: poll_read() yields Success{srflx}
+    else no response at all
+        Note over Client: RetxState retransmits at<br/>RTO, 2x RTO, 4x RTO, ... (RFC 8489 Sec7.2.1)
+        Client->>App: poll_read() yields Timeout
+    end
+```
+
+`StunServerAgent` additionally caches the last 40 seconds of transaction
+IDs (RFC 8489 §6.3.1): a retransmitted request (same txn ID) gets the
+cached response re-sent verbatim rather than being reprocessed, which
+matters for idempotency when a request has a side effect (TURN's Allocate,
+built on top of this agent, is the clearest example).
+
+## STUN URI + DNS discovery
+
+DNS resolution touches the network, so it's an adapter concern, not a
+sans-IO one -- `StunDiscovery` only emits a request and waits for the
+adapter to push the answer back:
+
+```mermaid
+flowchart LR
+  App["Application"] -->|"handle_write Start(uri)"| Disc["StunDiscovery"]
+  Disc -->|"poll_event yields ResolveRequest"| Adapter["Adapter"]
+  Adapter -->|"DnsResolver::resolve(uri)"| DNS[("DNS / getaddrinfo")]
+  Adapter -->|"handle_read(ResolveResult)"| Disc
+  Disc -->|"poll_read yields Discovered"| App
+```
+
+`parse_stun_uri()` itself is pure string parsing (no I/O at all) --
+`stun:`/`stuns:` scheme, hostname or IPv4/bracketed-IPv6 literal, optional
+port (defaulting to 3478/5349 per RFC 7064).
+
+## Testing
+
+| Test file | Covers |
+| --- | --- |
+| `tests/stun_tests.cpp` | Message/attribute codec round-trips, RFC 5769 + RFC 8489 Appendix B.1 vectors, RFC 7983 demux |
+| `tests/stun_client_tests.cpp` | `StunClientTransaction`: success, 401/438 reauth, 300 alternate server, timeout |
+| `tests/stun_server_tests.cpp` | `StunServerAgent`: Binding handling, retransmission idempotency, 420/400 errors |
+| `tests/stun_uri_tests.cpp` | `parse_stun_uri()` cases + `StunDiscovery` driven with a fake `DnsResolver` |
+
+See [`tests/README.md`](../../../tests/README.md) for the full test-suite
+map, and the root [`README.md`](../../../README.md)'s Conformance notes for
+the MESSAGE-INTEGRITY/FINGERPRINT byte-range subtleties this layer gets
+exactly right.

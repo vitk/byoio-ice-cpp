@@ -13,11 +13,13 @@ duplicating it.
 
 ## Capabilities
 
-- **STUN codec + auth (RFC 8489)**: 20-byte header, message-type encoding (App. A
-  parity), full attribute set (MAPPED/XOR-MAPPED-ADDRESS, USERNAME, REALM, NONCE,
-  ERROR-CODE, MESSAGE-INTEGRITY / -SHA256, FINGERPRINT, USERHASH, PASSWORD-ALGORITHMS,
-  ALTERNATE-SERVER, …), short- and long-term credential key derivation, RFC 7983 demux.
-  Verified byte-exact against RFC 5769 and RFC 8489 Appendix B.1 (erratum-corrected).
+- **STUN codec + auth (RFC 8489)**:
+  - 20-byte header, message-type encoding (App. A parity)
+  - Full attribute set: MAPPED/XOR-MAPPED-ADDRESS, USERNAME, REALM, NONCE, ERROR-CODE,
+    MESSAGE-INTEGRITY / -SHA256, FINGERPRINT, USERHASH, PASSWORD-ALGORITHMS,
+    ALTERNATE-SERVER, …
+  - Short- and long-term credential key derivation, RFC 7983 demux
+  - Verified byte-exact against RFC 5769 and RFC 8489 Appendix B.1 (erratum-corrected)
 - **STUN client + server state machines**: `StunClientTransaction` (one Binding
   transaction with retransmission, 401/438 re-auth, 300 alternate, timeout) and
   `StunServerAgent` (Binding handler, 40 s transaction-id cache for retransmission
@@ -33,41 +35,50 @@ duplicating it.
   Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data, long-term auth
   retry, and permission/channel/allocation refresh + expiry timers.
 - **TURN server (RFC 8656)**: `TurnServerAgent` processes TURN requests for many
-  5-tuples and emits relay `ServerAction`s for the adapter to execute (open/free relay
-  sockets, install/remove permissions, bind channels, send to peers). Enforces
-  401/437/440/441/442/443/486/508, allocation quota, and allocation/permission/channel
-  expiry. The Allocate success response is deferred until the adapter reports the relay
-  socket bind.
-- **ICE (RFC 8445), core + orchestration + gathering (M6-M11)**: candidate model +
-  RFC 8445 §5.1.2 priority/foundation math; pairing + pruning (§6.1.2); the
-  `Checklist` scheduler (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks);
-  PRIORITY/USE-CANDIDATE/ICE-CONTROL(LED|LING) STUN attributes;
-  `CheckClientTransaction` (per-pair connectivity check with retransmission);
-  `IceAgent` -- Ta-paced checks, inbound-check (server-side) handling,
-  peer-reflexive candidate learning, role-conflict detection/repair, and regular
-  nomination + concluding ICE; trickle ICE (RFC 8838) and SDP candidate-attribute
-  strings (RFC 8839 §5.1); ICE-lite mode (RFC 8445 §4.2); consent freshness
-  (RFC 7675); ICE restart (RFC 8445 §9); `CandidateGatherer` -- host
-  (adapter-supplied interface list), server-reflexive (`StunClientTransaction`),
-  and relay (`TurnClient`) candidate gathering, decoupled from `IceAgent` and
-  pairing naturally with a trickle-enabled agent; and RFC 8828 mDNS-obfuscated
-  host candidates (opt-in `CandidateGatherer::mdns`, `MdnsRegistrar`/
-  `MdnsResolver` adapter concepts). See [`docs/conformance.md`](docs/conformance.md)
-  for the full per-feature status.
+  5-tuples and emits relay `ServerAction`s for the adapter to execute:
+  - Relay actions: open/free relay sockets, install/remove permissions, bind channels,
+    send to peers
+  - Error codes enforced: 401/437/440/441/442/443/486/508, plus allocation quota
+  - Allocation/permission/channel expiry; the Allocate success response is deferred
+    until the adapter reports the relay socket bind
+- **ICE (RFC 8445), core + orchestration + gathering (M6-M11)**:
+  - Candidate model + RFC 8445 §5.1.2 priority/foundation math; pairing + pruning (§6.1.2)
+  - The `Checklist` scheduler (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks)
+  - PRIORITY/USE-CANDIDATE/ICE-CONTROL(LED|LING) STUN attributes
+  - `CheckClientTransaction` (per-pair connectivity check with retransmission)
+  - `IceAgent` -- Ta-paced checks, inbound-check (server-side) handling,
+    peer-reflexive candidate learning, role-conflict detection/repair, and regular
+    nomination + concluding ICE
+  - Trickle ICE (RFC 8838) and SDP candidate-attribute strings (RFC 8839 §5.1)
+  - ICE-lite mode (RFC 8445 §4.2); consent freshness (RFC 7675); ICE restart (RFC 8445 §9)
+  - `CandidateGatherer` -- host (adapter-supplied interface list), server-reflexive
+    (`StunClientTransaction`), and relay (`TurnClient`) candidate gathering, decoupled
+    from `IceAgent` and pairing naturally with a trickle-enabled agent
+  - RFC 8828 mDNS-obfuscated host candidates (opt-in `CandidateGatherer::mdns`,
+    `MdnsRegistrar`/`MdnsResolver` adapter concepts)
+
+  See [`docs/conformance.md`](docs/conformance.md) for the full per-feature status,
+  and [`include/byoio/ice/README.md`](include/byoio/ice/README.md) for the
+  architecture diagrams.
 - **Pluggable crypto**: `CryptoProvider` concept (HMAC-SHA1/SHA256, SHA-256, MD5,
   CRC-32); `OpenSSLCrypto` default backend, `NullCrypto`/stub for tests.
 - **Simulated-network NAT-traversal testing (`byoio::netsim`, M12)**: a configurable
-  fake UDP fabric -- segments with their own address pools, a `NatBox` modeling every
-  RFC 4787 axis independently (mapping/filtering behavior, port assignment, mapping
-  refresh, hairpinning, binding timeout) plus the RFC 3489 Full/Restricted/
-  Port-Restricted Cone and Symmetric presets, and per-link impairment (latency,
-  jitter, loss, duplication) -- that `StunClientTransaction`/`StunServerAgent`,
-  `TurnClient`/`TurnServerAgent`, and `CandidateGatherer`/`IceAgent` run over
-  completely unmodified via `SimSocket`/`SimInterfaceEnumerator` adapters, turning the
-  full NAT-traversal scenario matrix (works and correctly-doesn't-work cases alike)
-  into fast, deterministic, in-process unit tests. See
-  [`docs/conformance.md`](docs/conformance.md)'s RFC 4787 section for the two
-  technical findings this surfaced.
+  fake UDP fabric:
+  - Segments with their own address pools; a `NatBox` modeling every RFC 4787 axis
+    independently (mapping/filtering behavior, port assignment, mapping refresh,
+    hairpinning, binding timeout), plus the RFC 3489 Full/Restricted/Port-Restricted
+    Cone and Symmetric presets
+  - Per-link impairment: latency, jitter, loss, duplication
+  - `StunClientTransaction`/`StunServerAgent`, `TurnClient`/`TurnServerAgent`, and
+    `CandidateGatherer`/`IceAgent` all run over it completely unmodified via
+    `SimSocket`/`SimInterfaceEnumerator` adapters
+  - Turns the full NAT-traversal scenario matrix (works and correctly-doesn't-work
+    cases alike) into fast, deterministic, in-process unit tests
+
+  See [`docs/conformance.md`](docs/conformance.md)'s RFC 4787 section for the two
+  technical findings this surfaced, and
+  [`include/byoio/netsim/README.md`](include/byoio/netsim/README.md) for the
+  architecture diagrams.
 - **Blocking-UDP adapter + examples**: `byoio::transport` ships a header-only blocking
   UDP adapter and example STUN client/server plus a loopback integration test.
 - **Hardening**: libFuzzer targets, ASan/UBSan build option, clang-tidy config, CMake
@@ -148,8 +159,8 @@ the sans-IO design principle this library follows). The namespaces mirror the de
 | `byoio::core` | Sans-IO primitives: `Protocol` concept, `result`/`Error`, byte spans, bounds-checked `Cursor`/`Writer`, big-endian codec, `TransportAddress`, `Clock` |
 | `byoio::crypto` | `CryptoProvider` concept (HMAC-SHA1/SHA256, SHA-256, MD5, CRC-32); `NullCrypto` for tests, `OpenSSLCrypto` default backend |
 | `byoio::stun` | STUN (RFC 8489): message/attribute codec, message-type encoding, MESSAGE-INTEGRITY / -SHA256 / FINGERPRINT, short- and long-term auth key derivation, RFC 7983 demux, `stun:`/`stuns:` URI parsing + sans-IO `StunDiscovery`/`DnsResolver` |
-| `byoio::turn` | TURN (RFC 8656): message + attribute codec, ChannelData framing, and the sans-IO `TurnClient` and `TurnServer` state machines (Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data; server enforces 401/437/440/441/442/443/486/508 and allocation/permission/channel expiry) |
-| `byoio::ice` | ICE (RFC 8445, M6-M11): candidate model + priority/foundation (§5.1), pairing/pruning (§6.1.2), the `Checklist` scheduler (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks), new STUN attributes (PRIORITY/USE-CANDIDATE/ICE-CONTROL(LED\|LING)) added to `byoio::stun::attr`, `CheckClientTransaction` (per-pair check with retransmission), `IceAgent` (Ta pacing, inbound checks, peer-reflexive learning, role conflict, nomination, trickle, ICE-lite, consent freshness, ICE restart), `CandidateGatherer` (host/srflx/relay gathering, RFC 8828 mDNS opt-in), and SDP candidate-attribute parse/format (RFC 8839 §5.1, with opt-in mDNS `.local` support) |
+| `byoio::turn` | TURN (RFC 8656):<br/>• message + attribute codec, ChannelData framing<br/>• sans-IO `TurnClient`/`TurnServer` state machines (Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data)<br/>• server enforces 401/437/440/441/442/443/486/508 + allocation/permission/channel expiry |
+| `byoio::ice` | ICE (RFC 8445, M6-M11):<br/>• candidate model + priority/foundation (§5.1), pairing/pruning (§6.1.2)<br/>• `Checklist` scheduler (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks)<br/>• new STUN attributes (PRIORITY/USE-CANDIDATE/ICE-CONTROL(LED\|LING)) added to `byoio::stun::attr`<br/>• `CheckClientTransaction` (per-pair check with retransmission)<br/>• `IceAgent` (Ta pacing, inbound checks, peer-reflexive learning, role conflict, nomination, trickle, ICE-lite, consent freshness, ICE restart)<br/>• `CandidateGatherer` (host/srflx/relay gathering, RFC 8828 mDNS opt-in)<br/>• SDP candidate-attribute parse/format (RFC 8839 §5.1, with opt-in mDNS `.local` support) |
 | `byoio::transport` | Blocking-UDP I/O adapter (examples/integration only): `UdpSocket`, `TransportAddress`↔`sockaddr`, `getaddrinfo` resolve, and `run_blocking_client`/`run_blocking_server` loop drivers that run a sans-IO machine over a real socket with retransmission timers via `poll_timeout` + `poll(2)` |
 | `byoio::netsim` | Simulated-network NAT-traversal test fabric (M12, tests-only adapter layer): `SimNetwork` (segments, address pools, virtual clock, link impairment, NAT-aware routing), `NatBox` (RFC 4787 mapping/filtering/port-assignment/refresh/hairpinning + RFC 3489 presets), `SimSocket`/`SimInterfaceEnumerator` adapters mirroring `byoio::transport`'s shape so every protocol layer above runs over it unmodified |
 
@@ -163,7 +174,7 @@ the sans-IO design principle this library follows). The namespaces mirror the de
 | 7064 | STUN URI | `stun:`/`stuns:` parsing (default ports 3478/5349, IPv4/bracketed IPv6) + sans-IO `StunDiscovery`/`DnsResolver` |
 | 5769 | STUN Test Vectors | conformance (RFC 5769 vectors decoded + verified byte-exact) |
 | 6062 | TURN TCP allocations | parsed by the codec; client/server flow not implemented |
-| 8445 | Interactive Connectivity Establishment (ICE) | core algorithms + orchestration + gathering (M6-M11): candidate model/priority/foundation, pairing/pruning, `Checklist` frozen/triggered-check scheduling, connectivity checks (client+server), role conflict, peer-reflexive learning, regular nomination, concluding ICE, ICE-lite (§4.2/§8.2.1), ICE restart (§9), `CandidateGatherer` (host/srflx/relay, §5.1.1). Not yet: the both-lite (§8.2.2) case, aggressive nomination |
+| 8445 | Interactive Connectivity Establishment (ICE) | core algorithms + orchestration + gathering (M6-M11):<br/>• candidate model/priority/foundation, pairing/pruning<br/>• `Checklist` frozen/triggered-check scheduling<br/>• connectivity checks (client+server), role conflict, peer-reflexive learning<br/>• regular nomination, concluding ICE<br/>• ICE-lite (§4.2/§8.2.1), ICE restart (§9)<br/>• `CandidateGatherer` (host/srflx/relay, §5.1.1)<br/>Not yet: the both-lite (§8.2.2) case, aggressive nomination |
 | 8838 | Trickle ICE | `IceAgent` supports post-`Start()` incremental candidate addition + pairing/pruning and local/remote end-of-candidates signaling (M9b), opt-in via `IceAgentConfig::trickle`; `CandidateGatherer` is a natural trickle producer |
 | 8839 | SDP Offer/Answer for ICE | `parse_candidate_attribute()`/`format_candidate_attribute()` for the `a=candidate:...` line grammar (§5.1, M9a), with opt-in RFC 8828 mDNS `.local` name support (M11c); no SDP document parsing |
 | 7675 | STUN Usage for Consent Freshness | `IceAgent` sends periodic post-completion Binding checks per component and reports `ConsentLost` after 30s (configurable) without a valid response, opt-in via `IceAgentConfig::consent` |
@@ -446,54 +457,59 @@ with no sockets under a fake clock:
   with MESSAGE-INTEGRITY-SHA256 + USERHASH) decoded and re-encoded byte-exact. The B.1
   vector uses the erratum-corrected form (verified erratum EID 6268: the original had a
   wrong message-length field and was missing the required PASSWORD-ALGORITHM attribute).
-- **State-machine integration**: `TurnClient` driven with canned server datagrams and a
-  fake clock — Allocate success/401-reauth/300-alternate/403-forbidden/timeout, Refresh+Delete,
-  CreatePermission success+440, ChannelBind, Send/Data, ChannelData send+receive, and
-  the permission/channel/allocation refresh/expiry timers. Generic errors carry the
-  server's REASON-PHRASE (e.g. a 403 "Forbidden IP") into the `Error::message`.
+- **State-machine integration**: `TurnClient` driven with canned server datagrams and a fake clock:
+  - Allocate success/401-reauth/300-alternate/403-forbidden/timeout
+  - Refresh+Delete, CreatePermission success+440, ChannelBind, Send/Data, ChannelData send+receive
+  - The permission/channel/allocation refresh/expiry timers
+  - Generic errors carry the server's REASON-PHRASE (e.g. a 403 "Forbidden IP") into `Error::message`
 - **TURN server integration**: `TurnServerAgent` driven with canned client messages, a
-  fake relay adapter (records `ServerAction`s, replays `TurnServerEvent`s), and a fake
-  clock — Allocate success with XOR-RELAYED-ADDRESS + deferred relay bind,
-  437/440/441/442/443/486/508, CreatePermission/ChannelBind, Send indication →
-  SendToPeer, ChannelData, peer Data indication / ChannelData relay, retransmission
-  idempotency, 401/441 long-term auth, and allocation/permission expiry.
+  fake relay adapter (records `ServerAction`s, replays `TurnServerEvent`s), and a fake clock:
+  - Allocate success with XOR-RELAYED-ADDRESS + deferred relay bind
+  - Error codes 437/440/441/442/443/486/508
+  - CreatePermission/ChannelBind, Send indication → SendToPeer, ChannelData
+  - Peer Data indication / ChannelData relay
+  - Retransmission idempotency, 401/441 long-term auth, allocation/permission expiry
 - **STUN URI + discovery**: parser cases and the `StunDiscovery` machine driven with a
   `FakeDnsResolver`.
-- **ICE**: candidate priority/foundation worked examples and pair-priority formula checks;
-  checklist forming/pruning; the `Checklist` scheduler's frozen-algorithm initial states,
-  ordinary/triggered check selection (including the ICE-lite-only `next_triggered_check()`
-  never falling back to Waiting/Frozen), success-triggered unfreezing, and state
-  transitions; `CheckClientTransaction` driven with canned peer responses and a fake
-  clock (success, role conflict vs. generic error, retransmission, timeout); full
-  two-`IceAgent` (controlling+controlled) end-to-end convergence, including a
-  both-sides-Controlling role-conflict scenario and a responder learning its peer as a
-  peer-reflexive candidate; trickle ICE (candidates added after `Start()`, deferred
-  Failed detection until both sides signal end-of-candidates, redundant-pair pruning on
-  trickled candidates); the SDP candidate-attribute parser/formatter (round-trips,
-  IPv4/IPv6 literals with `::` compression, malformed input rejection); ICE-lite (forced
-  Controlled role, host-only candidate restriction, convergence against a full peer);
-  consent freshness (healthy periodic checks vs. `ConsentLost` once the peer goes
-  silent past the timeout); ICE restart (state reset under fresh credentials followed
-  by a second convergence, including resetting an in-flight ordinary/consent check
-  without crashing); robustness to malformed/unexpected input at the `IceAgent`
-  level (non-STUN/undecodable datagrams, an unrecognized transaction id, a
-  non-role-conflict error response, and a check that times out with no response --
-  each correctly ignored or failing just the affected pair without disrupting the
-  rest of the checklist); and a Succeeded-but-unnominated pair correctly reporting
-  Running rather than a premature Failed (the controlled side never self-nominates,
-  so the checklist can't yet tell "waiting for the peer's nomination" from "nothing
-  left to try").
-- **Candidate gathering**: `CandidateGatherer` driven with a fake interface list and a
-  fake clock -- host candidates from adapter-supplied interfaces (loopback/link-local
-  filtering, opt-in), server-reflexive candidates from canned STUN Binding responses
-  (success, error, a server that never responds still lets `Complete` fire once given
-  up, multiple interfaces each getting their own candidate), relay candidates from
-  canned TURN Allocate responses (success with srflx as the related address, error, a
-  slow TURN server not blocking a STUN server's candidate), and RFC 8828 mDNS name
-  assignment (opt-in, distinct names per interface, no `RegisterMdnsName` request when
-  disabled). Separately, `generate_mdns_name()`/`has_mdns_suffix()` are tested directly
-  for format/determinism/uniqueness, and `sdp_candidate.hpp`'s mDNS parsing/formatting
-  is tested for round-trips and correct rejection of non-`.local` FQDNs.
+- **ICE**: covers the full stack from pure data structures to full-agent convergence:
+  - Candidate priority/foundation worked examples, pair-priority formula checks, checklist forming/pruning
+  - `Checklist` scheduler: frozen-algorithm initial states, ordinary/triggered check
+    selection (including the ICE-lite-only `next_triggered_check()` never falling back
+    to Waiting/Frozen), success-triggered unfreezing, state transitions
+  - `CheckClientTransaction` driven with canned peer responses and a fake clock:
+    success, role conflict vs. generic error, retransmission, timeout
+  - Full two-`IceAgent` (controlling+controlled) end-to-end convergence, including a
+    both-sides-Controlling role-conflict scenario and a responder learning its peer as
+    a peer-reflexive candidate
+  - Trickle ICE: candidates added after `Start()`, deferred Failed detection until both
+    sides signal end-of-candidates, redundant-pair pruning on trickled candidates
+  - SDP candidate-attribute parser/formatter: round-trips, IPv4/IPv6 literals with `::`
+    compression, malformed input rejection
+  - ICE-lite: forced Controlled role, host-only candidate restriction, convergence
+    against a full peer
+  - Consent freshness: healthy periodic checks vs. `ConsentLost` once the peer goes
+    silent past the timeout
+  - ICE restart: state reset under fresh credentials followed by a second convergence,
+    including resetting an in-flight ordinary/consent check without crashing
+  - Robustness to malformed/unexpected input at the `IceAgent` level (non-STUN/undecodable
+    datagrams, an unrecognized transaction id, a non-role-conflict error response, a
+    check that times out with no response) -- each correctly ignored or failing just
+    the affected pair without disrupting the rest of the checklist
+  - A Succeeded-but-unnominated pair correctly reports Running rather than a premature
+    Failed (the controlled side never self-nominates, so the checklist can't yet tell
+    "waiting for the peer's nomination" from "nothing left to try")
+- **Candidate gathering**: `CandidateGatherer` driven with a fake interface list and a fake clock:
+  - Host candidates from adapter-supplied interfaces (loopback/link-local filtering, opt-in)
+  - Server-reflexive candidates from canned STUN Binding responses: success, error, a
+    server that never responds still lets `Complete` fire once given up, multiple
+    interfaces each getting their own candidate
+  - Relay candidates from canned TURN Allocate responses: success with srflx as the
+    related address, error, a slow TURN server not blocking a STUN server's candidate
+  - RFC 8828 mDNS name assignment (opt-in, distinct names per interface, no
+    `RegisterMdnsName` request when disabled)
+  - Separately: `generate_mdns_name()`/`has_mdns_suffix()` tested directly for
+    format/determinism/uniqueness; `sdp_candidate.hpp`'s mDNS parsing/formatting tested
+    for round-trips and correct rejection of non-`.local` FQDNs
 - **Loopback integration**: `stun_loopback_test` runs the blocking-UDP STUN server in a
   thread and a Binding client in the main thread over real loopback UDP with OpenSSL
   crypto, asserting the server-reflexive address matches the client's local address.
@@ -514,26 +530,29 @@ with no sockets under a fake clock:
   in-process, and runs two `IceAgent`s (trickle-enabled) to Completed over real
   loopback UDP -- the ICE analog of `turn_echo`. Self-contained, no external server.
 - **libnice interop**: `ice_nice_interop_test` spawns libnice's `sdp-example` binary as
-  a subprocess (not a build dependency -- see [Conformance notes](#conformance-notes)),
-  exchanges base64-encoded RFC 8839 SDP over its stdin/stdout, and gathers a real (not
-  loopback) host candidate on each side, since libnice skips loopback like this library
-  does. Skips (ctest exit 77) if libnice's `sdp-example` isn't found; set
-  `BYOIO_NICE_AGENT` to its path to run it for real -- verified to converge to
-  `Completed` against a real libnice 0.1.21 build.
-- **Simulated-network NAT traversal (M12)**: `netsim_network_tests`/`netsim_nat_tests`
-  exercise the `SimNetwork` fabric and `NatBox` (every RFC 4787 axis, the RFC 3489
-  presets, double-NAT chains, hairpinning) directly; `netsim_stun_tests`/
-  `netsim_turn_tests` drive the real `StunClientTransaction`/`StunServerAgent` and
-  `TurnClient`/`TurnServerAgent` state machines over it, confirming gathered
-  server-reflexive/relay addresses are genuinely usable under each NAT type; and
-  `ice_nat_sim_tests` drives `CandidateGatherer` + `IceAgent` unmodified across the
-  full scenario matrix -- no-NAT control, Full/Restricted/Port-Restricted Cone,
-  same-LAN (bypasses the NAT entirely), hairpinning on/off, double-NAT/NAT444 chains,
-  consent freshness vs. a short NAT binding timeout, port-assignment-independent
-  gathering, a lossy/latent path, and -- the two scenarios that matter most for
-  correctness -- both peers behind independent Symmetric NATs correctly reporting
-  `Failed` without TURN and `Completed` via relayed candidates with it. All
-  deterministic, in-process, no real sockets or wall-clock time.
+  a subprocess (not a build dependency -- see [Conformance notes](#conformance-notes)):
+  - Exchanges base64-encoded RFC 8839 SDP over its stdin/stdout
+  - Gathers a real (not loopback) host candidate on each side, since libnice skips
+    loopback like this library does
+  - Skips (ctest exit 77) if libnice's `sdp-example` isn't found; set `BYOIO_NICE_AGENT`
+    to its path to run it for real
+  - Verified to converge to `Completed` against a real libnice 0.1.21 build
+- **Simulated-network NAT traversal (M12)**: all deterministic, in-process, no real
+  sockets or wall-clock time:
+  - `netsim_network_tests`/`netsim_nat_tests`: the `SimNetwork` fabric and `NatBox`
+    directly (every RFC 4787 axis, the RFC 3489 presets, double-NAT chains, hairpinning)
+  - `netsim_stun_tests`/`netsim_turn_tests`: the real `StunClientTransaction`/
+    `StunServerAgent` and `TurnClient`/`TurnServerAgent` state machines driven over it,
+    confirming gathered server-reflexive/relay addresses are genuinely usable under
+    each NAT type
+  - `ice_nat_sim_tests`: `CandidateGatherer` + `IceAgent` unmodified across the full
+    scenario matrix -- no-NAT control, Full/Restricted/Port-Restricted Cone, same-LAN
+    (bypasses the NAT entirely), hairpinning on/off, double-NAT/NAT444 chains, consent
+    freshness vs. a short NAT binding timeout, port-assignment-independent gathering,
+    a lossy/latent path
+  - The two scenarios that matter most for correctness: both peers behind independent
+    Symmetric NATs correctly reporting `Failed` without TURN and `Completed` via
+    relayed candidates with it
 - **Crypto vectors**: HMAC-SHA1 (RFC 2202), HMAC-SHA256 (RFC 4231), SHA-256, MD5,
   CRC-32 (`0xCBF43926`) verified against OpenSSL.
 - **Fuzz**: libFuzzer on `stun::decode`, `turn::decode`, and `turn::decode_channel_data`
