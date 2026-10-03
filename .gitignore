@@ -13,6 +13,10 @@ compile_commands.json
 .cache/
 .vs/
 .vscode/
+.codex/
+.agents/
+.aws/
+.cache/
 *.user
 CMakeUserPresets.json
 
