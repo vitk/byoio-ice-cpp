@@ -157,7 +157,7 @@ public:
         const bool live = it != mappings_.end() && !expired(it->second, now);
         if (!live) {
             if (it != mappings_.end()) by_external_.erase(it->second.external);  // stale: replace
-            const TransportAddress external = assign_external(internal.port);
+            const TransportAddress external = assign_external(internal.port, now);
             it = mappings_.insert_or_assign(key, Mapping{internal, external, now, {}}).first;
             by_external_[it->second.external] = key;
         }
@@ -262,7 +262,24 @@ private:
         return by_external_.count(TransportAddress::ipv4(external_ip_.octets, port)) != 0;
     }
 
-    [[nodiscard]] TransportAddress assign_external(std::uint16_t internal_port) {
+    // Erase every mapping (and its by_external_ index entry) that is
+    // currently expired. Called before assigning a fresh port so a
+    // sustained-churn workload can reclaim capacity instead of exhausting the
+    // ephemeral range with dead entries that are expired but were never
+    // touched again at their exact (internal, dest) key (see
+    // peek_internal()'s comment on lazy expiry).
+    void reclaim_expired(TimePoint now) {
+        for (auto it = mappings_.begin(); it != mappings_.end();) {
+            if (expired(it->second, now)) {
+                by_external_.erase(it->second.external);
+                it = mappings_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    [[nodiscard]] TransportAddress assign_external(std::uint16_t internal_port, TimePoint now) {
         if (cfg_.port_assignment == PortAssignment::PortOverloading) {
             // Deliberately non-conformant: always the same port, so a second
             // mapping created here silently overwrites the by_external_
@@ -270,24 +287,26 @@ private:
             // insert_or_assign) -- the REQ-3 demux ambiguity, reproduced.
             return TransportAddress::ipv4(external_ip_.octets, kOverloadPort);
         }
+        reclaim_expired(now);
         if (cfg_.port_assignment == PortAssignment::Preservation && !port_in_use(internal_port)) {
             return TransportAddress::ipv4(external_ip_.octets, internal_port);
         }
         std::uint16_t port{};
         constexpr std::uint16_t kRangeLo = 49152u;  // RFC 6335 dynamic/private range
-        constexpr std::uint32_t kRangeSize = 65535u - kRangeLo;
-        // by_external_ only ever grows via lazy expiry (see peek_internal()'s
-        // comment); an expired mapping's port stays "in use" as far as
-        // port_in_use() is concerned until something touches that exact
-        // (internal, dest) pair again. A sustained, high-churn test could
-        // therefore exhaust this NAT's entire ephemeral-port range with dead
-        // entries. Bound the retry loop so that looks like a clear, fast
-        // failure instead of an infinite loop; actively reclaiming expired
-        // entries (rather than just capping the search) is a further
-        // improvement, not attempted here.
+        // Inclusive of port 65535: the dynamic/private range is
+        // [kRangeLo, 65535], i.e. 65535 - kRangeLo + 1 ports.
+        constexpr std::uint32_t kRangeSize = 65535u - kRangeLo + 1u;
         for (std::uint32_t attempt = 0; attempt < kRangeSize; ++attempt) {
             if (cfg_.port_assignment == PortAssignment::NoPreservationRandom) {
-                port = static_cast<std::uint16_t>(kRangeLo + (rng_.next() % kRangeSize));
+                // Visit each candidate port in the range at most once: pick a
+                // random starting offset and scan sequentially with
+                // wraparound, rather than sampling with replacement (which
+                // can report false exhaustion while free ports remain, since
+                // repeats are possible well before every port has actually
+                // been tried).
+                if (attempt == 0) random_scan_offset_ = rng_.next() % kRangeSize;
+                const std::uint32_t offset = (random_scan_offset_ + attempt) % kRangeSize;
+                port = static_cast<std::uint16_t>(kRangeLo + offset);
             } else {
                 port = next_port_++;
                 if (next_port_ == 0) next_port_ = kRangeLo;  // wrap away from 0
@@ -304,6 +323,7 @@ private:
     Ipv4 external_ip_;
     detail::Xorshift64 rng_;
     std::uint16_t next_port_ = 49152u;
+    std::uint32_t random_scan_offset_ = 0;  // NoPreservationRandom: scan start, set per call
     std::map<Key, Mapping> mappings_;
     std::map<TransportAddress, Key> by_external_;
 };

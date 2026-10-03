@@ -7,7 +7,6 @@
 #include <string_view>
 #include <vector>
 
-#include "doctest.h"
 #include "byoio/core/bytes.hpp"
 #include "byoio/crypto/openssl_crypto.hpp"
 #include "byoio/stun/attr.hpp"
@@ -16,6 +15,7 @@
 #include "byoio/stun/integrity.hpp"
 #include "byoio/stun/message.hpp"
 #include "byoio/stun/retx.hpp"
+#include "doctest.h"
 
 using namespace byoio::core;
 using namespace byoio::stun;
@@ -456,6 +456,110 @@ TEST_SUITE("STUN attribute decode size guards") {
     }
     TEST_CASE("XOR-MAPPED-ADDRESS too short -> error") {
         CHECK(!decode(to_span(stun_msg_with_attr(kAttrXorMappedAddress, zbytes(2)))).has_value());
+    }
+}
+
+TEST_SUITE("integrity boundary (RFC 8489 §9: ignore attrs after MESSAGE-INTEGRITY)") {
+    // Build a signed message, then splice an attacker-controlled attribute in
+    // between the integrity attribute(s) and a trailing FINGERPRINT, exactly
+    // as an on-path attacker could (no key needed: FINGERPRINT is a public
+    // CRC, not a MAC). decode() must not expose the injected attribute.
+    TEST_CASE("injected attribute after MESSAGE-INTEGRITY is dropped") {
+        OpenSSLCrypto crypto;
+        StunMessage m;
+        m.method = kMethodBinding;
+        m.cls = MsgClass::Success;
+        const TransportAddress real = TransportAddress::ipv4({192, 0, 2, 1}, 1000);
+        const TransportAddress injected = TransportAddress::ipv4({6, 6, 6, 6}, 6666);
+        m.attrs.push_back({kAttrXorMappedAddress, XorMappedAddr{real}});
+        Bytes bytes = encode(m);
+        const auto key = short_term_key("secret");
+        REQUIRE(add_message_integrity(bytes, to_span(key), crypto));
+
+        // Splice in a bogus XOR-MAPPED-ADDRESS attribute after MESSAGE-INTEGRITY
+        // (mirroring how an on-path attacker would append it), then re-add a
+        // valid FINGERPRINT over the whole mutated buffer.
+        StunMessage suffix;
+        suffix.txn_id = m.txn_id;
+        suffix.attrs.push_back({kAttrXorMappedAddress, XorMappedAddr{injected}});
+        const auto tail = encode(suffix);
+        bytes.insert(bytes.end(), tail.begin() + 20, tail.end());
+        REQUIRE(add_fingerprint(bytes, crypto));
+
+        // The original HMAC still verifies (it only ever covered the prefix).
+        CHECK(*verify_message_integrity(to_span(bytes), to_span(key), crypto));
+        auto r = decode(to_span(bytes));
+        REQUIRE(r);
+        int xma_count = 0;
+        for (const auto& a : r.value().attrs) {
+            if (a.type == kAttrXorMappedAddress) {
+                CHECK(std::get<XorMappedAddr>(a.value).addr == real);
+                ++xma_count;
+            }
+        }
+        CHECK(xma_count == 1);  // the injected duplicate must not appear
+    }
+
+    TEST_CASE("MESSAGE-INTEGRITY-SHA256 and FINGERPRINT after MESSAGE-INTEGRITY are kept") {
+        OpenSSLCrypto crypto;
+        StunMessage m;
+        m.method = kMethodBinding;
+        m.cls = MsgClass::Request;
+        Bytes bytes = encode(m);
+        const auto key = short_term_key("secret");
+        REQUIRE(add_message_integrity(bytes, to_span(key), crypto));
+        REQUIRE(add_message_integrity_sha256(bytes, to_span(key), crypto));
+        REQUIRE(add_fingerprint(bytes, crypto));
+        auto r = decode(to_span(bytes));
+        REQUIRE(r);
+        bool has_mi = false, has_mi256 = false, has_fp = false;
+        for (const auto& a : r.value().attrs) {
+            if (a.type == kAttrMessageIntegrity) has_mi = true;
+            if (a.type == kAttrMessageIntegritySha256) has_mi256 = true;
+            if (a.type == kAttrFingerprint) has_fp = true;
+        }
+        CHECK(has_mi);
+        CHECK(has_mi256);
+        CHECK(has_fp);
+    }
+
+    TEST_CASE(
+        "injected attribute after a lone MESSAGE-INTEGRITY-SHA256 is dropped, FINGERPRINT kept") {
+        OpenSSLCrypto crypto;
+        StunMessage m;
+        m.method = kMethodBinding;
+        m.cls = MsgClass::Request;
+        Bytes bytes = encode(m);
+        const auto key = short_term_key("secret");
+        REQUIRE(add_message_integrity_sha256(bytes, to_span(key), crypto));
+
+        StunMessage suffix;
+        suffix.txn_id = m.txn_id;
+        suffix.attrs.push_back({kAttrUsername, TextAttr{"injected"}});
+        const auto tail = encode(suffix);
+        bytes.insert(bytes.end(), tail.begin() + 20, tail.end());
+        REQUIRE(add_fingerprint(bytes, crypto));
+
+        auto r = decode(to_span(bytes));
+        REQUIRE(r);
+        bool has_username = false, has_fp = false;
+        for (const auto& a : r.value().attrs) {
+            if (a.type == kAttrUsername) has_username = true;
+            if (a.type == kAttrFingerprint) has_fp = true;
+        }
+        CHECK(!has_username);
+        CHECK(has_fp);
+    }
+
+    TEST_CASE("messages with no integrity attribute are unaffected") {
+        StunMessage m;
+        m.method = kMethodBinding;
+        m.cls = MsgClass::Request;
+        m.attrs.push_back({kAttrUsername, TextAttr{"alice"}});
+        m.attrs.push_back({kAttrRealm, TextAttr{"example.org"}});
+        auto r = decode(to_span(encode(m)));
+        REQUIRE(r);
+        CHECK(r.value().attrs.size() == 2);
     }
 }
 

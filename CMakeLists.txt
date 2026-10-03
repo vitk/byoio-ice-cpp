@@ -197,11 +197,18 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/byoioConfig.cmake
 # Backend-conditional Libs/Requires.private: a `none`-backend build never
 # builds byoio::crypto::openssl, so the .pc must not claim it either (a
 # codec-only consumer linking against it would otherwise fail with
-# "cannot find -lbyoio_openssl_crypto"). The OpenSSL dependency itself is
-# expressed via Requires.private (pulled into static-linking consumers
-# through that package), so Libs.private need not repeat -lbyoio_openssl_crypto.
+# "cannot find -lbyoio_openssl_crypto"). byoio_openssl_crypto is a *static*
+# archive with unresolved libcrypto symbols, so -lcrypto is a mandatory,
+# unconditional link requirement of using it -- not merely a transitive
+# dependency that only matters for a fully-static consumer build. Putting it
+# only in Requires.private (as a prior version of this file did) silently
+# breaks the documented plain `pkg-config --cflags --libs byoio` command,
+# since pkg-config only expands Requires.private under `--static`. Emit
+# -lcrypto directly in the public Libs: line instead; Requires.private is
+# kept so a full `--static` chain still picks up OpenSSL's own transitive
+# deps (e.g. -ldl -pthread) via its own .pc file.
 if(BYOIO_CRYPTO STREQUAL "openssl")
-    set(BYOIO_PC_LIBS_EXTRA " -lbyoio_openssl_crypto")
+    set(BYOIO_PC_LIBS_EXTRA " -lbyoio_openssl_crypto -lcrypto")
     set(BYOIO_PC_REQUIRES_PRIVATE_LINE "Requires.private: openssl")
 else()
     set(BYOIO_PC_LIBS_EXTRA "")

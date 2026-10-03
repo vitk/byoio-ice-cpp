@@ -118,6 +118,12 @@ public:
         // forged, or a mischievous/broken peer) must never cancel
         // retransmission or finalize us.
         if (msg.cls != MsgClass::Success && msg.cls != MsgClass::Error) return {};
+        // The response method must match the request's (always Binding, since
+        // send_request() never issues anything else): a Success/Error response
+        // for a different method that happens to echo our transaction id (e.g.
+        // a TURN Allocate success reusing a colliding txn id) must not be
+        // mistaken for the outcome of this Binding transaction.
+        if (msg.method != kMethodBinding) return {};
         // RFC 8489 §9.1.4 / §9.2.5: once a request carried credentials, the
         // response (success or error) must be re-authenticated with the same
         // key before being trusted; on mismatch/absence it is discarded as if

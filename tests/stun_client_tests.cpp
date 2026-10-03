@@ -7,7 +7,6 @@
 #include <string_view>
 #include <vector>
 
-#include "doctest.h"
 #include "byoio/core/bytes.hpp"
 #include "byoio/core/transport_address.hpp"
 #include "byoio/stun/attr.hpp"
@@ -16,6 +15,7 @@
 #include "byoio/stun/integrity.hpp"
 #include "byoio/stun/message.hpp"
 #include "byoio/stun/retx.hpp"
+#include "doctest.h"
 
 using namespace byoio::core;
 using namespace byoio::stun;
@@ -358,5 +358,48 @@ TEST_SUITE("StunClientTransaction: response validation") {
         REQUIRE(ev.has_value());
         CHECK(ev->kind == StunClientEvent::Kind::Success);
         CHECK(h.tc.done());
+    }
+
+    TEST_CASE("a wrong-method success response is not accepted for a Binding transaction") {
+        TestAccess::set_now(TimePoint{});
+        Harness h{make_cmd()};
+        const auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+
+        // Same transaction id, Success class, but method = Allocate (0x3) --
+        // must not be mistaken for the Binding transaction's own response.
+        StunMessage wrong_method;
+        wrong_method.method = kMethodAllocate;
+        wrong_method.cls = MsgClass::Success;
+        wrong_method.txn_id = txn;
+        h.deliver(encode(wrong_method));
+
+        CHECK(!h.poll_event().has_value());
+        CHECK(!h.tc.done());
+
+        // The transaction is still alive: the real Binding response completes it.
+        TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+        h.deliver(make_binding_success(txn, srflx));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == StunClientEvent::Kind::Success);
+        CHECK(h.tc.done());
+    }
+
+    TEST_CASE("a wrong-method error response is not accepted for a Binding transaction") {
+        TestAccess::set_now(TimePoint{});
+        Harness h{make_cmd()};
+        const auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+
+        StunMessage wrong_method;
+        wrong_method.method = kMethodAllocate;
+        wrong_method.cls = MsgClass::Error;
+        wrong_method.txn_id = txn;
+        wrong_method.attrs.push_back({kAttrErrorCode, ErrorCode{500, "Server Error"}});
+        h.deliver(encode(wrong_method));
+
+        CHECK(!h.poll_event().has_value());
+        CHECK(!h.tc.done());
     }
 }
