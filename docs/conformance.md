@@ -106,7 +106,7 @@ unit/integration tests; gaps are noted explicitly.
 | ICE restart (fresh ufrag/pwd, full state reset) | §9 | covered via `restart_ice()`, opt-in call; simplified vs. the RFC's "run old and new checklists side by side" model -- the caller keeps using the last known selected pair until a new one is nominated | M10 |
 | mDNS-obfuscated host candidates | RFC 8828 | covered: `CandidateGatherer`'s `mdns` opt-in assigns a random `<uuid>.local` name per host candidate and emits a `RegisterMdnsName` request for the adapter; `parse_candidate_attribute()`'s `allow_mdns` parameter accepts an unresolved `.local` remote candidate (resolving it is the application's job, via an `MdnsResolver`) | M11c |
 | Candidate gathering: host (`InterfaceEnumerator`), server-reflexive (`StunClientTransaction`), relay (`TurnClient`) composed by a new `CandidateGatherer` | §5.1.1 (Full ICE) | covered: `CandidateGatherer` is decoupled from `IceAgent` -- the application drains `GatheredCandidate`s and feeds them into `add_local_candidate()`/`local_candidates_done()` itself, pairing naturally with a trickle-enabled agent | M11a/M11b |
-| Aggressive nomination | §8.1.1.2 | not covered (regular nomination only) | — |
+| Aggressive nomination | §8.1.1 (RFC 5245 legacy, not RFC 8445) | not applicable: RFC 8445 §8.1.1 explicitly deprecates this RFC 5245 behavior ("there is no longer a need for aggressive nomination") and requires a controlling agent to nominate at most one pair per component without an ICE restart; implementing it would mean deliberately adding non-conformant legacy behavior, so it's intentionally not implemented | — |
 
 ## RFC 8838 — Trickle ICE
 
