@@ -583,6 +583,15 @@ is the committed, curated list of RFCs this project cares about.
   FINGERPRINT-less requests rather than replying with an error, which is why the
   session never completed. Fixed in `check.hpp`'s three message builders
   (`build_check_request`/`build_check_success_response`/`build_role_conflict_response`).
+- **Symmetric-vs-symmetric NAT traversal failure** is often summarized as "the peer's
+  check arrives at a port with no mapping at all" -- tracing it precisely through
+  `byoio::netsim`'s NAT model (see [docs/conformance.md](docs/conformance.md)'s RFC 4787
+  section) shows that's not quite right: the destination's mapping is usually still
+  live (the lookup succeeds), but its *filtering* rejects the packet, because the
+  sender's own symmetric NAT assigns a fresh external address per destination that the
+  receiver's filtering table never saw. It's that combination -- not a bare absence of
+  any mapping -- that breaks unassisted ICE, which is also exactly why a TURN relay
+  (not a smarter STUN-only trick) is the standard fix.
 
 ## Milestones
 

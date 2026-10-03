@@ -147,6 +147,52 @@ unit/integration tests; gaps are noted explicitly.
 | `ice-ufrag`/`ice-pwd`/`ice-lite`/`ice-mismatch`/`ice-options` SDP attributes | not covered: these are bare tokens, not part of the candidate line, and need no dedicated parser | — |
 | Full SDP document parsing (`m=`/`c=` lines, media sections) | not covered: out of scope, applications supply their own SDP layer | — |
 
+## RFC 4787 — NAT Behavioral Requirements for Unicast UDP (simulated, M12 — in progress)
+
+| Feature | Section | Status | Milestone |
+| --- | --- | --- | --- |
+| Mapping behavior (Endpoint-Independent / Address-Dependent / Address-and-Port-Dependent) | §4.1 | covered (simulated): `byoio::netsim::NatBox` models all three as independently configurable | M12b |
+| Filtering behavior (Endpoint-Independent / Address-Dependent / Address-and-Port-Dependent) | §5 | covered (simulated), independent of mapping behavior per the RFC's own axis separation | M12b |
+| Port assignment (Preservation / no preservation / the non-conformant "port overloading") | §4.2.1 | covered (simulated), including a REQ-3-violating `PortOverloading` mode kept specifically to demonstrate the demux ambiguity it causes | M12b |
+| Mapping refresh direction (outbound-only vs. outbound-and-inbound) | §4.3 | covered (simulated) | M12b |
+| Hairpinning | §6 | covered (simulated): a packet addressed to one's own NAT's sibling internal host loops back internally only when enabled | M12b |
+| RFC 3489 "Full Cone / Restricted Cone / Port-Restricted Cone / Symmetric" presets | — | covered: `NatPresets::{full_cone,restricted_cone,port_restricted_cone,symmetric}` as specific (mapping, filtering) combinations | M12b |
+
+**Finding: the precise mechanism behind the classic symmetric-vs-symmetric ICE
+failure.** It's commonly summarized as "the peer's connectivity check arrives at
+an external port with no mapping at all." Tracing it precisely through
+`byoio::netsim`'s two-stage inbound pipeline (mapping lookup, then filtering)
+shows that's not quite right, and the distinction matters for correctly
+modeling -- and correctly diagnosing in the wild -- why it fails:
+
+- The destination peer's NAT mapping is typically *still live* when the first
+  check arrives -- it's exactly the mapping its own STUN gathering request
+  created, which hasn't expired. So the mapping-table lookup by external port
+  (`NatBox::peek_internal()`) *succeeds*.
+- What actually rejects the packet is the **filtering** decision
+  (`NatBox::permits()`): because the *sender's own* NAT also has
+  Address-and-Port-Dependent ("symmetric") mapping behavior, it assigns a
+  *different* external (address, port) pair for this new destination than it
+  used toward its own STUN server. The receiving peer's filtering table has
+  only ever recorded destinations *it* sent to (its own STUN server), never
+  this new sender address, so Address-and-Port-Dependent filtering rejects it.
+- It is the **combination** -- the sender's mapping changes per destination,
+  and the receiver's filtering demands an exact previously-seen match -- that
+  breaks connectivity. Neither axis alone is sufficient: a symmetric-mapping
+  NAT paired with Endpoint-Independent filtering (an unusual but
+  RFC-4787-legal combination) would *not* exhibit this failure, since
+  Endpoint-Independent filtering admits any sender once any mapping exists.
+- A genuine "no mapping at all" rejection is also modeled and does occur (e.g.
+  addressing a stale, expired, or entirely made-up port), but it is a
+  different, rarer case than the one that actually defeats unassisted ICE
+  between two real symmetric NATs.
+
+This is why ICE's standard mitigation is a TURN relay rather than any cleverer
+STUN-only technique: a relay's address isn't subject to either side's mapping
+behavior at all. See `include/byoio/netsim/nat.hpp`'s file comment and
+`tests/netsim_nat_tests.cpp`'s `"the real symmetric-vs-symmetric mechanism..."`
+test case for the full derivation and a machine-checked demonstration.
+
 ## Optional / out of scope
 
 | RFC | Feature | Status |
