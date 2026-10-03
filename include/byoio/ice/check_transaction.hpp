@@ -37,10 +37,13 @@
 #include "byoio/ice/candidate_pair.hpp"
 #include "byoio/ice/check.hpp"
 #include "byoio/stun/attr.hpp"
+#include "byoio/stun/auth.hpp"
 #include "byoio/stun/client.hpp"
 #include "byoio/stun/codec.hpp"
+#include "byoio/stun/integrity.hpp"
 #include "byoio/stun/message.hpp"
 #include "byoio/stun/retx.hpp"
+#include "byoio/stun/txn_id.hpp"
 
 namespace byoio::ice {
 
@@ -121,11 +124,24 @@ public:
         if (!r) return {};
         const auto& msg = r.value();
         if (msg.txn_id != txn_id_) return {};
+        // RFC 8445 §7.3/§7.3.1: every connectivity-check response MUST carry
+        // MESSAGE-INTEGRITY (and FINGERPRINT); unlike STUN/TURN's long-term
+        // auth bootstrap there is no unauthenticated first contact here, since
+        // both sides' credentials are already known from signaling. A
+        // Request/Indication echoing our transaction id, or a response
+        // failing to verify against the peer's password, is discarded and
+        // never cancels retransmission.
+        if (msg.cls != byoio::stun::MsgClass::Success && msg.cls != byoio::stun::MsgClass::Error) {
+            return {};
+        }
+        if (msg.method != byoio::stun::kMethodBinding) return {};
+        auto v = byoio::stun::verify_message_integrity(
+            to_span(dg.data), to_span(byoio::stun::short_term_key(cmd_.peer.pwd)), crypto_);
+        if (!v || !v.value()) return {};  // discard: leave the transaction pending
         retx_.cancel();
         done_ = true;
         if (msg.cls == byoio::stun::MsgClass::Success) return handle_success(msg);
-        if (msg.cls == byoio::stun::MsgClass::Error) return handle_error(msg);
-        return {};
+        return handle_error(msg);
     }
 
     result<void, Error> handle_event(std::monostate) { return {}; }
@@ -176,17 +192,10 @@ public:
     }
 
 private:
-    TxnId new_txn() noexcept {
-        static std::uint8_t n = 1;
-        TxnId t{};
-        std::generate(t.begin(), t.end(), []() { return std::byte{n++}; });
-        return t;
-    }
-
     void emit(CheckEvent e) { results_.push_back(std::move(e)); }
 
     result<void, Error> send_request() {
-        txn_id_ = new_txn();
+        txn_id_ = byoio::stun::random_txn_id();
         auto built = build_check_request(txn_id_, cmd_.local_ufrag, cmd_.peer, cmd_.priority,
                                          cmd_.role, cmd_.tiebreaker, cmd_.use_candidate, crypto_);
         if (!built) return built.error();

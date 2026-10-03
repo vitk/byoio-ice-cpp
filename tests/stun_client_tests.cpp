@@ -13,6 +13,7 @@
 #include "byoio/stun/attr.hpp"
 #include "byoio/stun/client.hpp"
 #include "byoio/stun/codec.hpp"
+#include "byoio/stun/integrity.hpp"
 #include "byoio/stun/message.hpp"
 #include "byoio/stun/retx.hpp"
 
@@ -115,6 +116,16 @@ TxnId txn_of(ByteSpan bytes) {
     return r.value().txn_id;
 }
 
+// Append MESSAGE-INTEGRITY via StubCrypto, whose HMAC ignores its inputs and
+// always returns zero bytes -- so any key "verifies", but the attribute must
+// still be *present* once the client has a key, per the fix in stun/client.hpp
+// requiring MESSAGE-INTEGRITY on responses to keyed requests.
+Bytes sign(Bytes enc) {
+    StubCrypto crypto;
+    (void)add_message_integrity(enc, to_span(Bytes{}), crypto);
+    return enc;
+}
+
 StunClientCmd make_cmd(std::optional<std::string> username = {},
                        std::optional<std::string> password = {}, std::string realm = {},
                        bool fingerprint = false) {
@@ -186,7 +197,7 @@ TEST_SUITE("StunClientTransaction: Binding flow") {
         }
 
         TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
-        h.deliver(make_binding_success(txn2, srflx));
+        h.deliver(sign(make_binding_success(txn2, srflx)));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
         CHECK(ev->kind == StunClientEvent::Kind::Success);
@@ -293,11 +304,59 @@ TEST_SUITE("StunClientTransaction: short-term credentials") {
         // A success response resolves the transaction with the reflexive address.
         const auto txn = msg.txn_id;
         TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
-        h.deliver(make_binding_success(txn, srflx));
+        h.deliver(sign(make_binding_success(txn, srflx)));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
         CHECK(ev->kind == StunClientEvent::Kind::Success);
         CHECK(ev->srflx == srflx);
+        CHECK(h.tc.done());
+    }
+}
+
+TEST_SUITE("StunClientTransaction: response validation") {
+    TEST_CASE("an unsigned success response is discarded once the request was keyed") {
+        TestAccess::set_now(TimePoint{});
+        Harness h{make_cmd("alice", "secret")};  // short-term: request carries integrity
+        const auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+
+        TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+        // Deliberately unsigned, unlike the real server's response would be.
+        h.deliver(make_binding_success(txn, srflx));
+
+        CHECK(!h.poll_event().has_value());
+        CHECK(!h.tc.done());
+
+        // The transaction is still alive: a correctly signed response later
+        // still completes it normally.
+        h.deliver(sign(make_binding_success(txn, srflx)));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == StunClientEvent::Kind::Success);
+        CHECK(h.tc.done());
+    }
+
+    TEST_CASE("a Request-class datagram echoing our transaction id does not cancel it") {
+        TestAccess::set_now(TimePoint{});
+        Harness h{make_cmd()};
+        const auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+
+        StunMessage forged;
+        forged.method = kMethodBinding;
+        forged.cls = MsgClass::Request;
+        forged.txn_id = txn;
+        h.deliver(encode(forged));
+
+        CHECK(!h.poll_event().has_value());
+        CHECK(!h.tc.done());
+
+        // Retransmission is unaffected, and a real response still completes it.
+        TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+        h.deliver(make_binding_success(txn, srflx));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == StunClientEvent::Kind::Success);
         CHECK(h.tc.done());
     }
 }

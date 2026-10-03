@@ -324,7 +324,7 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
         CHECK(!has_integrity(resp));
     }
 
-    TEST_CASE("Unauthed request + creds set -> response has no MESSAGE-INTEGRITY") {
+    TEST_CASE("Unauthed request + creds set -> 401 Unauthenticated with REALM + NONCE") {
         RealTestAccess::set_now(TimePoint{});
         TestCreds creds;
         RealServer agent{&creds};
@@ -335,11 +335,27 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
         auto o = agent.poll_write();
         REQUIRE(o.has_value());
         const auto resp = decode_response(to_span(o->bytes));
-        CHECK(resp.cls == MsgClass::Success);
-        CHECK(!has_integrity(resp));
+        CHECK(resp.cls == MsgClass::Error);
+        CHECK(!has_integrity(resp));  // no key could be determined -> response can't be signed
+        bool found_401 = false, has_realm = false, has_nonce = false;
+        for (const auto& a : resp.attrs) {
+            if (a.type == kAttrErrorCode) {
+                if (const auto* e = std::get_if<ErrorCode>(&a.value)) {
+                    CHECK(e->code == 401);
+                    found_401 = true;
+                }
+            } else if (a.type == kAttrRealm) {
+                has_realm = true;
+            } else if (a.type == kAttrNonce) {
+                has_nonce = true;
+            }
+        }
+        CHECK(found_401);
+        CHECK(has_realm);
+        CHECK(has_nonce);
     }
 
-    TEST_CASE("Authed request with unknown user -> no integrity mirrored") {
+    TEST_CASE("Authed request with unknown user -> 401 Unauthenticated") {
         RealTestAccess::set_now(TimePoint{});
         TestCreds creds;
         RealServer agent{&creds};
@@ -352,7 +368,80 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
         auto o = agent.poll_write();
         REQUIRE(o.has_value());
         const auto resp = decode_response(to_span(o->bytes));
-        CHECK(resp.cls == MsgClass::Success);
+        CHECK(resp.cls == MsgClass::Error);
         CHECK(!has_integrity(resp));
+        bool found_401 = false;
+        for (const auto& a : resp.attrs) {
+            if (a.type == kAttrErrorCode) {
+                if (const auto* e = std::get_if<ErrorCode>(&a.value)) {
+                    CHECK(e->code == 401);
+                    found_401 = true;
+                }
+            }
+        }
+        CHECK(found_401);
+    }
+
+    TEST_CASE("Authed request with wrong MESSAGE-INTEGRITY -> 401 Unauthenticated") {
+        RealTestAccess::set_now(TimePoint{});
+        TestCreds creds;
+        RealServer agent{&creds};
+        TxnId txn{};
+        txn[0] = std::byte{0x05};
+        // Signed with the wrong password -> verify_message_integrity fails even
+        // though username/realm/nonce are all well-formed and known.
+        const auto req =
+            make_authed_binding_request(txn, "alice", "example.org", "not-secret", "nonce-abc");
+        (void)agent.handle_read({client, req});
+
+        auto o = agent.poll_write();
+        REQUIRE(o.has_value());
+        const auto resp = decode_response(to_span(o->bytes));
+        CHECK(resp.cls == MsgClass::Error);
+        bool found_401 = false;
+        for (const auto& a : resp.attrs) {
+            if (a.type == kAttrErrorCode) {
+                if (const auto* e = std::get_if<ErrorCode>(&a.value)) {
+                    CHECK(e->code == 401);
+                    found_401 = true;
+                }
+            }
+        }
+        CHECK(found_401);
+    }
+
+    TEST_CASE("Request with MESSAGE-INTEGRITY but missing REALM/NONCE -> 400 Bad Request") {
+        RealTestAccess::set_now(TimePoint{});
+        TestCreds creds;
+        RealServer agent{&creds};
+        TxnId txn{};
+        txn[0] = std::byte{0x06};
+
+        StunMessage m;
+        m.method = kMethodBinding;
+        m.cls = MsgClass::Request;
+        m.txn_id = txn;
+        m.attrs.push_back({kAttrUsername, TextAttr{"alice:example.org"}});
+        // Deliberately no REALM/NONCE.
+        Bytes enc = encode(m);
+        byoio::crypto::OpenSSLCrypto crypto;
+        auto key = long_term_key_md5("alice", "example.org", "secret", crypto);
+        (void)add_message_integrity(enc, to_span(key), crypto);
+        (void)agent.handle_read({client, enc});
+
+        auto o = agent.poll_write();
+        REQUIRE(o.has_value());
+        const auto resp = decode_response(to_span(o->bytes));
+        CHECK(resp.cls == MsgClass::Error);
+        bool found_400 = false;
+        for (const auto& a : resp.attrs) {
+            if (a.type == kAttrErrorCode) {
+                if (const auto* e = std::get_if<ErrorCode>(&a.value)) {
+                    CHECK(e->code == 400);
+                    found_400 = true;
+                }
+            }
+        }
+        CHECK(found_400);
     }
 }

@@ -38,6 +38,7 @@
 #include "byoio/stun/integrity.hpp"
 #include "byoio/stun/message.hpp"
 #include "byoio/stun/retx.hpp"
+#include "byoio/stun/txn_id.hpp"
 
 namespace byoio::stun {
 
@@ -112,15 +113,31 @@ public:
         if (!r) return {};
         const auto& msg = r.value();
         if (msg.txn_id != txn_id_) return {};  // not our transaction
+        // RFC 8489 §6.3: only Success/Error responses can conclude a client
+        // transaction; a Request/Indication echoing our transaction id (e.g.
+        // forged, or a mischievous/broken peer) must never cancel
+        // retransmission or finalize us.
+        if (msg.cls != MsgClass::Success && msg.cls != MsgClass::Error) return {};
+        // RFC 8489 §9.1.4 / §9.2.5: once a request carried credentials, the
+        // response (success or error) must be re-authenticated with the same
+        // key before being trusted; on mismatch/absence it is discarded as if
+        // never received (retransmission continues). The 401/438 challenge
+        // responses to the very first, credential-less request are exempt:
+        // no key exists yet to check them against.
+        if (!request_key_.empty()) {
+            const bool exempt_challenge =
+                msg.cls == MsgClass::Error && is_challenge_code(peek_error_code(msg));
+            if (!exempt_challenge) {
+                auto v = verify_message_integrity(to_span(dg.data), to_span(request_key_), crypto_);
+                if (!v || !v.value()) return {};  // discard: leave the transaction pending
+            }
+        }
         retx_.cancel();
         done_ = true;
         if (msg.cls == MsgClass::Success) {
             return handle_success(msg);
         }
-        if (msg.cls == MsgClass::Error) {
-            return handle_error(msg);
-        }
-        return {};
+        return handle_error(msg);
     }
 
     result<void, Error> handle_write(StunClientCmd cmd) {
@@ -186,21 +203,32 @@ public:
     }
 
 private:
-    TxnId new_txn() noexcept {
-        static std::uint8_t n = 1;
-        TxnId t{};
-        std::generate(t.begin(), t.end(), []() { return std::byte{n++}; });
-        return t;
-    }
-
     void emit(StunClientEvent e) { results_.push_back(std::move(e)); }
     void enqueue(Bytes b) { outbound_.push_back(Outbound{std::move(b)}); }
+
+    // 401 (Unauthenticated) / 438 (Stale Nonce) are the long-term-auth
+    // challenge codes; per RFC 8489 §9.2.5 the response to the first,
+    // credential-less request is not itself integrity-protected.
+    [[nodiscard]] static bool is_challenge_code(std::uint16_t code) noexcept {
+        return code == 401 || code == 438;
+    }
+
+    // Peek the ERROR-CODE of an error response without the rest of handle_error()'s
+    // side effects (alternate-server extraction, event emission).
+    [[nodiscard]] static std::uint16_t peek_error_code(const StunMessage& msg) noexcept {
+        for (const auto& a : msg.attrs) {
+            if (a.type == kAttrErrorCode) {
+                if (const auto* e = std::get_if<ErrorCode>(&a.value)) return e->code;
+            }
+        }
+        return 0;
+    }
 
     // Encode the Binding request with credentials + integrity + optional fingerprint.
     result<void, Error> send_request() {
         StunMessage m;
         m.method = kMethodBinding;
-        m.txn_id = txn_id_ = new_txn();
+        m.txn_id = txn_id_ = random_txn_id();
         if (cmd_.username) {
             // RFC 5389 §15.4: USERNAME is the bare username; the realm is
             // carried separately in REALM (learned from the 401 challenge).
@@ -235,6 +263,7 @@ private:
             if (auto r = add_fingerprint(enc, crypto_); !r) return r.error();
         }
         encoded_ = enc;
+        request_key_ = std::move(key);
         retx_.arm(now());
         enqueue(enc);
         return {};
@@ -289,6 +318,7 @@ private:
     RetxPolicy retx_policy_;
     TxnId txn_id_{};
     Bytes encoded_;
+    Bytes request_key_;  // key used to sign the outstanding request, if any
     RetxState retx_{retx_policy_};
     std::deque<Outbound> outbound_;
     std::deque<StunClientEvent> results_;

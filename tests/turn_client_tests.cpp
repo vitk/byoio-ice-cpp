@@ -11,6 +11,7 @@
 #include "byoio/core/transport_address.hpp"
 #include "byoio/stun/attr.hpp"
 #include "byoio/stun/codec.hpp"
+#include "byoio/stun/integrity.hpp"
 #include "byoio/stun/message.hpp"
 #include "byoio/turn/attr.hpp"
 #include "byoio/turn/client.hpp"
@@ -197,6 +198,17 @@ TxnId txn_of(ByteSpan bytes) {
     return r.value().txn_id;
 }
 
+// Append MESSAGE-INTEGRITY via StubCrypto, whose HMAC ignores its inputs and
+// always returns zero bytes -- so any key "verifies", but the attribute must
+// still be *present* once a request has been signed (post-401/438 challenge),
+// per the fix in turn/client.hpp requiring MESSAGE-INTEGRITY on responses to
+// signed requests.
+Bytes sign(Bytes enc) {
+    StubCrypto crypto;
+    (void)byoio::stun::add_message_integrity(enc, to_span(Bytes{}), crypto);
+    return enc;
+}
+
 // Does the TURN message carry an attribute of this type?
 bool has_attr(const TurnMessage& m, std::uint16_t type) {
     for (const auto& a : m.attrs)
@@ -282,7 +294,7 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         // Server now accepts the re-issued request.
         TransportAddress relayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
         TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
-        h.deliver(make_alloc_success(txn2, relayed, srflx, 600));
+        h.deliver(sign(make_alloc_success(txn2, relayed, srflx, 600)));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
         CHECK(ev->kind == TurnClientEvent::Kind::Allocated);
@@ -676,7 +688,7 @@ TEST_SUITE("TurnClient sans-IO: 438 Stale Nonce and lifecycle edges") {
 
         TransportAddress relayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
         TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
-        h.deliver(make_alloc_success(txn3, relayed, srflx, 600));
+        h.deliver(sign(make_alloc_success(txn3, relayed, srflx, 600)));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
         CHECK(ev->kind == TurnClientEvent::Kind::Allocated);
@@ -790,6 +802,85 @@ TEST_SUITE("TurnClient sans-IO: 438 Stale Nonce and lifecycle edges") {
         REQUIRE(ev.has_value());
         CHECK(ev->kind == TurnClientEvent::Kind::Allocated);
         CHECK(ev->lifetime == 30);
+        CHECK(h.tc.allocated());
+    }
+}
+
+TEST_SUITE("TurnClient sans-IO: response validation") {
+    TEST_CASE("an unsigned success response is discarded once the request was signed") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        const auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+
+        // Force a challenge round so the pending Allocate becomes "signed".
+        h.deliver(
+            make_error(txn, kMethodAllocate, 401, "Unauthenticated", "example.org", "nonce123"));
+        (void)h.poll_event();
+        const auto out2 = h.drain_one();
+        const auto txn2 = txn_of(to_span(out2.bytes));
+
+        TransportAddress relayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
+        TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+        // Deliberately unsigned, unlike the real server's response would be.
+        h.deliver(make_alloc_success(txn2, relayed, srflx, 600));
+
+        CHECK(!h.poll_event().has_value());
+        CHECK(!h.tc.allocated());
+
+        // The transaction is still alive: a correctly signed response later
+        // still completes it normally.
+        h.deliver(sign(make_alloc_success(txn2, relayed, srflx, 600)));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::Allocated);
+        CHECK(h.tc.allocated());
+    }
+
+    TEST_CASE("a Request-class datagram echoing our transaction id does not cancel it") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        const auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+
+        TurnMessage forged;
+        forged.method = kMethodAllocate;
+        forged.cls = MsgClass::Request;
+        forged.txn_id = txn;
+        h.deliver(byoio::turn::encode(forged));
+
+        CHECK(!h.poll_event().has_value());
+        CHECK(!h.tc.allocated());
+
+        TransportAddress relayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
+        TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+        h.deliver(make_alloc_success(txn, relayed, srflx, 600));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::Allocated);
+        CHECK(h.tc.allocated());
+    }
+
+    TEST_CASE("a response for the wrong method is ignored") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        const auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+
+        // A CreatePermission-success shape claiming our Allocate's txn id.
+        h.deliver(make_createperm_success(txn));
+        CHECK(!h.poll_event().has_value());
+        CHECK(!h.tc.allocated());
+
+        TransportAddress relayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
+        TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+        h.deliver(make_alloc_success(txn, relayed, srflx, 600));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::Allocated);
         CHECK(h.tc.allocated());
     }
 }
