@@ -19,18 +19,23 @@ in the headers stay next to the code they explain.
 | --- | --- |
 | `network.hpp` | `SimNetwork`: segments, address pools, topology, virtual clock, link impairment, the routing pipeline (`send()`) |
 | `nat.hpp` | `NatBox`: RFC 4787 mapping/filtering/port-assignment/mapping-refresh/hairpinning; `NatPresets` (RFC 3489-style Full/Restricted/Port-Restricted Cone, Symmetric) |
-| `socket.hpp` | `SimSocket` (mirrors `byoio::transport::UdpSocket`), `SimInterfaceEnumerator` (satisfies `byoio::ice::InterfaceEnumerator`) |
+| `socket.hpp` | `SimSocket` (mirrors `byoio::transport::UdpSocket`), `SimInterfaceEnumerator` (structurally shaped like `byoio::ice::InterfaceEnumerator`) |
+| `ice_interface_adapter.hpp` | `IceInterfaceEnumeratorAdapter`: the one file in this directory that depends on `byoio::ice`, bridging `SimInterfaceEnumerator` to `byoio::ice::InterfaceEnumerator`'s concept for real |
 | `time.hpp` | Shared `Clock`/`TimePoint`/`Duration` aliases (same underlying type as `byoio::stun`'s, so a `SimNetwork`'s `now()` can drive any sans-IO `Protocol`'s `handle_timeout()` with no link dependency) |
 | `detail/xorshift64.hpp` | A small deterministic PRNG shared by `SimNetwork` (link impairment) and `NatBox` (port assignment) |
 
 ## Design principle: adapter-layer parity with `byoio::transport`
 
 Nothing in `byoio::core`/`stun`/`turn`/`ice` includes anything under
-`byoio/netsim/`, and nothing under `byoio/netsim/` includes `stun`/`turn`/
-`ice` either -- this library only ever moves opaque byte payloads between
-endpoints, the same dependency discipline `byoio/transport/blocking_udp.hpp`
-already follows. A sans-IO `Protocol` cannot tell whether the bytes it's
-handed came from a real socket or from here:
+`byoio/netsim/`, and none of `network.hpp`/`nat.hpp`/`socket.hpp`/`time.hpp`
+include `stun`/`turn`/`ice` either -- this library only ever moves opaque byte
+payloads between endpoints, the same dependency discipline
+`byoio/transport/blocking_udp.hpp` already follows. The sole, deliberate
+exception is the separate, opt-in `ice_interface_adapter.hpp` (see below),
+which exists purely to bridge `SimInterfaceEnumerator` into
+`byoio::ice::InterfaceEnumerator` for code that wants it; nothing else in this
+directory includes it or depends on `byoio::ice`. A sans-IO `Protocol` cannot
+tell whether the bytes it's handed came from a real socket or from here:
 
 ```mermaid
 flowchart LR
@@ -53,12 +58,18 @@ flowchart LR
   SNAT -.transparent to.-> PROTO
 ```
 
-`SimSocket` mirrors `UdpSocket`'s `open/bind/local_addr/sendto` surface (plus
-a non-blocking `poll_recv()` in place of `wait_readable()+recvfrom()`, since
-there's no real fd to block on). `SimInterfaceEnumerator` satisfies
-`byoio::ice::InterfaceEnumerator`'s concept shape structurally, without this
-library including or linking `byoio::ice` at all -- `CandidateGatherer<>`
-accepts anything with that shape because the concept isn't a base class.
+`SimSocket` mirrors `UdpSocket`'s `bind/local_addr/sendto` surface --
+construction against a `SimNetwork` stands in for `UdpSocket::open()` -- plus
+a non-blocking `recvfrom()` in place of `wait_readable()+recvfrom()`, since
+there's no real fd to block on. `SimInterfaceEnumerator` satisfies
+`byoio::ice::InterfaceEnumerator`'s concept shape structurally but not
+nominally (its `InterfaceAddress` is a distinct type from `byoio::ice`'s), so
+this library can include/link neither `byoio::ice` nor anything else outside
+`byoio::core`. The separate, opt-in
+[`ice_interface_adapter.hpp`](ice_interface_adapter.hpp) bridges the two for
+code that wants to drive a real `CandidateGatherer` against a
+`SimInterfaceEnumerator` -- see `tests/ice_nat_sim_tests.cpp` for a worked
+example.
 
 ## Topology model
 
