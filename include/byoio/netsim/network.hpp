@@ -1,5 +1,6 @@
 // byoio::netsim — a simulated UDP network fabric for deterministic NAT-traversal
-// testing (M12a: topology + routing + impairment; NAT translation lands in M12b).
+// testing (M12a: topology + routing + impairment; M12b: NatBox translation +
+// filtering, below).
 //
 // This is an *adapter-layer* library, symmetrical to byoio::transport: nothing
 // in byoio::core/stun/turn/ice includes this header or knows it exists, and
@@ -12,30 +13,62 @@
 // ---- Model ----
 // A SimNetwork is a forest of named Segments (e.g. "alice-lan", "public"),
 // each with its own address pool. A segment optionally has a *parent* segment
-// it's `connect()`-ed to (an uplink); a segment with no parent is a tree root.
-// M12a's `connect()` is a plain bidirectional link (no address rewriting) with
-// configurable impairment (latency/jitter/loss/duplication); M12b will extend
-// this with a NatBoxConfig that rewrites/filters traffic crossing the edge.
+// it's connected to (an uplink): `connect()` wires a plain bidirectional link
+// (impairment only, no translation); `attach_nat()` wires the same link but
+// with a NatBox (nat.hpp) rewriting/filtering traffic crossing it. A segment
+// with no parent is a tree root.
 //
-// Endpoints (one per SimSocket -- see socket.hpp) bind a concrete address
-// within one segment's pool. `sendto()` resolves the destination address to
-// an endpoint by walking both sides' segments up to their lowest common
-// ancestor (dropping the packet if they belong to disjoint trees, i.e. are
-// genuinely unroutable -- just like a private address being unreachable from
-// outside its own network), accumulates every crossed edge's impairment, and
-// schedules delivery into the destination endpoint's inbox at `now() +
-// latency (+ jitter)`.
+// ---- Routing, precisely ----
+// Addresses are not globally meaningful once NAT is involved: the same
+// external (addr, port) a sender targets may, over the lifetime of the
+// simulation, belong to different internal hosts, and only exists as an
+// entry in one specific NatBox's mapping table (not as a registered
+// endpoint). So `send()` cannot simply look up the destination once; it
+// alternates two phases:
+//   1. *Ascend* from the sender's own segment toward the root, one hop at a
+//      time. At every segment visited (including the very first, the
+//      sender's own), attempt a *downward search* for the destination
+//      address (phase 2) before ascending further. Ascending through a
+//      NatBox calls NatBox::translate_outbound(), which rewrites the
+//      packet's apparent source and is keyed by the *original* destination
+//      address throughout (it never changes mid-ascent -- only the source
+//      does, hop by hop).
+//   2. *Search downward* from a given segment S for a given (possibly
+//      already partially NAT-translated) address A: if A is a real bound
+//      endpoint on S, found. Otherwise, for every child segment of S, if
+//      that child has a NatBox, ask it (read-only) whether it currently
+//      owns A as a live external mapping (NatBox::peek_internal()); if so,
+//      recurse the search into that child with A replaced by the mapping's
+//      internal address. A plain (NAT-less) child is searched directly with
+//      A unchanged. This recursion is what finds a peer behind a *different*
+//      NAT sharing an ancestor segment, a server sitting directly on an
+//      ancestor segment, and -- recursing through more than one level -- a
+//      double-NAT/NAT444 chain, all via the same logic.
+// Once a downward search succeeds, the resulting top-down chain of NatBox
+// hops is walked again applying *filtering* (NatBox::permits()) against the
+// single apparent-source address the ascent phase computed (a NAT only ever
+// rewrites a packet's source on the way *out* through its own boundary, so
+// that address does not change again while descending through other NATs
+// further down the tree -- this is also why only one filtering pass, not a
+// second translation pass, happens on the way down). Any hop's filter
+// rejecting the packet drops it entirely; passing every hop commits each
+// one's NatBox::note_inbound_accepted() (for mapping_refresh) and schedules
+// delivery with the combined latency/jitter of every edge crossed, in either
+// direction.
+//
+// Hairpinning (NatBox::config().hairpinning): ascending through a NAT with
+// hairpinning *disabled* excludes that same child segment as a downward-
+// search candidate on the very next search -- without this, the algorithm
+// above would always find a packet addressed to one's own NAT's sibling
+// internal host (that's exactly how a hairpin-*capable* NAT behaves), which
+// is correct only when hairpinning is actually enabled.
 //
 // ---- Virtual clock ----
 // `now()` only ever changes via `advance(Duration)`/`advance_to(TimePoint)`,
 // never real wall time -- the same fake-clock idiom already used by
 // StunClientTransaction::now()/TurnClient::now() in this codebase's existing
 // tests, just centralized once per simulated network instead of duplicated
-// per protocol object. TimePoint/Duration below are intentionally the exact
-// same underlying type as byoio::stun::TimePoint/Duration (both are plain
-// aliases for std::chrono::steady_clock::time_point/duration) so a test can
-// freely pass SimNetwork::now() to any Protocol's handle_timeout() without a
-// link dependency on byoio::stun from this library.
+// per protocol object.
 #pragma once
 
 #include <algorithm>
@@ -50,6 +83,9 @@
 
 #include "byoio/core/bytes.hpp"
 #include "byoio/core/transport_address.hpp"
+#include "byoio/netsim/detail/xorshift64.hpp"
+#include "byoio/netsim/nat.hpp"
+#include "byoio/netsim/time.hpp"
 
 namespace byoio::netsim {
 
@@ -58,12 +94,6 @@ using byoio::core::ByteSpan;
 using byoio::core::Family;
 using byoio::core::Ipv4;
 using byoio::core::TransportAddress;
-
-// Deliberately the same underlying type as byoio::stun::{Clock,TimePoint,Duration}
-// (see the file comment) without depending on byoio::stun.
-using Clock = std::chrono::steady_clock;
-using TimePoint = Clock::time_point;
-using Duration = Clock::duration;
 
 using SegmentId = std::size_t;
 using EndpointId = std::size_t;
@@ -95,45 +125,17 @@ private:
     std::uint16_t next_port_ = 49152u;  // RFC 6335 dynamic/private range start
 };
 
-// Per-edge impairment applied to every packet crossing a `connect()` link, in
-// both directions. Loss/duplication are independent per-packet coin flips;
-// jitter is added on top of the fixed latency and is also what produces
-// reordering for free when several packets are in flight close together (a
-// dedicated reorder-queue mechanism would be redundant with that).
+// Per-edge impairment applied to every packet crossing a `connect()`/
+// `attach_nat()` link, in both directions. Loss/duplication are independent
+// per-packet coin flips; jitter is added on top of the fixed latency and is
+// also what produces reordering for free when several packets are in flight
+// close together (a dedicated reorder-queue mechanism would be redundant).
 struct LinkConfig {
     Duration latency{std::chrono::milliseconds(0)};
     Duration jitter{std::chrono::milliseconds(0)};  // uniform in [0, jitter)
     double loss_probability = 0.0;                  // [0, 1)
     double duplication_probability = 0.0;           // [0, 1)
 };
-
-namespace detail {
-
-// Small deterministic xorshift64* PRNG, mirroring the style already used for
-// IceAgent's consent-jitter PRNG (see agent.hpp) -- determinism matters far
-// more than cryptographic quality for a test harness.
-class Xorshift64 {
-public:
-    explicit Xorshift64(std::uint64_t seed) noexcept
-        : state_(seed != 0 ? seed : 0x9E3779B97F4A7C15ull) {}
-
-    std::uint64_t next() noexcept {
-        state_ ^= state_ << 13;
-        state_ ^= state_ >> 7;
-        state_ ^= state_ << 17;
-        return state_;
-    }
-
-    // Uniform double in [0, 1).
-    double next_unit() noexcept {
-        return static_cast<double>(next() >> 11) * (1.0 / 9007199254740992.0);  // 2^-53
-    }
-
-private:
-    std::uint64_t state_;
-};
-
-}  // namespace detail
 
 // One endpoint's arrived-but-not-yet-drained datagram.
 struct InboundPacket {
@@ -149,19 +151,38 @@ public:
 
     [[nodiscard]] SegmentId add_segment(std::string name, Ipv4 pool_base) {
         const SegmentId id = segments_.size();
-        segments_.push_back(Segment{std::move(name), AddressPool{pool_base}, std::nullopt, {}});
+        segments_.push_back(
+            Segment{std::move(name), AddressPool{pool_base}, std::nullopt, {}, std::nullopt});
         return id;
     }
 
     // Wires `child`'s uplink to `parent` with the given (bidirectional)
-    // impairment. M12a performs no address translation on this edge -- see
-    // the file comment; M12b adds a NAT-aware variant.
+    // impairment and no address translation at all (see the file comment).
     void connect(SegmentId child, SegmentId parent, LinkConfig link = {}) {
         segments_[child].parent = parent;
         segments_[child].link_to_parent = link;
+        segments_[child].nat.reset();
+    }
+
+    // Wires `child`'s uplink to `parent` through a NAT box: `cfg` governs its
+    // RFC 4787 behavior (nat.hpp); one external host address is auto-
+    // allocated from `parent`'s own address pool (a NAT's WAN address is,
+    // after all, just one address within its uplink's address space).
+    void attach_nat(SegmentId child, SegmentId parent, NatBoxConfig cfg, LinkConfig link = {}) {
+        const Ipv4 external_ip = segments_[parent].pool.allocate_host();
+        segments_[child].parent = parent;
+        segments_[child].link_to_parent = link;
+        segments_[child].nat.emplace(cfg, external_ip);
     }
 
     [[nodiscard]] const std::string& segment_name(SegmentId id) const { return segments_[id].name; }
+
+    [[nodiscard]] const NatBox* nat_box(SegmentId child) const {
+        return segments_[child].nat ? &*segments_[child].nat : nullptr;
+    }
+    [[nodiscard]] NatBox* nat_box(SegmentId child) {
+        return segments_[child].nat ? &*segments_[child].nat : nullptr;
+    }
 
     // ---- Endpoints ----
 
@@ -205,34 +226,50 @@ public:
     // ---- I/O ----
 
     // Enqueues `data` from endpoint `from` toward `to`. Silently drops if `to`
-    // isn't bound by any live endpoint reachable from `from`'s segment, or if
-    // the link's loss roll says so -- exactly as a real unroutable/lossy
-    // network would, with no error surfaced to the sender (matches UDP).
-    void send(EndpointId from, TransportAddress to, ByteSpan data) {
-        auto it = address_table_.find(to);
-        if (it == address_table_.end()) return;  // no such host anywhere: unroutable
-        const EndpointId dest = it->second;
-        const TransportAddress from_addr = *endpoints_[from].address;
+    // cannot be resolved to a live endpoint (unroutable: no such host, or a
+    // NAT's filtering policy rejects it) -- exactly as a real network would,
+    // with no error surfaced to the sender (matches UDP). See the file
+    // comment for the full two-phase (ascend + downward-search) algorithm.
+    void send(EndpointId from, const TransportAddress& to, ByteSpan data) {
+        TransportAddress apparent_src = *endpoints_[from].address;
+        const TransportAddress original_dest = to;
+        SegmentId current_seg = endpoints_[from].segment;
+        std::vector<const LinkConfig*> impairment;
+        std::optional<SegmentId> exclude_from_search;
 
-        auto path = path_between(endpoints_[from].segment, endpoints_[dest].segment);
-        if (!path) return;  // disjoint trees: unroutable
-
-        Duration total_latency{};
-        double survive_prob = 1.0;
-        double duplicate_prob = 0.0;
-        for (const LinkConfig* link : *path) {
-            total_latency += link->latency;
-            survive_prob *= (1.0 - link->loss_probability);
-            // Composed as "at least one hop duplicates" rather than
-            // multiplying independent per-hop chances into near-zero for long
-            // paths -- keeps duplication observable even across a NAT444 chain.
-            duplicate_prob = 1.0 - (1.0 - duplicate_prob) * (1.0 - link->duplication_probability);
-        }
-        if (rng_.next_unit() >= survive_prob) return;  // lost
-
-        schedule(dest, from_addr, Bytes{data.begin(), data.end()}, total_latency, *path);
-        if (rng_.next_unit() < duplicate_prob) {
-            schedule(dest, from_addr, Bytes{data.begin(), data.end()}, total_latency, *path);
+        for (;;) {
+            auto found = search_downward(current_seg, original_dest, exclude_from_search);
+            exclude_from_search.reset();
+            if (found) {
+                auto& [dest_ep, steps] = *found;
+                // Each hop's own filter decision (and, if it passes, its own
+                // mapping-refresh side effect) is independent of what any
+                // *later* hop does -- a NAT closer to the root legitimately
+                // accepted and forwarded this packet even if a NAT further
+                // down ultimately rejects it, so note_inbound_accepted() must
+                // fire per-hop as each one passes, not only once the whole
+                // chain succeeds.
+                for (const DownwardStep& step : steps) {
+                    impairment.push_back(&segments_[step.segment].link_to_parent);
+                    NatBox* box =
+                        segments_[step.segment].nat ? &*segments_[step.segment].nat : nullptr;
+                    if (box == nullptr) continue;
+                    if (!box->permits(step.external, apparent_src)) return;  // dropped here
+                    box->note_inbound_accepted(step.external, now_);
+                }
+                deliver(dest_ep, apparent_src, data, impairment);
+                return;
+            }
+            if (!segments_[current_seg].parent) return;  // reached the root: unroutable
+            const SegmentId parent = *segments_[current_seg].parent;
+            if (segments_[current_seg].nat) {
+                const NatBoxConfig cfg = segments_[current_seg].nat->config();
+                if (!cfg.hairpinning) exclude_from_search = current_seg;
+                apparent_src = segments_[current_seg].nat->translate_outbound(apparent_src,
+                                                                              original_dest, now_);
+            }
+            impairment.push_back(&segments_[current_seg].link_to_parent);
+            current_seg = parent;
         }
     }
 
@@ -264,6 +301,7 @@ private:
         AddressPool pool;
         std::optional<SegmentId> parent;
         LinkConfig link_to_parent;
+        std::optional<NatBox> nat;  // present only if this segment's uplink is NAT'd
     };
     struct Endpoint {
         SegmentId segment;
@@ -275,6 +313,14 @@ private:
         TransportAddress from;
         Bytes data;
     };
+    // One hop crossed while searching downward for a destination: `segment`
+    // is the child segment entered, `external` is the address as seen
+    // arriving at that segment's NAT (if any; equal to the untranslated
+    // address for a plain, NAT-less child).
+    struct DownwardStep {
+        SegmentId segment;
+        TransportAddress external;
+    };
 
     [[nodiscard]] static bool has_nonzero_host(const TransportAddress& a) noexcept {
         if (a.family != Family::IPv4) return true;  // only IPv4 pools exist today; don't reject v6
@@ -283,36 +329,60 @@ private:
                (ip->octets[0] | ip->octets[1] | ip->octets[2] | ip->octets[3]) != 0;
     }
 
-    // Segment ids from `seg` up to (and including) its root.
-    [[nodiscard]] std::vector<SegmentId> path_to_root(SegmentId seg) const {
-        std::vector<SegmentId> path{seg};
-        while (segments_[path.back()].parent) path.push_back(*segments_[path.back()].parent);
-        return path;
+    // Searches only *downward* from `seg` for `addr`: true if `addr` is a
+    // real bound endpoint on `seg` itself; otherwise recurses into every
+    // child of `seg`, consulting that child's NatBox (if any) to translate
+    // `addr` first. `excluded_child`, when set, skips that one child outright
+    // (the hairpin-disabled case -- see the file comment). Returns the found
+    // endpoint plus the top-down chain of hops crossed to reach it.
+    [[nodiscard]] std::optional<std::pair<EndpointId, std::vector<DownwardStep>>> search_downward(
+        SegmentId seg, const TransportAddress& addr,
+        std::optional<SegmentId> excluded_child = std::nullopt) const {
+        auto it = address_table_.find(addr);
+        if (it != address_table_.end() && endpoints_[it->second].segment == seg) {
+            return std::make_pair(it->second, std::vector<DownwardStep>{});
+        }
+        for (SegmentId child = 0; child < segments_.size(); ++child) {
+            if (!segments_[child].parent || *segments_[child].parent != seg) continue;
+            if (excluded_child && child == *excluded_child) continue;
+            TransportAddress next_addr = addr;
+            if (segments_[child].nat) {
+                auto internal = segments_[child].nat->peek_internal(addr, now_);
+                if (!internal) continue;  // this NAT doesn't currently own `addr`
+                next_addr = *internal;
+            }
+            auto sub = search_downward(child, next_addr);  // no exclusion propagated deeper
+            if (sub) {
+                auto& [endpoint, rest] = *sub;
+                std::vector<DownwardStep> steps;
+                steps.reserve(rest.size() + 1);
+                steps.push_back({child, addr});
+                steps.insert(steps.end(), rest.begin(), rest.end());
+                return std::make_pair(endpoint, std::move(steps));
+            }
+        }
+        return std::nullopt;
     }
 
-    // Every LinkConfig crossed walking from `from_seg` up to the lowest
-    // common ancestor shared with `to_seg`, then back down to `to_seg`.
-    // nullopt if the two segments belong to disjoint trees (no shared root).
-    [[nodiscard]] std::optional<std::vector<const LinkConfig*>> path_between(
-        SegmentId from_seg, SegmentId to_seg) const {
-        if (from_seg == to_seg) return std::vector<const LinkConfig*>{};
-        auto up_from = path_to_root(from_seg);
-        auto up_to = path_to_root(to_seg);
-        if (up_from.back() != up_to.back()) return std::nullopt;  // different trees
-
-        // Trim the common suffix (shared ancestors) to find the LCA index in
-        // each path, keeping only the strictly-below-LCA hops on each side.
-        std::size_t i = up_from.size();
-        std::size_t j = up_to.size();
-        while (i > 0 && j > 0 && up_from[i - 1] == up_to[j - 1]) {
-            --i;
-            --j;
+    void deliver(EndpointId to, const TransportAddress& from, ByteSpan data,
+                 const std::vector<const LinkConfig*>& path) {
+        Duration total_latency{};
+        double survive_prob = 1.0;
+        double duplicate_prob = 0.0;
+        for (const LinkConfig* link : path) {
+            total_latency += link->latency;
+            survive_prob *= (1.0 - link->loss_probability);
+            // Composed as "at least one hop duplicates" rather than
+            // multiplying independent per-hop chances into near-zero for long
+            // paths -- keeps duplication observable even across a NAT444 chain.
+            duplicate_prob = 1.0 - (1.0 - duplicate_prob) * (1.0 - link->duplication_probability);
         }
-        std::vector<const LinkConfig*> links;
-        for (std::size_t k = 0; k < i; ++k) links.push_back(&segments_[up_from[k]].link_to_parent);
-        for (std::size_t k = j; k > 0; --k)
-            links.push_back(&segments_[up_to[k - 1]].link_to_parent);
-        return links;
+        if (rng_.next_unit() >= survive_prob) return;  // lost
+
+        schedule(to, from, Bytes{data.begin(), data.end()}, total_latency, path);
+        if (rng_.next_unit() < duplicate_prob) {
+            schedule(to, from, Bytes{data.begin(), data.end()}, total_latency, path);
+        }
     }
 
     void schedule(EndpointId to, TransportAddress from, Bytes data, Duration latency,
@@ -344,6 +414,8 @@ private:
     // TransportAddress has no std::hash specialization (only operator<=>), so
     // this is an ordered map rather than unordered_map -- mirrors how
     // TurnServerAgent keys its permission map the same way (see its header).
+    // Only ever contains *real* bound endpoint addresses, never a NAT's
+    // external mapped addresses (those live only inside that NatBox).
     std::map<TransportAddress, EndpointId> address_table_;
     std::multimap<TimePoint, ScheduledDelivery> pending_;
     detail::Xorshift64 rng_;

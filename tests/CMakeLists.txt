@@ -133,3 +133,13 @@ target_link_libraries(byoio_netsim_network_tests PRIVATE byoio::netsim byoio_doc
 target_compile_features(byoio_netsim_network_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_netsim_network_tests COMMAND byoio_netsim_network_tests)
 byoio_coverage_track(byoio_netsim_network_tests)
+
+# M12b: NatBox -- RFC 4787 mapping/filtering/port-assignment/mapping-refresh/
+# hairpinning semantics, exercised directly and wired into SimNetwork's
+# routing (presets, the precise symmetric-vs-symmetric mechanism,
+# hairpinning on/off, double-NAT/NAT444 chains).
+add_executable(byoio_netsim_nat_tests netsim_nat_tests.cpp)
+target_link_libraries(byoio_netsim_nat_tests PRIVATE byoio::netsim byoio_doctest)
+target_compile_features(byoio_netsim_nat_tests PRIVATE cxx_std_20)
+add_test(NAME byoio_netsim_nat_tests COMMAND byoio_netsim_nat_tests)
+byoio_coverage_track(byoio_netsim_nat_tests)
