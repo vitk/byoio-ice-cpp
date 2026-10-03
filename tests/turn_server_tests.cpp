@@ -1016,8 +1016,8 @@ TEST_SUITE("TurnServerAgent: SHA1/SHA256 sibling consistency") {
     };
 
     TEST_CASE(
-        "Allocate authenticated via MESSAGE-INTEGRITY-SHA256 only succeeds; "
-        "response is signed with SHA256, not SHA1") {
+        "Allocate authenticated via MESSAGE-INTEGRITY-SHA256 only succeeds; response is "
+        "always signed with SHA1 (no negotiation)") {
         RealTestAccess::set_now(TimePoint{});
         RealCredsSha256 creds;
         RealServer agent{&creds};
@@ -1052,14 +1052,18 @@ TEST_SUITE("TurnServerAgent: SHA1/SHA256 sibling consistency") {
         REQUIRE(out.has_value());
         auto resp = decode_resp(to_span(out->bytes));
         CHECK(resp.cls == MsgClass::Success);
+        // RFC 8489 §9.2.4's final paragraph: absent PASSWORD-ALGORITHM(S)
+        // negotiation (not implemented here), every response signs with
+        // MESSAGE-INTEGRITY (SHA1), regardless of which algorithm
+        // authenticated the request.
         bool has_sha256 = false, has_sha1 = false;
         for (const auto& ra : resp.attrs) {
             if (ra.type == kAttrMessageIntegritySha256) has_sha256 = true;
             if (ra.type == kAttrMessageIntegrity) has_sha1 = true;
         }
-        CHECK(has_sha256);
-        CHECK(!has_sha1);
-        auto v = verify_message_integrity_sha256(to_span(out->bytes), to_span(key), crypto);
+        CHECK(!has_sha256);
+        CHECK(has_sha1);
+        auto v = verify_message_integrity(to_span(out->bytes), to_span(key), crypto);
         REQUIRE(v.has_value());
         CHECK(v.value());
     }

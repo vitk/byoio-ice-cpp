@@ -135,16 +135,17 @@ public:
                 msg.cls == MsgClass::Error && is_challenge_code(peek_error_code(msg));
             if (!exempt_challenge) {
                 bool verified = false;
-                if (!cmd_.realm.empty() && cmd_.username && cmd_.password &&
-                    has_attr(msg, kAttrMessageIntegritySha256)) {
+                if (!cmd_.realm.empty() && has_attr(msg, kAttrMessageIntegritySha256)) {
                     // RFC 8489 §9.2.5 (long-term): the response may carry either
                     // MESSAGE-INTEGRITY or MESSAGE-INTEGRITY-SHA256 regardless of
-                    // which the request used; verify with whichever the response
-                    // actually carries (SHA256 preferred when present).
-                    auto key =
-                        long_term_key_sha256(*cmd_.username, cmd_.realm, *cmd_.password, crypto_);
-                    auto v =
-                        verify_message_integrity_sha256(to_span(dg.data), to_span(key), crypto_);
+                    // which the request used. The HMAC function (SHA1 vs SHA256)
+                    // and the password-key-derivation algorithm are independent
+                    // axes (§9.2.2): absent PASSWORD-ALGORITHM negotiation (not
+                    // implemented here), the key stays request_key_ -- the MD5
+                    // ha1 already used to sign the request -- regardless of
+                    // which integrity attribute authenticates the response.
+                    auto v = verify_message_integrity_sha256(to_span(dg.data),
+                                                             to_span(request_key_), crypto_);
                     verified = v && v.value();
                 } else {
                     // RFC 8489 §9.1.4 (short-term): the response's algorithm MUST

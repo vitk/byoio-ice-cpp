@@ -9,7 +9,9 @@
 
 #include "byoio/core/bytes.hpp"
 #include "byoio/core/transport_address.hpp"
+#include "byoio/crypto/openssl_crypto.hpp"
 #include "byoio/stun/attr.hpp"
+#include "byoio/stun/auth.hpp"
 #include "byoio/stun/client.hpp"
 #include "byoio/stun/codec.hpp"
 #include "byoio/stun/integrity.hpp"
@@ -300,6 +302,67 @@ TEST_SUITE("StunClientTransaction: long-term vs short-term SHA256 responses") {
         REQUIRE(ev.has_value());
         CHECK(ev->kind == StunClientEvent::Kind::Success);
         CHECK(h.tc.done());
+    }
+}
+
+TEST_SUITE("StunClientTransaction: SHA256 HMAC uses the MD5-derived key (no negotiation)") {
+    // StubCrypto's HMAC ignores its key entirely, so the suite above can't
+    // distinguish a correctly- from an incorrectly-keyed SHA256 response.
+    // These tests use real OpenSSL HMACs to actually exercise key reuse.
+    using RealClient = StunClientTransaction<byoio::crypto::OpenSSLCrypto>;
+
+    TEST_CASE("a response signed with HMAC-SHA256 over the MD5 ha1 is accepted") {
+        RealClient::now() = TimePoint{};
+        RealClient tc;
+        (void)tc.handle_write(make_cmd("alice", "secret", "example.org"));
+        auto out = tc.poll_write();
+        REQUIRE(out.has_value());
+        const auto txn = txn_of(to_span(out->bytes));
+
+        tc.handle_read(
+            {server, make_error(txn, 401, "Unauthenticated", "example.org", "nonce123")});
+        auto out2 = tc.poll_write();
+        REQUIRE(out2.has_value());
+        const auto txn2 = txn_of(to_span(out2->bytes));
+
+        // RFC 8489 §9.2.2: absent PASSWORD-ALGORITHM negotiation, the key is
+        // always the MD5-derived ha1, regardless of which integrity attribute
+        // carries the MAC -- a real server would sign this response exactly
+        // this way (HMAC-SHA256 over the same MD5 ha1 the request used).
+        byoio::crypto::OpenSSLCrypto crypto;
+        auto key = long_term_key_md5("alice", "example.org", "secret", crypto);
+        auto resp = make_binding_success(txn2, TransportAddress::ipv4({192, 0, 2, 1}, 32853));
+        REQUIRE(add_message_integrity_sha256(resp, to_span(key), crypto));
+        tc.handle_read({server, resp});
+
+        auto ev = tc.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == StunClientEvent::Kind::Success);
+        CHECK(tc.done());
+    }
+
+    TEST_CASE("a response signed with HMAC-SHA256 over the wrong key is rejected") {
+        RealClient::now() = TimePoint{};
+        RealClient tc;
+        (void)tc.handle_write(make_cmd("alice", "secret", "example.org"));
+        auto out = tc.poll_write();
+        REQUIRE(out.has_value());
+        const auto txn = txn_of(to_span(out->bytes));
+
+        tc.handle_read(
+            {server, make_error(txn, 401, "Unauthenticated", "example.org", "nonce123")});
+        auto out2 = tc.poll_write();
+        REQUIRE(out2.has_value());
+        const auto txn2 = txn_of(to_span(out2->bytes));
+
+        byoio::crypto::OpenSSLCrypto crypto;
+        const Bytes wrong_key(16, std::byte{0xAA});
+        auto resp = make_binding_success(txn2, TransportAddress::ipv4({192, 0, 2, 1}, 32853));
+        REQUIRE(add_message_integrity_sha256(resp, to_span(wrong_key), crypto));
+        tc.handle_read({server, resp});
+
+        CHECK(!tc.poll_event().has_value());
+        CHECK(!tc.done());
     }
 }
 

@@ -511,7 +511,9 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
         CHECK(found_401);
     }
 
-    TEST_CASE("SHA256-only authed request -> accepted, response signed with SHA256") {
+    TEST_CASE(
+        "SHA256-only authed request -> accepted; response always signed with SHA1 (no "
+        "negotiation)") {
         RealTestAccess::set_now(TimePoint{});
         TestCredsSha256 creds;
         RealServer agent{&creds};
@@ -525,16 +527,20 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
         REQUIRE(o.has_value());
         const auto resp = decode_response(to_span(o->bytes));
         CHECK(resp.cls == MsgClass::Success);
-        CHECK(has_integrity_sha256(resp));
-        CHECK(!has_integrity(resp));  // signed with SHA256 only, not SHA1
+        // RFC 8489 §9.2.4's final paragraph: absent PASSWORD-ALGORITHM(S)
+        // negotiation (not implemented here), every response signs with
+        // MESSAGE-INTEGRITY (SHA1), regardless of which algorithm
+        // authenticated the request.
+        CHECK(has_integrity(resp));
+        CHECK(!has_integrity_sha256(resp));
         byoio::crypto::OpenSSLCrypto crypto;
         auto key = long_term_key_sha256("alice", "example.org", "secret", crypto);
-        auto v = verify_message_integrity_sha256(to_span(o->bytes), to_span(key), crypto);
+        auto v = verify_message_integrity(to_span(o->bytes), to_span(key), crypto);
         REQUIRE(v.has_value());
         CHECK(v.value());
     }
 
-    TEST_CASE("Dual-integrity (SHA1 + SHA256) authed request -> verified via SHA256") {
+    TEST_CASE("Dual-integrity (SHA1 + SHA256) authed request -> verified via SHA256, signed SHA1") {
         RealTestAccess::set_now(TimePoint{});
         TestCredsSha256 creds;
         RealServer agent{&creds};
@@ -549,8 +555,11 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
         const auto resp = decode_response(to_span(o->bytes));
         // Accepted (not 401): proves the server actually verified via SHA256
         // rather than failing on a SHA1 check against a SHA256-keyed policy.
+        // The response's own algorithm is a separate, unnegotiated decision
+        // and is always SHA1 (RFC 8489 §9.2.4's final paragraph).
         CHECK(resp.cls == MsgClass::Success);
-        CHECK(has_integrity_sha256(resp));
+        CHECK(has_integrity(resp));
+        CHECK(!has_integrity_sha256(resp));
     }
 
     TEST_CASE("Request with MESSAGE-INTEGRITY but missing REALM/NONCE -> 400 Bad Request") {

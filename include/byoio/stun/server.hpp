@@ -263,25 +263,26 @@ private:
     result<void, Error> send_response(const StunMessage& req, TransportAddress src,
                                       const StunMessage& resp) {
         Bytes enc = encode(resp);
-        // Authenticate the response with whichever integrity algorithm the
-        // request used (preferring SHA256 if both are present), mirroring
-        // authenticate()'s algorithm selection -- previously this only ever
-        // checked for/signed with MESSAGE-INTEGRITY (SHA1), so a SHA256-only
-        // request never got a signed response either.
-        const bool has_sha256 = has_attr(req, kAttrMessageIntegritySha256);
-        const bool has_sha1 = has_attr(req, kAttrMessageIntegrity);
-        if ((has_sha256 || has_sha1) && creds_) {
+        // RFC 8489 §9.2.4's final paragraph: a response MUST use
+        // MESSAGE-INTEGRITY-SHA256 unless the request was processed as though
+        // PASSWORD-ALGORITHM was MD5 (because it contained neither
+        // PASSWORD-ALGORITHMS nor PASSWORD-ALGORITHM) -- in which case
+        // MESSAGE-INTEGRITY (SHA1) MUST be used instead. This server never
+        // implements that negotiation, so every request falls into the latter
+        // case: the response always signs with SHA1, regardless of which
+        // integrity attribute authenticated the request (that's a separate
+        // decision -- see authenticate()'s algorithm selection -- not
+        // something to mirror here).
+        const bool has_integrity =
+            has_attr(req, kAttrMessageIntegritySha256) || has_attr(req, kAttrMessageIntegrity);
+        if (has_integrity && creds_) {
             // Long-term: key = ha1 for the username+realm from the request.
             for (const auto& a : req.attrs) {
                 if (a.type == kAttrUsername) {
                     if (const auto* t = std::get_if<TextAttr>(&a.value)) {
                         auto key = creds_->long_term_key(t->s, realm_of(req));
                         if (key) {
-                            if (has_sha256) {
-                                (void)add_message_integrity_sha256(enc, to_span(*key), crypto_);
-                            } else {
-                                (void)add_message_integrity(enc, to_span(*key), crypto_);
-                            }
+                            (void)add_message_integrity(enc, to_span(*key), crypto_);
                         }
                     }
                 }
@@ -391,6 +392,6 @@ private:
 // Compile-time check that the default instantiation satisfies the sans-IO Protocol
 // concept.  Outside the class body (Clang needs a complete type).
 static_assert(byoio::core::Protocol<StunServerAgent<byoio::crypto::OpenSSLCrypto>, ServerDatagram,
-                                  std::monostate, std::monostate>);
+                                    std::monostate, std::monostate>);
 
 }  // namespace byoio::stun

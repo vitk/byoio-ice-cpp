@@ -61,7 +61,6 @@ using byoio::core::result;
 using byoio::core::to_span;
 using byoio::core::TransportAddress;
 using byoio::stun::add_message_integrity;
-using byoio::stun::add_message_integrity_sha256;
 using byoio::stun::attr_comprehension_required;
 using byoio::stun::AttrValue;
 using byoio::stun::Clock;
@@ -277,7 +276,6 @@ private:
     struct PendingAllocate {
         TxnId txn_id;
         bool had_integrity = false;
-        bool had_sha256 = false;  // which algorithm authenticated the request
         std::optional<std::string> username;
         std::optional<std::string> realm;
         std::uint8_t family = kFamilyIpv4;
@@ -515,7 +513,6 @@ private:
         PendingAllocate pa;
         pa.txn_id = req.txn_id;
         pa.had_integrity = req_had_integrity(req);
-        pa.had_sha256 = req_integrity_is_sha256(req);
         pa.username = text_attr(req, kAttrUsername);
         pa.realm = text_attr(req, kAttrRealm);
         pa.family = family;
@@ -694,8 +691,7 @@ private:
         resp.attrs.push_back({kAttrXorRelayedAddress, TurnAttrValue{XorRelayedAddress{relayed}}});
         resp.attrs.push_back(make_xor_mapped(client));
         resp.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{default_lifetime_}}});
-        finish_response(client, pa.txn_id, pa.had_integrity, pa.had_sha256, pa.username, pa.realm,
-                        resp);
+        finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp);
         return {};
     }
 
@@ -711,8 +707,7 @@ private:
         resp.cls = MsgClass::Error;
         resp.txn_id = pa.txn_id;
         resp.attrs.push_back(make_error_code(kErrInsufficientCapacity, "Insufficient Capacity"));
-        finish_response(client, pa.txn_id, pa.had_integrity, pa.had_sha256, pa.username, pa.realm,
-                        resp);
+        finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp);
         return {};
     }
 
@@ -819,27 +814,28 @@ private:
     // ---- response building ----
 
     void send_response(const TurnMessage& req, TransportAddress src, const TurnMessage& resp) {
-        finish_response(src, req.txn_id, req_had_integrity(req), req_integrity_is_sha256(req),
-                        text_attr(req, kAttrUsername), text_attr(req, kAttrRealm), resp);
+        finish_response(src, req.txn_id, req_had_integrity(req), text_attr(req, kAttrUsername),
+                        text_attr(req, kAttrRealm), resp);
     }
 
-    void finish_response(TransportAddress to, const TxnId& txn, bool had_integrity, bool use_sha256,
+    void finish_response(TransportAddress to, const TxnId& txn, bool had_integrity,
                          const std::optional<std::string>& username,
                          const std::optional<std::string>& realm, const TurnMessage& resp) {
         Bytes enc = byoio::turn::encode(resp);
-        // Mirror the request's integrity algorithm onto the response (RFC 8489
-        // §9.2.4's final paragraph, inherited via RFC 8656 §5) if the request
-        // was authenticated. The key is the long-term ha1 for the request's
-        // username+realm; for short-term/unauthenticated (no creds) we omit it.
+        // RFC 8489 §9.2.4's final paragraph (inherited via RFC 8656 §5): a
+        // response MUST use MESSAGE-INTEGRITY-SHA256 unless the request was
+        // processed as though PASSWORD-ALGORITHM was MD5 (neither
+        // PASSWORD-ALGORITHMS nor PASSWORD-ALGORITHM present) -- in which case
+        // MESSAGE-INTEGRITY (SHA1) MUST be used instead. This server never
+        // implements that negotiation, so every request falls into the latter
+        // case: the response always signs with SHA1, regardless of which
+        // algorithm authenticated the request (see dispatch_request()'s
+        // separate verification-algorithm selection). The key is the
+        // long-term ha1 for the request's username+realm; for
+        // short-term/unauthenticated (no creds) we omit it.
         if (had_integrity && creds_ != nullptr && username && realm) {
             auto key = creds_->long_term_key(*username, *realm);
-            if (key) {
-                if (use_sha256) {
-                    (void)add_message_integrity_sha256(enc, to_span(*key), crypto_);
-                } else {
-                    (void)add_message_integrity(enc, to_span(*key), crypto_);
-                }
-            }
+            if (key) (void)add_message_integrity(enc, to_span(*key), crypto_);
         }
         txn_cache_[txn] = {enc, now() + cache_ttl_};
         outbound_.push_back({to, std::move(enc)});
