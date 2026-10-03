@@ -39,6 +39,7 @@
 #include "byoio/stun/integrity.hpp"
 #include "byoio/stun/message.hpp"
 #include "byoio/stun/retx.hpp"
+#include "byoio/stun/txn_id.hpp"
 #include "byoio/turn/attr.hpp"
 #include "byoio/turn/codec.hpp"
 
@@ -82,6 +83,7 @@ using byoio::stun::RetxState;
 using byoio::stun::TextAttr;
 using byoio::stun::TimePoint;
 using byoio::stun::TxnId;
+using byoio::stun::verify_message_integrity;
 
 // ---- Types pushed in by the adapter / application ----
 
@@ -311,6 +313,11 @@ private:
         TxnId txn_id;
         Bytes encoded;  // original request bytes (for retransmission)
         RetxState retx;
+        // Whether `encoded` carries MESSAGE-INTEGRITY (i.e. creds_.nonce was
+        // already established when this request was sent). Once true, the
+        // response to this specific request must be re-authenticated with
+        // the same key before being trusted (RFC 8489 §9.2.5).
+        bool signed_request = false;
         // For CreatePermission/ChannelBind/Send the peer/channel to correlate responses.
         TransportAddress peer;
         std::uint16_t channel = 0;
@@ -334,13 +341,11 @@ private:
     std::optional<TimePoint> alloc_expiry_at_;
 
     // ---- helpers ----
-    TxnId new_txn() noexcept {
-        // The counter persists across calls so each transaction gets a unique id.
-        // Access the static directly (no capture) to avoid -Wcapture warnings.
-        static std::uint8_t n = 1;
-        TxnId t{};
-        std::generate(t.begin(), t.end(), []() { return std::byte{n++}; });
-        return t;
+    // 401 (Unauthenticated) / 438 (Stale Nonce) are the long-term-auth
+    // challenge codes; per RFC 8489 §9.2.5 the response to the first,
+    // credential-less request in an exchange is not itself integrity-protected.
+    [[nodiscard]] static bool is_challenge_code(std::uint16_t code) noexcept {
+        return code == 401 || code == 438;
     }
 
     void emit(TurnClientEvent e) { results_.push_back(std::move(e)); }
@@ -388,6 +393,7 @@ private:
                 return r.error();
         }
         p.encoded = encoded;
+        p.signed_request = !creds_.nonce.empty();
         p.retx.arm(now());
         enqueue_outbound(encoded);
         return {};
@@ -406,7 +412,7 @@ private:
         }
         TurnMessage m;
         m.method = kMethodAllocate;
-        m.txn_id = new_txn();
+        m.txn_id = byoio::stun::random_txn_id();
         m.attrs.push_back({kAttrRequestedTransport, TurnAttrValue{RequestedTransport{kProtoUdp}}});
         if (cmd.requested_family) {
             m.attrs.push_back({kAttrRequestedAddressFamily,
@@ -432,7 +438,7 @@ private:
         }
         TurnMessage m;
         m.method = kMethodRefresh;
-        m.txn_id = new_txn();
+        m.txn_id = byoio::stun::random_txn_id();
         if (cmd.lifetime) {
             m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{*cmd.lifetime}}});
         }
@@ -445,7 +451,7 @@ private:
         // because state_ is already Allocated and we're about to Delete.
         TurnMessage m;
         m.method = kMethodRefresh;
-        m.txn_id = new_txn();
+        m.txn_id = byoio::stun::random_txn_id();
         m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{0}}});
         TurnClientCmd cmd{};  // for arm_pending bookkeeping
         cmd.kind = TurnClientCmd::Kind::Refresh;
@@ -461,7 +467,7 @@ private:
         }
         TurnMessage m;
         m.method = kMethodCreatePermission;
-        m.txn_id = new_txn();
+        m.txn_id = byoio::stun::random_txn_id();
         m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{cmd.peer}}});
         auto& p = arm_pending(m.txn_id, kMethodCreatePermission, cmd.peer, 0, cmd);
         return send_request(p, m);
@@ -473,7 +479,7 @@ private:
         }
         TurnMessage m;
         m.method = kMethodChannelBind;
-        m.txn_id = new_txn();
+        m.txn_id = byoio::stun::random_txn_id();
         m.attrs.push_back({kAttrChannelNumber, TurnAttrValue{ChannelNumber{cmd.channel}}});
         m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{cmd.peer}}});
         auto& p = arm_pending(m.txn_id, kMethodChannelBind, cmd.peer, cmd.channel, cmd);
@@ -487,7 +493,7 @@ private:
         TurnMessage m;
         m.method = kMethodSend;
         m.cls = MsgClass::Indication;
-        m.txn_id = new_txn();
+        m.txn_id = byoio::stun::random_txn_id();
         m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{cmd.peer}}});
         m.attrs.push_back({kAttrData, TurnAttrValue{Data{cmd.data}}});
         Bytes encoded = byoio::turn::encode(m);
@@ -525,7 +531,7 @@ private:
         // Correlate to a pending request by transaction id.
         auto it = pending_.find(msg.txn_id);
         if (it != pending_.end()) {
-            return handle_response(it->second, msg);
+            return handle_response(it->second, msg, to_span(dg.data));
         }
         // A Data indication arrives with its own (new) transaction id.
         if (msg.method == kMethodData && msg.cls == MsgClass::Indication) {
@@ -534,17 +540,49 @@ private:
         return {};
     }
 
-    result<void, Error> handle_response(Pending& p, const TurnMessage& msg) {
+    result<void, Error> handle_response(Pending& p, const TurnMessage& msg, ByteSpan raw) {
+        // RFC 8489 §6.3: only Success/Error responses can conclude a
+        // transaction; ignore a Request/Indication echoing our txn id rather
+        // than silently erasing the still-pending request.
+        if (msg.cls != MsgClass::Success && msg.cls != MsgClass::Error) return {};
+        // The response must answer the method we actually asked about, not
+        // whatever method the (possibly forged) datagram claims.
+        if (msg.method != p.method) return {};
+        // RFC 8489 §9.2.5: once this specific request carried MESSAGE-INTEGRITY,
+        // its response must be re-authenticated with the same key before being
+        // trusted; on mismatch/absence it is discarded as if never received
+        // (retransmission continues). 401/438 challenge responses are exempt.
+        if (p.signed_request) {
+            const bool exempt_challenge =
+                msg.cls == MsgClass::Error && is_challenge_code(peek_error_code(msg));
+            if (!exempt_challenge) {
+                auto v = verify_message_integrity(raw, to_span(current_key()), crypto_provider_);
+                if (!v || !v.value()) return {};  // discard: leave the transaction pending
+            }
+        }
         // Handle first, erase after: handle_401/438 reissue needs `p`
         // (which lives in the map), so erasing up-front would dangle it.
-        result<void, Error> r = {};
+        result<void, Error> resp = {};
         if (msg.cls == MsgClass::Success) {
-            r = handle_success(p, msg);
-        } else if (msg.cls == MsgClass::Error) {
-            r = handle_error(p, msg);
+            resp = handle_success(p, msg);
+        } else {
+            resp = handle_error(p, msg);
         }
         pending_.erase(msg.txn_id);
-        return r;
+        return resp;
+    }
+
+    // Peek the ERROR-CODE of an error response without the rest of handle_error()'s
+    // side effects (401/438/300 branching, event emission).
+    [[nodiscard]] static std::uint16_t peek_error_code(const TurnMessage& msg) noexcept {
+        for (const auto& a : msg.attrs) {
+            if (a.type == kAttrErrorCode) {
+                if (const auto* sv = std::get_if<AttrValue>(&a.value)) {
+                    if (const auto* e = std::get_if<byoio::stun::ErrorCode>(sv)) return e->code;
+                }
+            }
+        }
+        return 0;
     }
 
     result<void, Error> handle_success(Pending& p, const TurnMessage& msg) {
@@ -717,7 +755,7 @@ private:
     // Re-issue the original request with a fresh transaction id and the new nonce.
     result<void, Error> reissue(Pending& p) {
         auto old_txn = p.txn_id;
-        auto new_id = new_txn();
+        auto new_id = byoio::stun::random_txn_id();
         // Re-decode the original request, patch txn id + USERNAME/NONCE/REALM, re-encode.
         auto decoded = byoio::turn::decode(to_span(p.encoded));
         if (!decoded) return decoded.error();
@@ -740,6 +778,7 @@ private:
         if (auto r = add_message_integrity(encoded, current_key(), crypto_provider_); !r)
             return r.error();
         p.encoded = encoded;
+        p.signed_request = true;  // reissue() always runs post-challenge, with a nonce in hand
         p.retx.arm(now());
         pending_[new_id] = std::move(p);
         pending_.erase(old_txn);

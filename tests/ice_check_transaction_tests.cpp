@@ -96,7 +96,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         OpenSSLCrypto crypto;
         const auto mapped = TransportAddress::ipv4({203, 0, 113, 9}, 54321);
         auto resp =
-            build_check_success_response(txn_of(to_span(out.bytes)), mapped, "alicepwd", crypto);
+            build_check_success_response(txn_of(to_span(out.bytes)), mapped, "bobpwd", crypto);
         REQUIRE(resp);
         h.deliver(remote, resp.value());
 
@@ -116,7 +116,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         OpenSSLCrypto crypto;
         const auto mapped = TransportAddress::ipv4({203, 0, 113, 9}, 1);
         auto resp =
-            build_check_success_response(txn_of(to_span(out.bytes)), mapped, "alicepwd", crypto);
+            build_check_success_response(txn_of(to_span(out.bytes)), mapped, "bobpwd", crypto);
         REQUIRE(resp);
         h.deliver(other, resp.value());  // wrong source address
 
@@ -134,7 +134,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         TxnId other_txn{};
         for (auto& b : other_txn) b = std::byte{0xAA};
         auto resp = build_check_success_response(
-            other_txn, TransportAddress::ipv4({203, 0, 113, 9}, 1), "alicepwd", crypto);
+            other_txn, TransportAddress::ipv4({203, 0, 113, 9}, 1), "bobpwd", crypto);
         REQUIRE(resp);
         h.deliver(remote, resp.value());
 
@@ -149,7 +149,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         auto out = h.drain_one();
 
         OpenSSLCrypto crypto;
-        auto resp = build_role_conflict_response(txn_of(to_span(out.bytes)), "alicepwd", crypto);
+        auto resp = build_role_conflict_response(txn_of(to_span(out.bytes)), "bobpwd", crypto);
         REQUIRE(resp);
         h.deliver(remote, resp.value());
 
@@ -172,7 +172,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         m.attrs.push_back(Attr{kAttrErrorCode, ErrorCode{400, "Bad Request"}});
         Bytes encoded = encode(m);
         OpenSSLCrypto crypto;
-        REQUIRE(add_message_integrity(encoded, to_span(short_term_key("alicepwd")), crypto));
+        REQUIRE(add_message_integrity(encoded, to_span(short_term_key("bobpwd")), crypto));
         h.deliver(remote, encoded);
 
         auto ev = h.poll_event();
@@ -220,7 +220,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         OpenSSLCrypto crypto;
         const auto mapped = TransportAddress::ipv4({203, 0, 113, 9}, 54321);
         auto resp =
-            build_check_success_response(txn_of(to_span(out.bytes)), mapped, "alicepwd", crypto);
+            build_check_success_response(txn_of(to_span(out.bytes)), mapped, "bobpwd", crypto);
         REQUIRE(resp);
         h.deliver(remote, resp.value());
         REQUIRE(h.poll_event().has_value());  // consume the Success event
@@ -267,10 +267,61 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         Bytes encoded = encode(m);
         h.deliver(remote, encoded);
 
-        // The transaction still finalizes (txn id matched, retx cancelled)
-        // but emits no terminal event since it's neither Success nor Error.
-        CHECK(h.tx.done());
+        // RFC 8489 §6.3: only Success/Error responses can conclude a
+        // transaction -- an Indication (or Request) echoing our txn id, e.g.
+        // forged, must never cancel retransmission or finalize us.
+        CHECK_FALSE(h.tx.done());
         CHECK_FALSE(h.poll_event().has_value());
+
+        // A real, correctly signed response afterward still completes it.
+        OpenSSLCrypto crypto;
+        const auto mapped = TransportAddress::ipv4({203, 0, 113, 9}, 54321);
+        auto resp = build_check_success_response(m.txn_id, mapped, "bobpwd", crypto);
+        REQUIRE(resp);
+        h.deliver(remote, resp.value());
+        auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == CheckEvent::Kind::Success);
+        CHECK(h.tx.done());
+    }
+
+    TEST_CASE("a response with missing or wrong MESSAGE-INTEGRITY is discarded") {
+        Harness h;
+        CheckTxnTestAccess::set_now(TimePoint{});
+        h.send(make_cmd());
+        auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+
+        // Unsigned success response: a real peer always signs with FINGERPRINT
+        // + MESSAGE-INTEGRITY (RFC 8445 §7.3), so this must be rejected.
+        StunMessage m;
+        m.method = kMethodBinding;
+        m.cls = MsgClass::Success;
+        m.txn_id = txn;
+        m.attrs.push_back(Attr{kAttrXorMappedAddress,
+                               XorMappedAddr{TransportAddress::ipv4({203, 0, 113, 9}, 54321)}});
+        h.deliver(remote, encode(m));
+        CHECK_FALSE(h.poll_event().has_value());
+        CHECK_FALSE(h.tx.done());
+
+        // Signed with the wrong password: still rejected.
+        OpenSSLCrypto crypto;
+        Bytes wrongly_signed = encode(m);
+        REQUIRE(
+            add_message_integrity(wrongly_signed, to_span(short_term_key("not-bobpwd")), crypto));
+        h.deliver(remote, wrongly_signed);
+        CHECK_FALSE(h.poll_event().has_value());
+        CHECK_FALSE(h.tx.done());
+
+        // The correctly signed response still completes the transaction.
+        const auto mapped = TransportAddress::ipv4({203, 0, 113, 9}, 54321);
+        auto resp = build_check_success_response(txn, mapped, "bobpwd", crypto);
+        REQUIRE(resp);
+        h.deliver(remote, resp.value());
+        auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == CheckEvent::Kind::Success);
+        CHECK(h.tx.done());
     }
 
     TEST_CASE("close() cancels retransmission and marks the transaction done") {

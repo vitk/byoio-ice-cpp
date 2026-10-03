@@ -125,7 +125,7 @@ public:
             outbound_.push_back(ServerOutbound{dg.from, cached->second.response});
             return {};
         }
-        return dispatch(req, dg.from);
+        return dispatch(req, dg.from, to_span(dg.data));
     }
 
     result<void, Error> handle_write(std::monostate) { return {}; }
@@ -181,23 +181,23 @@ public:
     }
 
 private:
-    TxnId new_txn() noexcept {
-        static std::uint8_t n = 1;
-        TxnId t{};
-        std::generate(t.begin(), t.end(), []() { return std::byte{n++}; });
-        return t;
-    }
-
     void enqueue(TransportAddress to, Bytes b) {
         outbound_.push_back(ServerOutbound{to, std::move(b)});
     }
 
-    result<void, Error> dispatch(const StunMessage& req, TransportAddress src) {
+    result<void, Error> dispatch(const StunMessage& req, TransportAddress src, ByteSpan raw) {
         // RFC 8489 §6.3.1: unknown comprehension-required attrs -> 420.
         for (const auto& a : req.attrs) {
             if (attr_comprehension_required(a.type) && !is_known_attr(a.type)) {
                 return send_error(req, src, 420, "Unknown Attribute");
             }
+        }
+        // RFC 8489 §9.2.4: when a CredentialPolicy is configured, every request
+        // must be authenticated before being dispatched. An agent with no
+        // policy remains an intentionally unauthenticated responder (e.g. a
+        // public Binding service) — that mode is unchanged.
+        if (creds_ != nullptr) {
+            if (auto rejected = authenticate(req, src, raw)) return *rejected;
         }
         // Find a handler for this method.
         auto hit = handlers_.find(req.method);
@@ -210,6 +210,36 @@ private:
         if (req.method == kMethodBinding) return handle_binding(req, src);
         // Unknown method -> 400.
         return send_error(req, src, 400, "Bad Request");
+    }
+
+    // Authenticate `req` per RFC 8489 §9.2.4 (long-term credential mechanism).
+    // Returns a short-circuiting error result if authentication fails/is
+    // incomplete, or nullopt if `req` is authenticated and dispatch should
+    // proceed.
+    std::optional<result<void, Error>> authenticate(const StunMessage& req, TransportAddress src,
+                                                    ByteSpan raw) {
+        bool has_integrity = false;
+        for (const auto& a : req.attrs) {
+            if (a.type == kAttrMessageIntegrity || a.type == kAttrMessageIntegritySha256) {
+                has_integrity = true;
+            }
+        }
+        if (!has_integrity) {
+            return send_error(req, src, 401, "Unauthenticated");
+        }
+        auto username = text_attr(req, kAttrUsername);
+        if (!username || !has_attr(req, kAttrRealm) || !has_attr(req, kAttrNonce)) {
+            return send_error(req, src, 400, "Bad Request");
+        }
+        auto key = creds_->long_term_key(*username, realm_of(req));
+        if (!key) {
+            return send_error(req, src, 401, "Unauthenticated");
+        }
+        auto verified = verify_message_integrity(raw, to_span(*key), crypto_);
+        if (!verified || !verified.value()) {
+            return send_error(req, src, 401, "Unauthenticated");
+        }
+        return std::nullopt;
     }
 
     // Binding success: XOR-MAPPED-ADDRESS = request source.
@@ -282,6 +312,22 @@ private:
             }
         }
         return default_realm_;
+    }
+
+    static std::optional<std::string> text_attr(const StunMessage& req, std::uint16_t type) {
+        for (const auto& a : req.attrs) {
+            if (a.type == type) {
+                if (const auto* t = std::get_if<TextAttr>(&a.value)) return t->s;
+            }
+        }
+        return std::nullopt;
+    }
+
+    static bool has_attr(const StunMessage& req, std::uint16_t type) noexcept {
+        for (const auto& a : req.attrs) {
+            if (a.type == type) return true;
+        }
+        return false;
     }
 
     static bool attr_comprehension_required(std::uint16_t type) noexcept { return type < 0x8000; }

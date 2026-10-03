@@ -702,7 +702,9 @@ TEST_SUITE("IceAgent robustness to malformed/unexpected datagrams") {
         m.attrs.push_back(Attr{kAttrErrorCode, ErrorCode{400, "Bad Request"}});
         Bytes encoded = encode(m);
         OpenSSLCrypto crypto;
-        REQUIRE(add_message_integrity(encoded, to_span(short_term_key("apwd")), crypto));
+        // Alice signed her outgoing check with Bob's declared password
+        // (cfg.remote.pwd); she must verify this response with that same key.
+        REQUIRE(add_message_integrity(encoded, to_span(short_term_key("bpwd")), crypto));
         (void)alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, encoded});
 
         // The finished transaction is only swept (and conclusion
