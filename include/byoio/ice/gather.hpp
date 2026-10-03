@@ -9,30 +9,9 @@
 // pushes the result back" shape as StunDiscovery/DnsResolver
 // (byoio/stun/uri.hpp).
 //
-// CandidateGatherer is deliberately decoupled from IceAgent: the application
-// drains poll_read() and calls agent.handle_write(add_local_candidate(...))
-// itself, the same way it already drives a resolved StunDiscovery result into
-// whatever needs a server address. A trickle-enabled IceAgent
-// (IceAgentConfig::trickle = true) is the natural pairing, since gathering
-// produces candidates incrementally; the GatheredCandidate::Kind::Complete
-// event tells the caller when to call IceAgent::local_candidates_done()
-// (RFC 8838 §13).
-//
-// M11a: host candidates from an adapter-supplied interface list.
-// M11b: for each surviving interface, one StunClientTransaction per
-// configured STUN server yields a server-reflexive candidate, and one
-// TurnClient per configured TURN server yields a relay candidate (plus its
-// srflx as the related address). Both run concurrently, keyed by
-// (interface, server) so one slow/failing server never blocks the others. A
-// TurnClient allocation is kept alive (refreshed) for as long as the caller
-// keeps driving handle_timeout() -- gathering doesn't tear down relay
-// allocations once the candidate has been emitted, since the relay
-// candidate stays usable only while the allocation lives.
-// M11c (this file): when GatherConfig::mdns is set, each host candidate is
-// assigned a random "<uuid>.local" name (mdns.hpp) and a RegisterMdnsName
-// request is emitted for the adapter to publish it, mirroring how Start()
-// emits an EnumerateInterfaces request -- both share the same GatherRequest
-// eout channel, queued in emission order.
+// See README.md (this directory), "Candidate gathering", for the full
+// host/srflx/relay sourcing pipeline as a diagram, the IceAgent-decoupling
+// rationale, and the mDNS (RFC 8828) opt-in.
 #pragma once
 
 #include <array>

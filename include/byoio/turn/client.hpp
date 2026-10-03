@@ -8,17 +8,8 @@
 // it drains poll_write() for bytes to send, poll_read() for allocation/permission/
 // channel results, and poll_event() for TurnClientEvent (Allocated, DataFromPeer, ...).
 //
-// Key flows (RFC 8656):
-// - Allocate (§7): request with REQUESTED-TRANSPORT(UDP); on 401/438 stash nonce+realm,
-//   recompute ha1, re-issue; on 300 Try Alternate surface alternate server; on success
-//   store relayed/srflx/lifetime and emit Allocated.
-// - Refresh (§8): refresh at lifetime-60s; LIFETIME(0) deletes; on success update lifetime.
-// - CreatePermission (§10): install/refresh a peer permission (300s, §9).
-// - ChannelBind (§12.1): bind channel 0x4000-0x4FFF to a peer (600s, §12/§3.5).
-// - Send indication (§11.1) / ChannelData (§12.5): send app data to a peer; prefer
-//   ChannelData when a channel is bound, else Send indication.
-// - Data indication (§11.4) / ChannelData (§12.6): receive app data from a peer;
-//   emit DataFromPeer.
+// See README.md (this directory) for the full Allocate/Refresh/CreatePermission/
+// ChannelBind/Send-Data lifecycle as a sequence diagram.
 #pragma once
 
 #include <algorithm>
@@ -405,7 +396,7 @@ private:
     // Current HMAC key: long-term ha1 (MD5 by default; SHA-256 when the server negotiates it).
     [[nodiscard]] Bytes current_key() const {
         return byoio::stun::long_term_key_md5(creds_.username, creds_.realm, creds_.password,
-                                            crypto_provider_);
+                                              crypto_provider_);
     }
 
     // ---- request builders ----
@@ -902,6 +893,6 @@ private:
 // the check must be outside the class body.  Other instantiations are checked
 // at use site (e.g. in the tests).
 static_assert(byoio::core::Protocol<TurnClient<byoio::crypto::OpenSSLCrypto>, RawDatagram,
-                                  TurnClientCmd, TurnClientSignal>);
+                                    TurnClientCmd, TurnClientSignal>);
 
 }  // namespace byoio::turn

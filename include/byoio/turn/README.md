@@ -1,0 +1,121 @@
+# byoio::turn
+
+A sans-IO implementation of TURN (RFC 8656): relay allocation, permissions,
+channels, and data relay, both client and server sides. TURN is a STUN
+extension -- most TURN messages are STUN-formatted and this layer reuses
+`byoio::stun`'s codec and long-term auth rather than duplicating them; only
+the TURN-specific attributes and the non-STUN ChannelData framing are new.
+
+## Files in this directory
+
+| File | Contents |
+| --- | --- |
+| `attr.hpp` | TURN attribute type constants, typed value structs (CHANNEL-NUMBER, LIFETIME, XOR-PEER-ADDRESS, DATA, XOR-RELAYED-ADDRESS, ...), the `TurnAttrValue` union (shared STUN attributes delegate to `byoio::stun::AttrValue`) |
+| `codec.hpp` | `decode()`/`encode()` for `TurnMessage` (reuses `byoio::stun`'s header/TLV parsing), plus `ChannelData` encode/decode (its own 4-byte header, not STUN-formatted) |
+| `client.hpp` | `TurnClient`: one allocation's client-side state machine |
+| `server.hpp` | `TurnServerAgent`: server-side state machine for many 5-tuples at once, relay I/O delegated to the adapter via `ServerAction`/`TurnServerEvent` |
+
+## The allocation lifecycle, precisely
+
+Neither `TurnClient` nor `TurnServerAgent` ever touches a socket -- an
+adapter carries bytes between them, and a *second* adapter responsibility
+(opening/using the actual relay socket) sits between `TurnServerAgent` and
+the peer. This is the full lifecycle `examples/turn_echo.cpp` and
+`tests/netsim_turn_tests.cpp` both drive end to end:
+
+```mermaid
+sequenceDiagram
+    participant App as Application
+    participant Client as TurnClient
+    participant Server as TurnServerAgent
+    participant Relay as Relay adapter
+    participant Peer as Peer
+
+    App->>Client: handle_write(Allocate)
+    Client->>Server: Allocate Request
+    Server-->>Client: 401 Unauthorized (REALM, NONCE)
+    Note over Client: learn realm+nonce,<br/>recompute ha1, re-issue
+    Client->>Server: Allocate Request (with credentials)
+    Server->>Relay: poll_read yields AllocateRelaySocket
+    Relay-->>Server: handle_event(RelaySocketBound)
+    Server-->>Client: 200 Success (XOR-RELAYED-ADDRESS, srflx, LIFETIME)
+    Client->>App: poll_read yields Allocated{relayed, srflx}
+
+    App->>Client: handle_write(CreatePermission{peer})
+    Client->>Server: CreatePermission Request
+    Server-->>Client: 200 Success
+    Client->>App: poll_read yields PermissionOk
+
+    App->>Client: handle_write(ChannelBind{peer, channel})
+    Client->>Server: ChannelBind Request
+    Server-->>Client: 200 Success
+    Client->>App: poll_read yields ChannelBound
+
+    App->>Client: handle_write(SendDataChannel{channel, data})
+    Client->>Server: ChannelData(channel, data)
+    Server->>Relay: poll_read yields SendToPeer
+    Relay->>Peer: UDP datagram
+    Peer-->>Relay: UDP datagram (reply)
+    Relay-->>Server: handle_event(PeerDatagram)
+    Server-->>Client: ChannelData(channel, data)
+    Client->>App: poll_read yields DataFromPeer
+
+    App->>Client: handle_write(Refresh)
+    Client->>Server: Refresh Request
+    Server-->>Client: 200 Success
+    Client->>App: poll_read yields AllocationRefreshed
+
+    App->>Client: handle_write(Delete)
+    Client->>Server: Refresh Request (LIFETIME=0)
+    Server-->>Client: 200 Success
+    Client->>App: poll_read yields AllocationClosed
+```
+
+A few things worth calling out:
+- **Allocate's success response is deferred** until the adapter reports the
+  relay socket bind (`RelaySocketBound`) -- `TurnServerAgent` never assumes
+  the bind succeeds synchronously.
+- **ChannelData is preferred over Send/Data indications** once a channel is
+  bound (smaller per-packet overhead, RFC 8656 §12.4); `TurnClient` falls
+  back to a Send indication (`TurnClientCmd::Kind::SendTo`) when no channel
+  is bound for that peer.
+- **Permission and channel timers** (300s / 600s, refreshed 60s before
+  expiry) and the **allocation refresh/expiry timers** are all driven by
+  `handle_timeout(now)` on both sides -- nothing here depends on wall-clock
+  time, which is what lets `tests/turn_client_tests.cpp` and
+  `tests/netsim_turn_tests.cpp` exercise multi-minute timer behavior in
+  milliseconds of real test time.
+
+## The server's relay-action model
+
+`TurnServerAgent` processes many clients' 5-tuples at once but never opens
+a socket itself -- every relay-socket operation is a `ServerAction` for the
+adapter to execute, and every relay-side event (a peer's datagram arriving,
+a relay socket successfully binding) comes back in as a `TurnServerEvent`:
+
+```mermaid
+flowchart LR
+  Client["TURN client traffic"] -->|"handle_read(TurnServerDatagram)"| Agent["TurnServerAgent"]
+  Agent -->|"poll_read yields ServerAction<br/>(AllocateRelaySocket, SendToPeer,<br/>InstallPermission, BindChannel, ...)"| Adapter["Adapter<br/>(owns the real relay sockets)"]
+  Adapter -->|"handle_event(TurnServerEvent)<br/>(RelaySocketBound, PeerDatagram, ...)"| Agent
+  Agent -->|"poll_write yields TurnServerOutbound"| Client
+```
+
+This split is what lets `tests/turn_server_tests.cpp` drive the full
+protocol logic (error codes, quota enforcement, expiry) with a fake relay
+adapter that just records which `ServerAction`s were requested, with no
+real sockets anywhere in the test.
+
+## Testing
+
+| Test file | Covers |
+| --- | --- |
+| `tests/turn_tests.cpp` | Message/attribute codec round-trips, ChannelData framing |
+| `tests/turn_client_tests.cpp` | `TurnClient`: Allocate success/401-reauth/300-alternate/403-forbidden/timeout, Refresh+Delete, CreatePermission, ChannelBind, Send/Data, ChannelData, refresh/expiry timers |
+| `tests/turn_server_tests.cpp` | `TurnServerAgent`: Allocate + deferred relay bind, all error codes (437/440/441/442/443/486/508), CreatePermission/ChannelBind, Send->SendToPeer, peer Data/ChannelData relay, retransmission idempotency, expiry |
+| `tests/netsim_turn_tests.cpp` | The real client+server pair driven over `byoio::netsim`, proving a relay candidate bypasses a Symmetric-NAT'd client's own mapping/filtering end to end |
+
+See [`tests/README.md`](../../../tests/README.md) for the full test-suite
+map. `examples/turn_echo.cpp` (gated behind `BYOIO_BUILD_EXAMPLES`) runs
+this exact lifecycle over real loopback UDP with no external TURN server;
+`examples/turn_coturn_test.cpp` runs it against a real coturn deployment.

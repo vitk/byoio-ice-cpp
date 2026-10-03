@@ -6,72 +6,10 @@
 // check.hpp), peer-reflexive candidate learning (§7.3.1.3), role-conflict
 // handling (§7.3.1.1), and regular nomination + concluding ICE (§8).
 //
-// Trickle ICE (RFC 8838): when `IceAgentConfig::trickle` is set,
-// add_local_candidate()/add_remote_candidate() also work *after* Start(),
-// pairing the new candidate against every already-known candidate on the
-// other side (§10/§12 -- reusing form_pairs() for the single-candidate
-// case) and inserting the result as Waiting via Checklist::add_pair(). A
-// redundant new pair (same local base + remote address as an existing one)
-// is pruned against the existing pair, favoring priority except that a
-// pair with a live check (InProgress) or already Succeeded is never
-// replaced -- a conservative simplification of RFC 8838 §10's full pruning
-// rule that avoids invalidating an in-flight/validated check.
-// local_candidates_done()/remote_candidates_done() mark each side's
-// candidate generation complete (RFC 8838 §13/§14); Failed is only
-// declared once both sides are done *and* nothing is left to try, so a
-// still-trickling session isn't misdiagnosed as failed. When `trickle` is
-// unset (the default), Start() marks both sides done immediately,
-// preserving the M8 one-shot behavior exactly.
-//
-// ICE-lite (RFC 8445 §4.2/§8.2.1): when `IceAgentConfig::lite` is set, the
-// agent is forced to the Controlled role (a lite agent never controls) and
-// never self-initiates a check -- handle_timeout() only ever dispatches
-// Checklist::next_triggered_check(), never the ordinary Waiting/Frozen
-// fallback, and maybe_nominate() is already a no-op for a Controlled role.
-// It still answers inbound checks and performs the resulting triggered
-// check back to the peer exactly like a full agent (§7.3.1.4 applies
-// regardless of lite status). add_local_candidate() rejects any candidate
-// that isn't Host (a lite agent MUST NOT gather srflx/relay candidates).
-// The rare "both agents are lite" case (§8.2.2: no checks at all, just pick
-// the highest-priority pair) is out of scope.
-//
-// Consent freshness (RFC 7675): when `IceAgentConfig::consent` is set (and
-// the agent isn't lite -- §1 exempts lite agents, which only ever answer),
-// each component's nominated pair gets a periodic STUN Binding request
-// (reusing check.hpp's build_check_request via a CheckClientTransaction
-// configured with zero retransmissions, since §5.1 sends each consent
-// check exactly once and just tries again next interval) at a jittered
-// `consent_period` (default 5s, ±20%). A ConsentLost event fires once
-// `consent_timeout` (default 30s) elapses since the last valid response;
-// per §5.1 a late response after that point does not un-latch it.
-//
-// ICE restart (RFC 8445 §9): restart_ice(new_local, new_remote) resets the
-// checklist, candidate lists, and all per-generation state (including
-// consent) under fresh credentials, ready for the caller to add candidates
-// and call Start() again. This is a full reset, not RFC 8445's more
-// nuanced "run the old and new checklists side by side" model: the caller
-// is responsible for keeping media flowing on the last known selected pair
-// (from the most recent Nominated event) until a new one arrives.
-//
-// Scope still deliberately deferred to later milestones:
-//   * Multi-stream sessions: one IceAgent runs exactly one checklist, for
-//     one or more *components* of a single media stream. Running several
-//     streams means running several IceAgents and propagating a succeeded
-//     pair's foundation across them via each Checklist's
-//     unfreeze_foundation() (see checklist.hpp's class comment).
-//   * Triggered checks are only dispatched on the next Ta pacing tick, not
-//     immediately on arrival -- simpler clock handling at the cost of a
-//     small latency most real stacks avoid by firing them right away.
-//   * Malformed or unauthenticated inbound checks are dropped silently
-//     rather than answered with a STUN error response.
-//   * Candidate order preservation while trickling (§17) and half-trickle
-//     interop (§16) are not specially handled -- candidates are processed
-//     in whatever order handle_write() receives them.
-//   * Consent jitter uses a small deterministic xorshift PRNG seeded from
-//     the session tiebreaker, not a cryptographic RNG -- RFC 7675's jitter
-//     goal is spreading load across many sessions, not security (unlike
-//     the tiebreaker/transaction-id randomness elsewhere), so determinism
-//     (and therefore reproducible tests) was chosen over unpredictability.
+// See README.md (this directory) for the Checklist state diagram, the
+// IceAgent orchestration sequence diagram, and a full reference for every
+// IceAgentConfig knob (trickle, ICE-lite, consent freshness, restart) plus
+// the scope deliberately deferred to later milestones.
 #pragma once
 
 #include <chrono>
@@ -133,8 +71,7 @@ struct IceAgentConfig {
     bool trickle = false;
     // RFC 8445 §4.2: ICE-lite mode. Forces the Controlled role, restricts
     // add_local_candidate() to Host candidates, and never self-initiates a
-    // check (only triggered checks in response to the peer). See the file
-    // comment.
+    // check (only triggered checks in response to the peer). See README.md.
     bool lite = false;
     // RFC 7675: send periodic consent-freshness checks on each component's
     // nominated pair once ICE concludes. Ignored when `lite` is set (a
