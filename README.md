@@ -307,6 +307,57 @@ find_package(byoio CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE byoio::stun byoio::turn byoio::ice byoio::crypto::openssl)
 ```
 
+## Using this as a dependency
+
+This is a `0.1.0`, pre-1.0 library:
+
+- No API/ABI stability guarantees yet -- expect breaking changes between minor versions.
+- Pin an exact tag or commit for anything beyond local experimentation; don't float on `master`.
+
+Three ways to consume it, depending on your build setup:
+
+### FetchContent
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(byoio
+  GIT_REPOSITORY <repo-url>
+  GIT_TAG        <commit-or-tag>)   # pin, per the versioning note above
+set(BYOIO_BUILD_TESTS OFF CACHE BOOL "" FORCE)   # see footgun below
+FetchContent_MakeAvailable(byoio)
+
+target_link_libraries(my_app PRIVATE byoio::stun byoio::turn byoio::ice byoio::crypto::openssl)
+```
+
+### Vendored submodule + `add_subdirectory`
+
+```cmake
+set(BYOIO_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory(third_party/byoio-ice-cpp)
+```
+
+- **Footgun**: `BYOIO_BUILD_TESTS` defaults `ON` (it's meant for this repo's own
+  development builds). A plain `add_subdirectory()` without overriding it also runs
+  this library's `enable_testing()` + `add_subdirectory(tests)`, registering all 22 of
+  its own doctest suites inside *your* build. Set `BYOIO_BUILD_TESTS=OFF` (as above)
+  before vendoring it. `BYOIO_BUILD_EXAMPLES` already defaults `OFF`, so no action is
+  needed there.
+
+### Installed package (`find_package` / pkg-config)
+
+Build once, install, then consume from any CMake or pkg-config-based project -- see
+[Install + pkg-config](#install--pkg-config) above for the exact commands.
+
+### Choosing a crypto backend
+
+- Default (`-DBYOIO_CRYPTO=openssl`): adds `byoio::crypto::openssl`, a *compiled* target
+  that links real OpenSSL 3 (`libcrypto`) -- a genuine build/link dependency, unlike the
+  header-only protocol targets.
+- `-DBYOIO_CRYPTO=none`: skips the OpenSSL backend entirely. Bring your own
+  `CryptoProvider`-concept type instead (see
+  [`include/byoio/crypto/README.md`](include/byoio/crypto/README.md)) if you want to
+  avoid an OpenSSL dependency altogether.
+
 ## Usage
 
 ### Decode / encode a STUN message
