@@ -7,16 +7,18 @@
 #include <string_view>
 #include <vector>
 
-#include "doctest.h"
 #include "byoio/core/bytes.hpp"
 #include "byoio/core/transport_address.hpp"
+#include "byoio/crypto/openssl_crypto.hpp"
 #include "byoio/stun/attr.hpp"
+#include "byoio/stun/auth.hpp"
 #include "byoio/stun/codec.hpp"
 #include "byoio/stun/integrity.hpp"
 #include "byoio/stun/message.hpp"
 #include "byoio/turn/attr.hpp"
 #include "byoio/turn/codec.hpp"
 #include "byoio/turn/server.hpp"
+#include "doctest.h"
 
 using namespace byoio::core;
 using namespace byoio::stun;
@@ -983,6 +985,118 @@ TEST_SUITE("TurnServerAgent: authentication") {
             if (a.type == kAttrMessageIntegrity) has_integrity = true;
         }
         CHECK(has_integrity);
+    }
+}
+
+TEST_SUITE("TurnServerAgent: SHA1/SHA256 sibling consistency") {
+    // Real credential policies (unlike StubCrypto's always-zero HMAC, real
+    // OpenSSL HMACs actually distinguish a correct key/algorithm from an
+    // incorrect one, which these tests need).
+    using RealServer = TurnServerAgent<byoio::crypto::OpenSSLCrypto>;
+    struct RealTestAccess {
+        static void set_now(TimePoint t) { RealServer::now() = t; }
+    };
+    class RealCredsMd5 : public CredentialPolicy {
+    public:
+        [[nodiscard]] std::optional<Bytes> long_term_key(std::string_view username,
+                                                         std::string_view realm) const override {
+            if (username != "alice") return std::nullopt;
+            byoio::crypto::OpenSSLCrypto crypto;
+            return byoio::stun::long_term_key_md5("alice", realm, "secret", crypto);
+        }
+    };
+    class RealCredsSha256 : public CredentialPolicy {
+    public:
+        [[nodiscard]] std::optional<Bytes> long_term_key(std::string_view username,
+                                                         std::string_view realm) const override {
+            if (username != "alice") return std::nullopt;
+            byoio::crypto::OpenSSLCrypto crypto;
+            return byoio::stun::long_term_key_sha256("alice", realm, "secret", crypto);
+        }
+    };
+
+    TEST_CASE(
+        "Allocate authenticated via MESSAGE-INTEGRITY-SHA256 only succeeds; "
+        "response is signed with SHA256, not SHA1") {
+        RealTestAccess::set_now(TimePoint{});
+        RealCredsSha256 creds;
+        RealServer agent{&creds};
+        byoio::crypto::OpenSSLCrypto crypto;
+        auto key = byoio::stun::long_term_key_sha256("alice", "example.org", "secret", crypto);
+
+        TurnMessage m;
+        m.method = kMethodAllocate;
+        m.cls = MsgClass::Request;
+        TxnId txn{};
+        txn[0] = std::byte{0xE1};
+        m.txn_id = txn;
+        m.attrs.push_back({kAttrRequestedTransport, TurnAttrValue{RequestedTransport{kProtoUdp}}});
+        m.attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{"alice"}}));
+        m.attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{"example.org"}}));
+        m.attrs.push_back(shared_attr(kAttrNonce, AttrValue{TextAttr{"nonce-abc"}}));
+        Bytes enc = byoio::turn::encode(m);
+        REQUIRE(add_message_integrity_sha256(enc, to_span(key), crypto));
+
+        (void)agent.handle_read({client, enc});
+        auto a = agent.poll_read();
+        REQUIRE(a.has_value());
+        CHECK(a->kind == ServerAction::Kind::AllocateRelaySocket);
+
+        TurnServerEvent ev{};
+        ev.kind = TurnServerEvent::Kind::RelaySocketBound;
+        ev.client = client;
+        ev.relayed = relayed;
+        (void)agent.handle_event(ev);
+
+        auto out = agent.poll_write();
+        REQUIRE(out.has_value());
+        auto resp = decode_resp(to_span(out->bytes));
+        CHECK(resp.cls == MsgClass::Success);
+        bool has_sha256 = false, has_sha1 = false;
+        for (const auto& ra : resp.attrs) {
+            if (ra.type == kAttrMessageIntegritySha256) has_sha256 = true;
+            if (ra.type == kAttrMessageIntegrity) has_sha1 = true;
+        }
+        CHECK(has_sha256);
+        CHECK(!has_sha1);
+        auto v = verify_message_integrity_sha256(to_span(out->bytes), to_span(key), crypto);
+        REQUIRE(v.has_value());
+        CHECK(v.value());
+    }
+
+    TEST_CASE(
+        "Allocate with a valid MESSAGE-INTEGRITY but an invalid MESSAGE-INTEGRITY-SHA256 "
+        "is rejected") {
+        // Previously the server only ever checked SHA1, so a genuinely valid
+        // SHA1 MAC alone was enough to authenticate the request even when an
+        // accompanying MESSAGE-INTEGRITY-SHA256 attribute did not verify.
+        RealTestAccess::set_now(TimePoint{});
+        RealCredsMd5 creds;
+        RealServer agent{&creds};
+        byoio::crypto::OpenSSLCrypto crypto;
+        auto key_md5 = byoio::stun::long_term_key_md5("alice", "example.org", "secret", crypto);
+
+        TurnMessage m;
+        m.method = kMethodAllocate;
+        m.cls = MsgClass::Request;
+        TxnId txn{};
+        txn[0] = std::byte{0xE2};
+        m.txn_id = txn;
+        m.attrs.push_back({kAttrRequestedTransport, TurnAttrValue{RequestedTransport{kProtoUdp}}});
+        m.attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{"alice"}}));
+        m.attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{"example.org"}}));
+        m.attrs.push_back(shared_attr(kAttrNonce, AttrValue{TextAttr{"nonce-abc"}}));
+        Bytes enc = byoio::turn::encode(m);
+        REQUIRE(add_message_integrity(enc, to_span(key_md5), crypto));  // genuinely valid SHA1
+        const Bytes wrong_key(32, std::byte{0xAA});
+        REQUIRE(add_message_integrity_sha256(enc, to_span(wrong_key), crypto));  // invalid SHA256
+
+        (void)agent.handle_read({client, enc});
+        auto out = agent.poll_write();
+        REQUIRE(out.has_value());
+        auto resp = decode_resp(to_span(out->bytes));
+        CHECK(resp.cls == MsgClass::Error);
+        CHECK(error_code_of(resp) == 441);  // Wrong Credentials
     }
 }
 

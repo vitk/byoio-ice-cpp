@@ -403,11 +403,14 @@ byoio::stun::StunClientTransaction<> client;
 byoio::stun::StunClientCmd cmd;
 cmd.server = server_addr;
 cmd.fingerprint = true;
-client.handle_write(std::move(cmd));
-// run_blocking_client() drains client.poll_write() -> sendto(server),
-// waits for a response -> client.handle_read(), retransmits on timeout,
-// and returns std::optional<StunClientEvent> — the final event
-// (Success/Error/AlternateServer/Timeout), or nullopt if the deadline elapsed.
+// run_blocking_client() resyncs the injectable clock and calls
+// client.handle_write(cmd) itself (in that order, so the first request's
+// retransmit timer is armed from a fresh clock), then drains
+// client.poll_write() -> sendto(server), waits for a response ->
+// client.handle_read(), retransmits on timeout, and returns
+// std::optional<StunClientEvent> — the final event (Success/Error/
+// AlternateServer/Timeout), or nullopt if the deadline elapsed.
+run_blocking_client(client, sock, server_addr, std::move(cmd), deadline);
 ```
 
 ### STUN Binding server over blocking UDP

@@ -65,6 +65,7 @@ using byoio::stun::XorMappedAddr;
 using byoio::stun::Clock;
 using byoio::stun::Duration;
 using byoio::stun::kAttrMessageIntegrity;
+using byoio::stun::kAttrMessageIntegritySha256;
 using byoio::stun::kAttrNonce;
 using byoio::stun::kAttrRealm;
 using byoio::stun::kAttrUsername;
@@ -77,6 +78,7 @@ using byoio::stun::kMethodCreatePermission;
 using byoio::stun::kMethodData;
 using byoio::stun::kMethodRefresh;
 using byoio::stun::kMethodSend;
+using byoio::stun::long_term_key_sha256;
 using byoio::stun::MsgClass;
 using byoio::stun::RetxPolicy;
 using byoio::stun::RetxState;
@@ -84,6 +86,7 @@ using byoio::stun::TextAttr;
 using byoio::stun::TimePoint;
 using byoio::stun::TxnId;
 using byoio::stun::verify_message_integrity;
+using byoio::stun::verify_message_integrity_sha256;
 
 // ---- Types pushed in by the adapter / application ----
 
@@ -405,6 +408,23 @@ private:
                                               crypto_provider_);
     }
 
+    // SHA-256 variant of current_key(), used to verify a response signed with
+    // MESSAGE-INTEGRITY-SHA256 (RFC 8489 §9.2.5, inherited via RFC 8656 §5).
+    // Requests are still always signed via current_key()/MESSAGE-INTEGRITY
+    // (full password-algorithm negotiation is not implemented); this is only
+    // used to accept whichever algorithm the server's response actually used.
+    [[nodiscard]] Bytes current_key_sha256() const {
+        return long_term_key_sha256(creds_.username, creds_.realm, creds_.password,
+                                    crypto_provider_);
+    }
+
+    [[nodiscard]] static bool has_attr(const TurnMessage& msg, std::uint16_t type) noexcept {
+        for (const auto& a : msg.attrs) {
+            if (a.type == type) return true;
+        }
+        return false;
+    }
+
     // ---- request builders ----
     result<void, Error> start_allocate(const TurnClientCmd& cmd) {
         if (state_ != State::Idle) {
@@ -556,8 +576,21 @@ private:
             const bool exempt_challenge =
                 msg.cls == MsgClass::Error && is_challenge_code(peek_error_code(msg));
             if (!exempt_challenge) {
-                auto v = verify_message_integrity(raw, to_span(current_key()), crypto_provider_);
-                if (!v || !v.value()) return {};  // discard: leave the transaction pending
+                // RFC 8489 §9.2.5 (TURN always uses long-term credentials, RFC
+                // 8656 §5): accept either MESSAGE-INTEGRITY or
+                // MESSAGE-INTEGRITY-SHA256 in the response, regardless of which
+                // algorithm the request used.
+                bool verified = false;
+                if (has_attr(msg, kAttrMessageIntegritySha256)) {
+                    auto v = verify_message_integrity_sha256(raw, to_span(current_key_sha256()),
+                                                             crypto_provider_);
+                    verified = v && v.value();
+                } else {
+                    auto v =
+                        verify_message_integrity(raw, to_span(current_key()), crypto_provider_);
+                    verified = v && v.value();
+                }
+                if (!verified) return {};  // discard: leave the transaction pending
             }
         }
         // Handle first, erase after: handle_401/438 reissue needs `p`

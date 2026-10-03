@@ -126,6 +126,14 @@ Bytes sign(Bytes enc) {
     return enc;
 }
 
+// Like sign(), but adds MESSAGE-INTEGRITY-SHA256 instead -- StubCrypto's HMAC
+// ignores its inputs and always returns zero bytes, so any key "verifies".
+Bytes sign_sha256(Bytes enc) {
+    StubCrypto crypto;
+    (void)add_message_integrity_sha256(enc, to_span(Bytes{}), crypto);
+    return enc;
+}
+
 StunClientCmd make_cmd(std::optional<std::string> username = {},
                        std::optional<std::string> password = {}, std::string realm = {},
                        bool fingerprint = false) {
@@ -243,6 +251,54 @@ TEST_SUITE("StunClientTransaction: Binding flow") {
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
         CHECK(ev->kind == StunClientEvent::Kind::Timeout);
+        CHECK(h.tc.done());
+    }
+}
+
+TEST_SUITE("StunClientTransaction: long-term vs short-term SHA256 responses") {
+    TEST_CASE("long-term: a response signed with MESSAGE-INTEGRITY-SHA256 is accepted") {
+        // RFC 8489 §9.2.5: for long-term credentials, the response may carry
+        // either MESSAGE-INTEGRITY or MESSAGE-INTEGRITY-SHA256 regardless of
+        // which algorithm the request used.
+        TestAccess::set_now(TimePoint{});
+        Harness h{make_cmd("alice", "secret")};
+        const auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+
+        h.deliver(make_error(txn, 401, "Unauthenticated", "example.org", "nonce123"));
+        CHECK(!h.poll_event().has_value());  // client re-issues
+
+        const auto out2 = h.drain_one();
+        const auto txn2 = txn_of(to_span(out2.bytes));
+
+        TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+        h.deliver(sign_sha256(make_binding_success(txn2, srflx)));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == StunClientEvent::Kind::Success);
+        CHECK(ev->srflx == srflx);
+        CHECK(h.tc.done());
+    }
+
+    TEST_CASE("short-term: a response switching to MESSAGE-INTEGRITY-SHA256 is discarded") {
+        // RFC 8489 §9.1.4: short-term requires the response's algorithm to
+        // match what the request used (always MESSAGE-INTEGRITY here);
+        // switching algorithms must be discarded, not accepted.
+        TestAccess::set_now(TimePoint{});
+        Harness h{make_cmd("alice", "secret")};  // no realm -> short-term
+        const auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+
+        TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+        h.deliver(sign_sha256(make_binding_success(txn, srflx)));
+        CHECK(!h.poll_event().has_value());
+        CHECK(!h.tc.done());
+
+        // A correctly-signed (MESSAGE-INTEGRITY) response still completes it.
+        h.deliver(sign(make_binding_success(txn, srflx)));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == StunClientEvent::Kind::Success);
         CHECK(h.tc.done());
     }
 }
