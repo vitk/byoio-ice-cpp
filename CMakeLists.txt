@@ -8,6 +8,10 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # ---- Options ----
 option(BYOIO_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
+# Defaults ON for this repo's own development builds. Consumers vendoring this
+# library via add_subdirectory()/FetchContent should set this OFF, or a plain
+# add_subdirectory() also registers all of this library's own test suites in
+# the consumer's build (see README.md's "Using this as a dependency").
 option(BYOIO_BUILD_TESTS "Build unit tests" ON)
 option(BYOIO_BUILD_EXAMPLES "Build blocking-UDP examples + loopback test (M2)" OFF)
 option(BYOIO_BUILD_FUZZ "Build fuzz targets (M5, Clang only)" OFF)
