@@ -143,3 +143,24 @@ target_link_libraries(byoio_netsim_nat_tests PRIVATE byoio::netsim byoio_doctest
 target_compile_features(byoio_netsim_nat_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_netsim_nat_tests COMMAND byoio_netsim_nat_tests)
 byoio_coverage_track(byoio_netsim_nat_tests)
+
+# M12c: real StunClientTransaction + StunServerAgent driven over
+# SimNetwork/SimSocket through various NAT configs -- confirms gathered
+# server-reflexive addresses are genuinely usable (match the NAT's live
+# mapping) and that a NAT'd server with no forwarded mapping is unreachable.
+add_executable(byoio_netsim_stun_tests netsim_stun_tests.cpp)
+target_link_libraries(byoio_netsim_stun_tests PRIVATE byoio::stun byoio::netsim byoio::crypto::openssl byoio_doctest)
+target_compile_features(byoio_netsim_stun_tests PRIVATE cxx_std_20)
+add_test(NAME byoio_netsim_stun_tests COMMAND byoio_netsim_stun_tests)
+byoio_coverage_track(byoio_netsim_stun_tests)
+
+# M12c: real TurnClient + TurnServerAgent (with a SimSocket-based relay
+# adapter) driven over SimNetwork -- proves a relay candidate bypasses the
+# client's own NAT mapping/filtering entirely, including the Symmetric-NAT
+# case netsim_nat_tests.cpp already showed defeats unassisted peer-to-peer
+# connectivity.
+add_executable(byoio_netsim_turn_tests netsim_turn_tests.cpp)
+target_link_libraries(byoio_netsim_turn_tests PRIVATE byoio::turn byoio::stun byoio::netsim byoio::crypto::openssl byoio_doctest)
+target_compile_features(byoio_netsim_turn_tests PRIVATE cxx_std_20)
+add_test(NAME byoio_netsim_turn_tests COMMAND byoio_netsim_turn_tests)
+byoio_coverage_track(byoio_netsim_turn_tests)
