@@ -266,6 +266,45 @@ TEST_SUITE("StunServerAgent: Binding") {
 }
 
 TEST_SUITE("StunServerAgent: transaction cache expiry") {
+    TEST_CASE("Two different sources colliding on the same txn id get their own response") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        TxnId txn{};
+        txn[0] = std::byte{0x77};
+        const TransportAddress other_client = TransportAddress::ipv4({192, 0, 2, 9}, 9999);
+
+        h.deliver(client, make_binding_request(txn));
+        const auto out1 = h.drain_one();
+        const auto resp1 = decode_response(to_span(out1->bytes));
+        TransportAddress mapped1;
+        for (const auto& a : resp1.attrs) {
+            if (a.type == kAttrXorMappedAddress) {
+                if (const auto* x = std::get_if<XorMappedAddr>(&a.value)) mapped1 = x->addr;
+            }
+        }
+        CHECK(mapped1 == client);
+
+        // A different source using the *same* transaction id must get its own,
+        // correctly-addressed response -- not client's cached bytes.
+        h.deliver(other_client, make_binding_request(txn));
+        const auto out2 = h.drain_one();
+        CHECK(out2->to == other_client);
+        CHECK(out2->bytes != out1->bytes);
+        const auto resp2 = decode_response(to_span(out2->bytes));
+        TransportAddress mapped2;
+        for (const auto& a : resp2.attrs) {
+            if (a.type == kAttrXorMappedAddress) {
+                if (const auto* x = std::get_if<XorMappedAddr>(&a.value)) mapped2 = x->addr;
+            }
+        }
+        CHECK(mapped2 == other_client);
+
+        // The original client retransmitting still gets its own cached response.
+        h.deliver(client, make_binding_request(txn));
+        const auto out3 = h.drain_one();
+        CHECK(out3->bytes == out1->bytes);
+    }
+
     TEST_CASE("Cached response expires after 40s") {
         TestAccess::set_now(TimePoint{});
         Harness h;

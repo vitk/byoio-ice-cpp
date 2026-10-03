@@ -104,11 +104,14 @@ inline result<void, Error> add_message_integrity(Bytes& msg, ByteSpan key,
 }
 
 // Append MESSAGE-INTEGRITY-SHA256 (HMAC-SHA256, default 32 bytes).  digest_len
-// may be 4..32.
+// must be 16..32 and a multiple of 4 (RFC 8489 §14.6).
 inline result<void, Error> add_message_integrity_sha256(Bytes& msg, ByteSpan key,
                                                         const crypto::CryptoProvider auto& crypto,
                                                         std::size_t digest_len = 32) {
-    if (digest_len < 4 || digest_len > 32) {
+    // RFC 8489 §14.6: "at most 32 bytes, but it MUST be at least 16 bytes and
+    // MUST be a multiple of 4 bytes" (full 32 unless a STUN usage explicitly
+    // allows truncation).
+    if (digest_len < 16 || digest_len > 32 || digest_len % 4 != 0) {
         return Error{ErrorCategory::Invalid, 0, "digest length out of range"};
     }
     if (msg.size() < kStunHeaderLen) {
@@ -209,7 +212,9 @@ inline result<bool, Error> verify_message_integrity_sha256(
     // The attribute's value length is in the TLV header, 2 bytes before the value.
     const std::size_t digest_len =
         byoio::core::load_be16(byoio::core::as_u8(msg.data()) + value_off - 2);
-    if (digest_len < 4 || digest_len > 32 || value_off + digest_len > msg.size()) {
+    // RFC 8489 §14.6: 16..32 bytes, a multiple of 4.
+    if (digest_len < 16 || digest_len > 32 || digest_len % 4 != 0 ||
+        value_off + digest_len > msg.size()) {
         return Error{ErrorCategory::Parse, 0, "bad MESSAGE-INTEGRITY-SHA256 length"};
     }
     const std::uint32_t covered =

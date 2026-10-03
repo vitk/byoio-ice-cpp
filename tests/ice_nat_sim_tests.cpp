@@ -48,6 +48,7 @@
 #include "byoio/core/transport_address.hpp"
 #include "byoio/ice/agent.hpp"
 #include "byoio/ice/gather.hpp"
+#include "byoio/netsim/ice_interface_adapter.hpp"
 #include "byoio/netsim/nat.hpp"
 #include "byoio/netsim/network.hpp"
 #include "byoio/netsim/socket.hpp"
@@ -241,7 +242,14 @@ struct Peer {
     void start_gathering() {
         (void)gatherer.handle_write(byoio::ice::start_gathering());
         (void)gatherer.poll_event();  // EnumerateInterfacesRequest
-        (void)gatherer.handle_write(byoio::ice::supply_interfaces({{local_addr}}));
+        // Real SimInterfaceEnumerator + the netsim/ice adapter, exercising the
+        // actual advertised integration instead of hand-building the interface
+        // list -- see include/byoio/netsim/ice_interface_adapter.hpp.
+        SimInterfaceEnumerator sim_enumerator{{byoio::netsim::InterfaceAddress{local_addr}}};
+        IceInterfaceEnumeratorAdapter adapter{std::move(sim_enumerator)};
+        auto ifaces = adapter.enumerate();
+        REQUIRE(ifaces.has_value());
+        (void)gatherer.handle_write(byoio::ice::supply_interfaces(ifaces.value()));
         drain_gather();
     }
 

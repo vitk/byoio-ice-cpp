@@ -14,7 +14,7 @@ unit/integration tests; gaps are noted explicitly.
 | USERNAME, REALM, NONCE, SOFTWARE, ALTERNATE-SERVER, ALTERNATE-DOMAIN | §14 | covered | M1 |
 | ERROR-CODE (300/400/401/420/438/500/508), UNKNOWN-ATTRIBUTES | §14.8–14.10 | covered | M1 |
 | MESSAGE-INTEGRITY (HMAC-SHA1), length-clamp subtlety | §9.2.3/15.4 | covered | M1 |
-| MESSAGE-INTEGRITY-SHA256 (4..32 B), FINGERPRINT (CRC-32 ⊕ 0x5354554E) | §14.5–14.7 | covered | M1 |
+| MESSAGE-INTEGRITY-SHA256 (16..32 B, multiple of 4), FINGERPRINT (CRC-32 ⊕ 0x5354554E) | §14.5–14.7 | covered | M1 |
 | USERHASH, PASSWORD-ALGORITHMS, PASSWORD-ALGORITHM | §14.3–14.12 | covered | M1 |
 | Short-term credentials (key = password) | §9.1.1 | covered | M1 |
 | Long-term credentials (ha1 = MD5(user:realm:pw); 401 challenge; 438 stale nonce) | §9.2 | covered | M1 |

@@ -815,8 +815,49 @@ TEST_SUITE("TurnServerAgent: Refresh and timers") {
         h.advance(std::chrono::seconds(300));
         const auto* a = find_action(h.actions, ServerAction::Kind::RemovePermission);
         REQUIRE(a != nullptr);
-        CHECK(a->peer == peer);
+        // Permissions are keyed (and reported) by IP alone (RFC 8656 §9): port is
+        // zeroed, since the permission never applied to just one port.
+        TransportAddress peer_ip_only = peer;
+        peer_ip_only.port = 0;
+        CHECK(a->peer == peer_ip_only);
         CHECK(find_action(h.actions, ServerAction::Kind::FreeRelaySocket) == nullptr);
+    }
+
+    TEST_CASE("A permission installed for one peer port covers other ports on the same IP") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        const TransportAddress peer_other_port = TransportAddress::ipv4({203, 0, 113, 5}, 9999);
+        REQUIRE(peer_other_port.family == peer.family);
+
+        TxnId cp{};
+        cp[0] = std::byte{0xC5};
+        h.deliver(client, make_create_permission(cp, peer));  // installs for peer's IP
+        (void)h.drain_one();
+        h.actions.clear();
+
+        // A Send indication to a *different port* on the same peer IP is still
+        // relayed: the permission is per-IP, not per-5-tuple.
+        TxnId send{};
+        send[0] = std::byte{0x56};
+        h.deliver(client, make_send_indication(send, peer_other_port, from_hex("cafe")));
+        const auto* a = find_action(h.actions, ServerAction::Kind::SendToPeer);
+        REQUIRE(a != nullptr);
+        CHECK(a->peer == peer_other_port);
+        h.actions.clear();
+
+        // ChannelBind to that other port refreshes the *same* shared permission
+        // rather than creating a second entry: advancing just past the original
+        // permission's 300s lifetime must not remove it.
+        TxnId cb{};
+        cb[0] = std::byte{0xB5};
+        h.deliver(client, make_channel_bind(cb, 0x4200, peer_other_port));
+        (void)h.drain_one();
+        h.actions.clear();
+
+        h.advance(std::chrono::seconds(299));
+        CHECK(find_action(h.actions, ServerAction::Kind::RemovePermission) == nullptr);
     }
 }
 

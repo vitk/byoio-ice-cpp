@@ -21,6 +21,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <concepts>
 #include <cstring>
 #include <optional>
 #include <span>
@@ -45,6 +46,31 @@ using byoio::core::TransportAddress;
 
 using Clock = std::chrono::steady_clock;
 using TimePoint = Clock::time_point;
+
+// Many sans-IO classes in this library (StunClientTransaction, TurnClient,
+// StunServerAgent, CheckClientTransaction, ...) expose a static injectable
+// clock (`static time_type& now()`) used internally to arm new transactions'
+// retransmission timers and timestamp cache entries -- separately from the
+// real-time `handle_timeout(TimePoint)` parameter these loop drivers already
+// pass in. If that static clock is never resynchronized with the real clock,
+// it stays frozen at whatever it was first lazily initialized to (process
+// start), so a transaction armed long after that is timed against a stale
+// baseline. The hand-rolled example pump loops (turn_echo.cpp,
+// turn_coturn_test.cpp, ice_echo.cpp) already resync this every cycle
+// themselves; this concept lets the generic loops below do the same for any
+// `P` that exposes such a clock, without requiring it (the Protocol concept
+// itself does not).
+template <class P>
+concept HasInjectableClock = requires {
+    { P::now() } -> std::same_as<typename P::time_type&>;
+};
+
+template <class P>
+void resync_injectable_clock() {
+    if constexpr (HasInjectableClock<P>) {
+        P::now() = Clock::now();
+    }
+}
 
 // ---- TransportAddress <-> sockaddr ----
 
@@ -232,11 +258,13 @@ std::optional<typename Client::rout_type> run_blocking_client(Client& client, Ud
     };
     auto poll_result = [&]() -> Result { return client.poll_read(); };
 
+    resync_injectable_clock<Client>();
     drain_write();  // send the initial request
     if (auto r = poll_result()) return r;
 
     while (Clock::now() < deadline) {
         // Fire any due retransmissions with the real clock.
+        resync_injectable_clock<Client>();
         client.handle_timeout(Clock::now());
         drain_write();
         if (auto r = poll_result()) return r;
@@ -253,6 +281,7 @@ std::optional<typename Client::rout_type> run_blocking_client(Client& client, Ud
         }
     }
     // Deadline exceeded: flush a final timeout, if any.
+    resync_injectable_clock<Client>();
     client.handle_timeout(Clock::now());
     drain_write();
     return poll_result();
@@ -273,6 +302,7 @@ void run_blocking_server(UdpSocket& sock, Server& server, TimePoint deadline,
         }
     };
     while (!stop.load(std::memory_order_relaxed) && Clock::now() < deadline) {
+        resync_injectable_clock<Server>();
         TimePoint wake = deadline;
         if (auto pt = server.poll_timeout(); pt && *pt < wake) wake = *pt;
         auto wait = wake - Clock::now();
@@ -283,6 +313,7 @@ void run_blocking_server(UdpSocket& sock, Server& server, TimePoint deadline,
                 drain();
             }
         }
+        resync_injectable_clock<Server>();
         server.handle_timeout(Clock::now());
         drain();
     }
