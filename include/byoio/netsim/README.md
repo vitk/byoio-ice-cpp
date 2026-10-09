@@ -13,12 +13,17 @@ short and point back here; this keeps the "how the whole thing fits together"
 explanation in one browsable place with diagrams, while per-function comments
 in the headers stay next to the code they explain.
 
+An independent socket-level stream simulator also exercises TURN over TCP/TLS
+with UDP relay allocations. It shares clock types with the UDP fabric, but does
+not apply UDP NAT behavior to TCP. See [usage and scope](../../../docs/stream-simulation.md).
+
 ## Files in this directory
 
 | File | Contents |
 | --- | --- |
 | `network.hpp` | `SimNetwork`: segments, address pools, topology, virtual clock, link impairment, the routing pipeline (`send()`) |
 | `nat.hpp` | `NatBox`: RFC 4787 mapping/filtering/port-assignment/mapping-refresh/hairpinning; `NatPresets` (RFC 3489-style Full/Restricted/Port-Restricted Cone, Symmetric) |
+| `stream.hpp` | `SimStreamNetwork`/`SimStreamSocket`: ordered streams, connect/listen/accept, partial I/O, backpressure, latency/jitter, half-close/reset |
 | `socket.hpp` | `SimSocket` (mirrors `byoio::transport::UdpSocket`), `SimInterfaceEnumerator` (structurally shaped like `byoio::ice::InterfaceEnumerator`) |
 | `ice_interface_adapter.hpp` | `IceInterfaceEnumeratorAdapter`: the one file in this directory that depends on `byoio::ice`, bridging `SimInterfaceEnumerator` to `byoio::ice::InterfaceEnumerator`'s concept for real |
 | `time.hpp` | Shared `Clock`/`TimePoint`/`Duration` aliases (same underlying type as `byoio::stun`'s, so a `SimNetwork`'s `now()` can drive any sans-IO `Protocol`'s `handle_timeout()` with no link dependency) |

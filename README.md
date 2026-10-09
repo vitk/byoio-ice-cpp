@@ -79,6 +79,12 @@ duplicating it.
   technical findings this surfaced, and
   [`include/byoio/netsim/README.md`](include/byoio/netsim/README.md) for the
   architecture diagrams.
+- **TURN over reliable streams**: `SimStreamNetwork`/`SimStreamSocket` model
+  connection setup, partial writes, backpressure, ordered reads, half-close and
+  reset. `TurnClient` reliable mode and incremental TURN framing are tested over
+  simulated TCP and real OpenSSL TLS, while relayed peer traffic remains UDP.
+  See [stream usage and scope](docs/stream-simulation.md). ICE-TCP and RFC 6062
+  TCP relay allocations remain unimplemented; no real TCP socket driver is shipped.
 - **Blocking-UDP adapter + examples**: `byoio::transport` ships a header-only blocking
   UDP adapter and example STUN client/server plus a loopback integration test.
 - **Hardening**: libFuzzer targets, ASan/UBSan build option, clang-tidy config, CMake
@@ -161,8 +167,8 @@ the sans-IO design principle this library follows). The namespaces mirror the de
 | `byoio::stun` | STUN (RFC 8489): message/attribute codec, message-type encoding, MESSAGE-INTEGRITY / -SHA256 / FINGERPRINT, short- and long-term auth key derivation, RFC 7983 demux, `stun:`/`stuns:` URI parsing + sans-IO `StunDiscovery`/`DnsResolver` |
 | `byoio::turn` | TURN (RFC 8656):<br/>• message + attribute codec, ChannelData framing<br/>• sans-IO `TurnClient`/`TurnServer` state machines (Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data)<br/>• server enforces 401/437/440/441/442/443/486/508 + allocation/permission/channel expiry |
 | `byoio::ice` | ICE (RFC 8445, M6-M11):<br/>• candidate model + priority/foundation (§5.1), pairing/pruning (§6.1.2)<br/>• `Checklist` scheduler (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks)<br/>• new STUN attributes (PRIORITY/USE-CANDIDATE/ICE-CONTROL(LED\|LING)) added to `byoio::stun::attr`<br/>• `CheckClientTransaction` (per-pair check with retransmission)<br/>• `IceAgent` (Ta pacing, inbound checks, peer-reflexive learning, role conflict, nomination, trickle, ICE-lite, consent freshness, ICE restart)<br/>• `CandidateGatherer` (host/srflx/relay gathering, RFC 8828 mDNS opt-in)<br/>• SDP candidate-attribute parse/format (RFC 8839 §5.1, with opt-in mDNS `.local` support) |
-| `byoio::transport` | Blocking-UDP I/O adapter (examples/integration only): `UdpSocket`, `TransportAddress`↔`sockaddr`, `getaddrinfo` resolve, and `run_blocking_client`/`run_blocking_server` loop drivers that run a sans-IO machine over a real socket with retransmission timers via `poll_timeout` + `poll(2)` |
-| `byoio::netsim` | Simulated-network NAT-traversal test fabric (M12, tests-only adapter layer): `SimNetwork` (segments, address pools, virtual clock, link impairment, NAT-aware routing), `NatBox` (RFC 4787 mapping/filtering/port-assignment/refresh/hairpinning + RFC 3489 presets), `SimSocket`/`SimInterfaceEnumerator` adapters mirroring `byoio::transport`'s shape so every protocol layer above runs over it unmodified |
+| `byoio::transport` | Optional `TlsStream` memory-BIO engine (`byoio::transport::tls` CMake target); Blocking-UDP I/O adapter (examples/integration only): `UdpSocket`, `TransportAddress`↔`sockaddr`, `getaddrinfo` resolve, and `run_blocking_client`/`run_blocking_server` loop drivers that run a sans-IO machine over a real socket with retransmission timers via `poll_timeout` + `poll(2)` |
+| `byoio::netsim` | `SimStreamNetwork`/`SimStreamSocket` ordered byte streams; Simulated-network NAT-traversal test fabric (M12, tests-only adapter layer): `SimNetwork` (segments, address pools, virtual clock, link impairment, NAT-aware routing), `NatBox` (RFC 4787 mapping/filtering/port-assignment/refresh/hairpinning + RFC 3489 presets), `SimSocket`/`SimInterfaceEnumerator` adapters mirroring `byoio::transport`'s shape so every protocol layer above runs over it unmodified |
 
 ## Supported RFCs
 
@@ -623,13 +629,15 @@ with no sockets under a fake clock:
     relayed candidates with it
 - **Crypto vectors**: HMAC-SHA1 (RFC 2202), HMAC-SHA256 (RFC 4231), SHA-256, MD5,
   CRC-32 (`0xCBF43926`) verified against OpenSSL.
-- **Fuzz**: libFuzzer on `stun::decode`, `turn::decode`, and `turn::decode_channel_data`
+- **Fuzz**: libFuzzer on `stun::decode`, `turn::decode`, `turn::decode_channel_data`,
+  and incremental TURN stream framing
   to ensure no panics/OOB on arbitrary input (mirrors the RFC's "silently discard"
   requirement).
 - **Coverage**: `-DBYOIO_COVERAGE=ON` instruments the build (Clang source-based via
   `-fprofile-instr-generate -fcoverage-mapping`, GCC gcov fallback) and the `byoio-coverage`
   target runs ctest, merges profiles, and emits a text + HTML line/region/branch report.
-  Current library-header coverage is ~93.7% lines / ~81.8% branches. Remaining gaps are
+  The pre-stream baseline library-header coverage was ~93.7% lines / ~81.8% branches;
+  these figures have not yet been recalculated for the stream additions. Remaining gaps are
   mostly hard-to-trigger crypto-failure paths (e.g. `add_message_integrity` itself
   failing) and header-only multi-translation-unit coverage-merge artifacts (llvm-cov
   warns of "mismatched data" for inline functions instantiated in more than one test
@@ -637,10 +645,10 @@ with no sockets under a fake clock:
   `ice_check_transaction_tests` and indirectly via `IceAgent` in `ice_agent_tests`),
   not untested behavior.
 
-The base build has 22 doctest unit/integration suites (9 STUN/TURN + 8 ICE + 5 M12
-`byoio::netsim`) -- M11 added `byoio_ice_gather_tests` and `byoio_ice_mdns_tests`; M12
+The base build has 24 doctest unit/integration suites, including two stream
+transport suites -- M11 added `byoio_ice_gather_tests` and `byoio_ice_mdns_tests`; M12
 added `byoio_netsim_network_tests`, `byoio_netsim_nat_tests`, `byoio_netsim_stun_tests`,
-`byoio_netsim_turn_tests`, and `byoio_ice_nat_sim_tests`. The Clang build adds 3
+`byoio_netsim_turn_tests`, and `byoio_ice_nat_sim_tests`. The Clang build adds 4
 libFuzzer regression runs. With `-DBYOIO_BUILD_EXAMPLES=ON` the build adds the
 `stun_loopback_test`, `turn_echo`, `turn_coturn_test`, `ice_echo`, and
 `ice_nice_interop_test` entries (`turn_coturn_test`/`ice_nice_interop_test` skip via

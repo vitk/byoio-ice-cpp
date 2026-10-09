@@ -987,3 +987,62 @@ TEST_SUITE("TurnClient sans-IO: SHA256 HMAC uses the MD5-derived key (no negotia
     }
 }
 }  // namespace
+
+TEST_CASE("reliable transport immediately rejects unauthenticated responses except unsigned 400") {
+    for (bool unsigned_400 : {false, true}) {
+        Client::now() = TimePoint{};
+        Client client(server, creds, ReliableTransport{std::chrono::seconds(1)});
+        REQUIRE(client.handle_write(make_cmd(TurnClientCmd::Kind::Allocate)));
+        auto initial = client.poll_write();
+        REQUIRE(initial);
+        REQUIRE(client.handle_read(
+            {server, make_error(txn_of(to_span(initial->bytes)), kMethodAllocate, 401,
+                                "Unauthenticated", "example.org", "nonce123")}));
+        while (client.poll_read()) {
+        }
+        auto signed_request = client.poll_write();
+        REQUIRE(signed_request);
+        const auto id = txn_of(to_span(signed_request->bytes));
+        auto response = unsigned_400 ? make_error(id, kMethodAllocate, 400, "Bad Request")
+                                     : make_alloc_success(id, server, server, 600);
+        REQUIRE(client.handle_read({server, std::move(response)}));
+        auto ev = client.poll_read();
+        if (unsigned_400) {
+            CHECK_FALSE(ev);
+            CHECK(client.poll_timeout());
+        } else {
+            REQUIRE(ev);
+            CHECK(ev->error.category == ErrorCategory::Auth);
+            CHECK_FALSE(client.poll_timeout());
+        }
+        CHECK_FALSE(client.allocated());
+        CHECK_FALSE(client.poll_write());
+    }
+}
+
+TEST_CASE("reliable connection failure fails all requests and invalidates allocation") {
+    Client::now() = TimePoint{};
+    Client client(server, {"alice", "example.org", "secret", "nonce123"}, ReliableTransport{});
+    REQUIRE(client.handle_write(make_cmd(TurnClientCmd::Kind::Allocate)));
+    auto request = client.poll_write();
+    REQUIRE(request);
+    REQUIRE(client.handle_read(
+        {server, sign(make_alloc_success(txn_of(to_span(request->bytes)), server, server, 600))}));
+    REQUIRE(client.poll_read());
+    REQUIRE(client.allocated());
+    const auto peer = TransportAddress::ipv4({203, 0, 113, 10}, 9000);
+    REQUIRE(client.handle_write(make_cmd(TurnClientCmd::Kind::CreatePermission, peer)));
+    REQUIRE(client.handle_write(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, 0x4100)));
+    REQUIRE(client.handle_event({TurnClientSignal::Kind::ConnectionFailed}));
+    for (int i = 0; i < 2; ++i) {
+        auto event = client.poll_read();
+        REQUIRE(event);
+        CHECK(event->kind == TurnClientEvent::Kind::Error);
+        CHECK(event->peer == peer);
+    }
+    CHECK_FALSE(client.poll_read());
+    CHECK_FALSE(client.poll_write());
+    CHECK_FALSE(client.poll_timeout());
+    CHECK(client.closed());
+    CHECK_FALSE(client.relayed_address());
+}
