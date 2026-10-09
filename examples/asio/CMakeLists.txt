@@ -1,0 +1,8 @@
+find_package(Boost CONFIG REQUIRED)
+find_package(Threads REQUIRED)
+foreach(name stun_binding_client_async stun_server_async stun_async_loopback_test)
+    add_executable(${name} ${name}.cpp)
+    target_link_libraries(${name} PRIVATE byoio::stun byoio::crypto::openssl Boost::headers Threads::Threads)
+endforeach()
+add_test(NAME stun_async_loopback_test COMMAND stun_async_loopback_test)
+set_tests_properties(stun_async_loopback_test PROPERTIES TIMEOUT 10)
