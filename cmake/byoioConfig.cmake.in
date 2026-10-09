@@ -16,7 +16,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/byoioTargets.cmake")
 # The optional transport::tls target also depends on OpenSSL::SSL.
 # Forward the dependency so consumers that link the backend get it transitively.
 if(NOT TARGET OpenSSL::Crypto OR NOT TARGET OpenSSL::SSL)
-    find_package(OpenSSL 1.1.1 QUIET)
+    find_package(OpenSSL 3.0 QUIET)
 endif()
 
 check_required_components(byoio)

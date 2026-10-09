@@ -56,7 +56,7 @@ unit/integration tests; gaps are noted explicitly.
 | Nonce rotation / expiry (438 Stale Nonce generation) | §9.2 | not covered: server uses a static nonce; no nonce refresh/expiry | — |
 | IPv4↔IPv6 packet translation | §13 | not covered | — |
 | Dual-address-family allocations (ADDITIONAL-ADDRESS-FAMILY) | §3.2.2 | not covered | — |
-| TURN client/server traffic over TCP/TLS with UDP allocations | §3.1/§12.6; RFC 8489 §6.2.2 | covered in netsim: reliable client deadlines, incremental framing, real TLS, UDP relay lifecycle; no real TCP socket driver or TCP NAT model | stream tests |
+| TURN client/server traffic over TCP/TLS with UDP allocations | §3.1/§12.6; RFC 8489 §6.2.2 | covered in netsim and optional Boost.Asio real-socket/coturn tests: reliable deadlines, incremental framing, TLS 1.2/1.3, UDP relay lifecycle; no production TCP driver or TCP NAT model | stream tests |
 | RFC 6062 TCP allocations (Connect/ConnectionBind/ConnectionAttempt) | — | codec parses; state machine not covered | — |
 
 ## RFC 7983 — Multiplexing (STUN/DTLS/SRTP/ZRTP/ChannelData)

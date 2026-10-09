@@ -32,7 +32,7 @@ TCP congestion control, or implement ICE-TCP/RFC 6062 TCP relay allocations.
 Tests cover connection lifecycle, moves/ownership, every frame split, coalescing,
 backpressure, stream errors, reliable timeouts, encrypted TURN traffic, and the
 existing UDP suites. A stream-decoder fuzz target covers arbitrary bytes and read
-boundaries. External coturn interoperability remains a separate real-socket check.
+boundaries. The optional Boost.Asio suite below provides real-socket and coturn checks.
 
 ## Minimal stream example
 
@@ -86,7 +86,7 @@ integrity failures end the affected transaction immediately (unsigned 400
 responses remain discard-only as required by RFC 8489 §9.2.5).
 
 For TLS, link `byoio::transport::tls` (available with `BYOIO_CRYPTO=openssl`) and
-include `byoio/transport/tls_stream.hpp` (OpenSSL 1.1.1 or newer). Supply an `SSL_CTX` with server
+include `byoio/transport/tls_stream.hpp` (OpenSSL 3 or newer with the bundled crypto backend). Supply an `SSL_CTX` with server
 certificate/private key or client trust store and `SSL_VERIFY_PEER`; configure
 its minimum protocol version (the engine enforces at least TLS 1.2). A client `TlsStream` requires a
 DNS hostname and configures both SNI and certificate hostname verification.
@@ -111,3 +111,53 @@ simulated transport integration, not a production TCP accept loop, discovery
 transport selection, or automatic reconnect implementation. TLS schedules and
 TURN results are repeatable; certificate keys and TLS ciphertext use OpenSSL's
 real randomness.
+
+## Real sockets and coturn interoperability (Boost.Asio)
+
+The optional `BYOIO_BUILD_ASIO_TESTS` suite uses Boost.Asio TCP/UDP sockets and
+feeds real socket bytes through the same `StreamDecoder`, `StreamWriteQueue`,
+`TlsStream`, and reliable `TurnClient` used by the simulator tests. Boost remains
+a test-only dependency; no Boost requirement is added to the protocol libraries.
+The adapter is a bounded, nonblocking polling test driver, not an asynchronous
+production transport API.
+
+Requirements: Boost with its CMake package, OpenSSL, Python 3, and (for external
+interoperability) `turnserver` from coturn and the `openssl` executable on PATH.
+
+```sh
+cmake -S . -B build-asio -DBYOIO_BUILD_ASIO_TESTS=ON
+cmake --build build-asio -j
+ctest --test-dir build-asio --output-on-failure
+```
+
+- `byoio_asio_turn_stream_tests`: private loopback TCP listener with the real
+  `TurnServerAgent` and Boost.Asio UDP relay sockets. Runs the authenticated
+  Allocate/Permission/Send/ChannelBind/ChannelData/Refresh/Delete lifecycle over
+  TCP, TLS 1.2 and TLS 1.3. Reads/writes deliberately slice messages into small
+  pieces. Verifies untrusted certificates, hostname mismatch, TCP reset, missing
+  TLS close_notify, EOF during handshake, pending-request failure, and orderly
+  reciprocal TLS shutdown.
+- `byoio_coturn_tcp_interop` and `byoio_coturn_tls_interop`: start their own coturn
+  process with dedicated TCP-only or TLS-only listeners on loopback, temporary
+  ports, a temporary certificate trusted only
+  by the test client, a private user database, and fixed public test credentials.
+  Exercise the same UDP relay lifecycle against the external implementation,
+  including zero-length payloads and every ChannelData padding case. Each runner
+  terminates its server and removes temporary files on success or failure.
+
+Coturn tests return CTest skip code 77 only if `turnserver` or `openssl` is absent.
+A server startup error, TLS failure, protocol error, or deadline is a failure.
+CTest limits each test to 60 seconds; fixture startup and client operations also
+have deadlines. These tests require permission to open loopback sockets. Coturn's
+`allow-loopback-peers` is confined to the private fixture and is not a production
+configuration recommendation. Ephemeral port selection has a small bind race;
+if a concurrent process takes a selected port, fixture startup fails explicitly.
+
+External TCP/TLS interoperability is now covered by these executable tests;
+ICE-TCP and RFC 6062 TCP relay allocations remain outside this feature.
+
+Verification on coturn 4.6.1 observed intermittent handshake stalls when a mixed
+TCP/TLS listener received the deliberately fragmented ClientHello. The fixture
+uses a TLS-only listener, which passed repeated runs with the same tiny writes.
+Mixed-listener interoperability is not claimed by this suite; fragmented TLS is
+also exercised against the connection-scoped local server without demultiplexing.

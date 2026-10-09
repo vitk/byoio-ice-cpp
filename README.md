@@ -83,6 +83,8 @@ duplicating it.
   connection setup, partial writes, backpressure, ordered reads, half-close and
   reset. `TurnClient` reliable mode and incremental TURN framing are tested over
   simulated TCP and real OpenSSL TLS, while relayed peer traffic remains UDP.
+  Optional Boost.Asio tests verify real TCP/TLS sockets and interoperability with
+  isolated coturn servers (`-DBYOIO_BUILD_ASIO_TESTS=ON`).
   See [stream usage and scope](docs/stream-simulation.md). ICE-TCP and RFC 6062
   TCP relay allocations remain unimplemented; no real TCP socket driver is shipped.
 - **Blocking-UDP adapter + examples**: `byoio::transport` ships a header-only blocking
@@ -646,7 +648,8 @@ with no sockets under a fake clock:
   not untested behavior.
 
 The base build has 24 doctest unit/integration suites, including two stream
-transport suites -- M11 added `byoio_ice_gather_tests` and `byoio_ice_mdns_tests`; M12
+transport suites. `BYOIO_BUILD_ASIO_TESTS=ON` adds three real-socket/coturn
+checks using Boost.Asio. M11 added `byoio_ice_gather_tests` and `byoio_ice_mdns_tests`; M12
 added `byoio_netsim_network_tests`, `byoio_netsim_nat_tests`, `byoio_netsim_stun_tests`,
 `byoio_netsim_turn_tests`, and `byoio_ice_nat_sim_tests`. The Clang build adds 4
 libFuzzer regression runs. With `-DBYOIO_BUILD_EXAMPLES=ON` the build adds the

@@ -14,6 +14,7 @@ option(BYOIO_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
 # the consumer's build (see README.md's "Using this as a dependency").
 option(BYOIO_BUILD_TESTS "Build unit tests" ON)
 option(BYOIO_BUILD_EXAMPLES "Build blocking-UDP examples + loopback test (M2)" OFF)
+option(BYOIO_BUILD_ASIO_TESTS "Build real TCP/TLS Boost.Asio and coturn integration tests" OFF)
 option(BYOIO_BUILD_FUZZ "Build fuzz targets (M5, Clang only)" OFF)
 option(BYOIO_SANITIZERS "Build with Address+Undefined sanitizers" OFF)
 option(BYOIO_COVERAGE "Build with code coverage instrumentation" OFF)
@@ -33,6 +34,10 @@ if(BYOIO_BUILD_TESTS AND NOT BYOIO_CRYPTO STREQUAL "openssl")
         "BYOIO_BUILD_TESTS=ON requires BYOIO_CRYPTO=openssl (every test target links "
         "byoio::crypto::openssl). Configure with -DBYOIO_BUILD_TESTS=OFF to build with "
         "BYOIO_CRYPTO=${BYOIO_CRYPTO} -- see README.md's \"Using this as a dependency\".")
+endif()
+
+if(BYOIO_BUILD_ASIO_TESTS AND NOT BYOIO_BUILD_TESTS)
+    message(FATAL_ERROR "BYOIO_BUILD_ASIO_TESTS requires BYOIO_BUILD_TESTS=ON")
 endif()
 
 # ---- Warning flags ----
@@ -133,7 +138,7 @@ set_target_properties(byoio_netsim PROPERTIES EXPORT_NAME netsim)
 
 # ---- OpenSSL crypto backend ----
 if(BYOIO_CRYPTO STREQUAL "openssl")
-    find_package(OpenSSL 1.1.1 REQUIRED)
+    find_package(OpenSSL 3.0 REQUIRED)
     add_library(byoio_tls INTERFACE)
     add_library(byoio::transport::tls ALIAS byoio_tls)
     target_link_libraries(byoio_tls INTERFACE byoio::core OpenSSL::SSL)

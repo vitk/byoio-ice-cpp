@@ -185,3 +185,23 @@ add_executable(byoio_netsim_turn_stream_tests netsim_turn_stream_tests.cpp)
 target_link_libraries(byoio_netsim_turn_stream_tests PRIVATE byoio::netsim byoio::turn byoio::crypto::openssl byoio::transport::tls byoio_doctest)
 add_test(NAME byoio_netsim_turn_stream_tests COMMAND byoio_netsim_turn_stream_tests)
 byoio_coverage_track(byoio_netsim_turn_stream_tests)
+
+if(BYOIO_BUILD_ASIO_TESTS)
+    find_package(Boost CONFIG REQUIRED)
+    find_package(Threads REQUIRED)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_executable(byoio_asio_turn_stream_tests asio_turn_stream_tests.cpp)
+    target_link_libraries(byoio_asio_turn_stream_tests PRIVATE
+        byoio::turn byoio::crypto::openssl byoio::transport::tls
+        Boost::headers Threads::Threads byoio_doctest)
+    add_test(NAME byoio_asio_turn_stream_tests COMMAND byoio_asio_turn_stream_tests)
+    set_tests_properties(byoio_asio_turn_stream_tests PROPERTIES TIMEOUT 60)
+    byoio_coverage_track(byoio_asio_turn_stream_tests)
+    foreach(mode tcp tls)
+        add_test(NAME byoio_coturn_${mode}_interop COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_coturn_stream.py
+            $<TARGET_FILE:byoio_asio_turn_stream_tests> ${mode})
+        set_tests_properties(byoio_coturn_${mode}_interop PROPERTIES
+            SKIP_RETURN_CODE 77 TIMEOUT 60)
+    endforeach()
+endif()
