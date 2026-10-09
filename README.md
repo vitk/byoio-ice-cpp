@@ -267,6 +267,7 @@ ctest --test-dir build --output-on-failure
 | `BYOIO_WARNINGS_AS_ERRORS` | `ON` | `-Wall -Wextra -Wpedantic -Werror` |
 | `BYOIO_BUILD_TESTS` | `ON` | doctest unit + integration suites |
 | `BYOIO_BUILD_EXAMPLES` | `OFF` | blocking-UDP STUN client/server + loopback test |
+| `BYOIO_BUILD_ASIO_EXAMPLES` | `OFF` | asynchronous Boost.Asio STUN client/server + loopback test |
 | `BYOIO_BUILD_FUZZ` | `OFF` | libFuzzer targets (Clang only; ASan+UBSan folded in) |
 | `BYOIO_SANITIZERS` | `OFF` | whole-build ASan + UBSan |
 | `BYOIO_COVERAGE` | `OFF` | code coverage instrumentation + `byoio-coverage` report target |
@@ -430,6 +431,13 @@ XOR-MAPPED-ADDRESS (idempotent via the agent's 40 s transaction cache):
 ./build/examples/stun_server 3478 &
 ./build/examples/stun_binding_client 127.0.0.1 3478   # -> srflx = 127.0.0.1:<port>
 ```
+
+### STUN Binding with asynchronous Boost.Asio
+
+[`examples/asio`](examples/asio/README.md) contains an async client and server,
+plus a shared adapter demonstrating packet ownership, queued sends, protocol
+timers, and cancellation. Enable `BYOIO_BUILD_ASIO_EXAMPLES=ON`; Boost is only
+required for this optional build. These examples run on one event-loop thread.
 
 ### TURN client (sans-IO; adapter drives handle_*/poll_*)
 

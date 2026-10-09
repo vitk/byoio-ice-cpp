@@ -15,6 +15,7 @@ option(BYOIO_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
 option(BYOIO_BUILD_TESTS "Build unit tests" ON)
 option(BYOIO_BUILD_EXAMPLES "Build blocking-UDP examples + loopback test (M2)" OFF)
 option(BYOIO_BUILD_ASIO_TESTS "Build real TCP/TLS Boost.Asio and coturn integration tests" OFF)
+option(BYOIO_BUILD_ASIO_EXAMPLES "Build asynchronous Boost.Asio UDP examples" OFF)
 option(BYOIO_BUILD_FUZZ "Build fuzz targets (M5, Clang only)" OFF)
 option(BYOIO_SANITIZERS "Build with Address+Undefined sanitizers" OFF)
 option(BYOIO_COVERAGE "Build with code coverage instrumentation" OFF)
@@ -164,6 +165,15 @@ if(BYOIO_BUILD_EXAMPLES)
     find_package(Threads REQUIRED)
     enable_testing()
     add_subdirectory(examples)
+endif()
+
+# ---- Optional asynchronous UDP examples (independent of POSIX examples) ----
+if(BYOIO_BUILD_ASIO_EXAMPLES)
+    if(NOT BYOIO_CRYPTO STREQUAL "openssl")
+        message(FATAL_ERROR "BYOIO_BUILD_ASIO_EXAMPLES requires BYOIO_CRYPTO=openssl")
+    endif()
+    enable_testing()
+    add_subdirectory(examples/asio)
 endif()
 
 # ---- Fuzz targets (libFuzzer, Clang only) ----
