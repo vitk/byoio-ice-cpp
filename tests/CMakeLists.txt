@@ -176,3 +176,12 @@ target_link_libraries(byoio_ice_nat_sim_tests PRIVATE byoio::ice byoio::turn byo
 target_compile_features(byoio_ice_nat_sim_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_ice_nat_sim_tests COMMAND byoio_ice_nat_sim_tests)
 byoio_coverage_track(byoio_ice_nat_sim_tests)
+
+add_executable(byoio_netsim_stream_tests netsim_stream_tests.cpp)
+target_link_libraries(byoio_netsim_stream_tests PRIVATE byoio::netsim byoio::turn byoio::crypto::openssl byoio_doctest)
+add_test(NAME byoio_netsim_stream_tests COMMAND byoio_netsim_stream_tests)
+byoio_coverage_track(byoio_netsim_stream_tests)
+add_executable(byoio_netsim_turn_stream_tests netsim_turn_stream_tests.cpp)
+target_link_libraries(byoio_netsim_turn_stream_tests PRIVATE byoio::netsim byoio::turn byoio::crypto::openssl byoio::transport::tls byoio_doctest)
+add_test(NAME byoio_netsim_turn_stream_tests COMMAND byoio_netsim_turn_stream_tests)
+byoio_coverage_track(byoio_netsim_turn_stream_tests)

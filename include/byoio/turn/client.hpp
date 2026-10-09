@@ -21,6 +21,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -116,7 +117,11 @@ struct TurnClientCmd {
 
 // Lifecycle signal from the application.
 struct TurnClientSignal {
-    enum class Kind { Start, Cancel } kind;
+    enum class Kind { Start, Cancel, ConnectionFailed } kind;
+};
+
+struct ReliableTransport {
+    Duration timeout{std::chrono::milliseconds(39500)};
 };
 
 // ---- Types pulled out by the adapter ----
@@ -179,6 +184,13 @@ public:
     TurnClient(TransportAddress server, Credentials creds,
                byoio::stun::RetxPolicy retx = byoio::stun::kDefaultRetxPolicy)
         : server_(server), creds_(std::move(creds)), retx_(retx) {}
+    TurnClient(TransportAddress server, Credentials creds, ReliableTransport transport)
+        : TurnClient(server, std::move(creds),
+                     byoio::stun::RetxPolicy{transport.timeout, 0, 1.0, {}}) {
+        if (transport.timeout <= Duration::zero())
+            throw std::invalid_argument("invalid reliable timeout");
+        reliable_ = true;
+    }
     result<void, Error> handle_read(RawDatagram dg) {
         if (dg.from == server_) return handle_server_datagram(std::move(dg));
         // A datagram from anyone else is relayed peer data (the server forwards peer
@@ -209,6 +221,25 @@ public:
     }
 
     result<void, Error> handle_event(TurnClientSignal sig) {
+        if (sig.kind == TurnClientSignal::Kind::ConnectionFailed) {
+            if (pending_.empty()) {
+                TurnClientEvent ev{};
+                ev.kind = TurnClientEvent::Kind::Error;
+                ev.error = Error{ErrorCategory::Transaction, 0, "connection failed"};
+                emit(std::move(ev));
+            }
+            for (const auto& [id, p] : pending_) {
+                (void)id;
+                TurnClientEvent ev{};
+                ev.kind = TurnClientEvent::Kind::Error;
+                ev.peer = p.peer;
+                ev.channel = p.channel;
+                ev.error = Error{ErrorCategory::Transaction, 0, "connection failed"};
+                emit(std::move(ev));
+            }
+            cancel_all();
+            state_ = State::Closed;
+        }
         if (sig.kind == TurnClientSignal::Kind::Cancel) {
             cancel_all();
             state_ = State::Closed;
@@ -332,6 +363,7 @@ private:
     TransportAddress server_;
     Credentials creds_;
     byoio::stun::RetxPolicy retx_;
+    bool reliable_ = false;
     std::map<TxnId, Pending> pending_;
     std::map<TransportAddress, Permission> permissions_;
     std::map<std::uint16_t, Channel> channels_;
@@ -560,7 +592,9 @@ private:
         // RFC 8489 §9.2.5: once this specific request carried MESSAGE-INTEGRITY,
         // its response must be re-authenticated with the same key before being
         // trusted; on mismatch/absence it is discarded as if never received
-        // (retransmission continues). 401/438 challenge responses are exempt.
+        // (UDP retransmission continues; reliable mode fails immediately).
+        // Unsigned 400 responses are discarded on both transports.
+        // 401/438 challenge responses are exempt.
         if (p.signed_request) {
             const bool exempt_challenge =
                 msg.cls == MsgClass::Error && is_challenge_code(peek_error_code(msg));
@@ -584,7 +618,20 @@ private:
                         verify_message_integrity(raw, to_span(current_key()), crypto_provider_);
                     verified = v && v.value();
                 }
-                if (!verified) return {};  // discard: leave the transaction pending
+                if (!verified) {
+                    if (reliable_ && !(msg.cls == MsgClass::Error && peek_error_code(msg) == 400 &&
+                                       !has_attr(msg, kAttrMessageIntegrity) &&
+                                       !has_attr(msg, kAttrMessageIntegritySha256))) {
+                        TurnClientEvent ev{};
+                        ev.kind = TurnClientEvent::Kind::Error;
+                        ev.peer = p.peer;
+                        ev.channel = p.channel;
+                        ev.error = Error{ErrorCategory::Auth, 0, "response integrity violated"};
+                        emit(std::move(ev));
+                        pending_.erase(msg.txn_id);
+                    }
+                    return {};
+                }
             }
         }
         // Handle first, erase after: handle_401/438 reissue needs `p`

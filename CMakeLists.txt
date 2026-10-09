@@ -133,7 +133,11 @@ set_target_properties(byoio_netsim PROPERTIES EXPORT_NAME netsim)
 
 # ---- OpenSSL crypto backend ----
 if(BYOIO_CRYPTO STREQUAL "openssl")
-    find_package(OpenSSL REQUIRED)
+    find_package(OpenSSL 1.1.1 REQUIRED)
+    add_library(byoio_tls INTERFACE)
+    add_library(byoio::transport::tls ALIAS byoio_tls)
+    target_link_libraries(byoio_tls INTERFACE byoio::core OpenSSL::SSL)
+    set_target_properties(byoio_tls PROPERTIES EXPORT_NAME transport::tls)
     add_library(byoio_openssl_crypto src/openssl_crypto.cpp)
     add_library(byoio::crypto::openssl ALIAS byoio_openssl_crypto)
     target_link_libraries(byoio_openssl_crypto
@@ -170,7 +174,7 @@ install(TARGETS byoio_core byoio_crypto byoio_stun byoio_turn byoio_ice byoio_ne
         EXPORT byoioTargets
         INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 if(BYOIO_CRYPTO STREQUAL "openssl")
-    install(TARGETS byoio_openssl_crypto
+    install(TARGETS byoio_openssl_crypto byoio_tls
             EXPORT byoioTargets
             LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
             ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
