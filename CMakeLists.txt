@@ -16,6 +16,7 @@ option(BYOIO_BUILD_TESTS "Build unit tests" ON)
 option(BYOIO_BUILD_EXAMPLES "Build blocking-UDP examples + loopback test (M2)" OFF)
 option(BYOIO_BUILD_ASIO_TESTS "Build real TCP/TLS Boost.Asio and coturn integration tests" OFF)
 option(BYOIO_BUILD_ASIO_EXAMPLES "Build asynchronous Boost.Asio UDP examples" OFF)
+option(BYOIO_BUILD_NETNS_TESTS "Enable Linux namespace NAT tests using async examples" OFF)
 option(BYOIO_BUILD_FUZZ "Build fuzz targets (M5, Clang only)" OFF)
 option(BYOIO_SANITIZERS "Build with Address+Undefined sanitizers" OFF)
 option(BYOIO_COVERAGE "Build with code coverage instrumentation" OFF)
@@ -39,6 +40,9 @@ endif()
 
 if(BYOIO_BUILD_ASIO_TESTS AND NOT BYOIO_BUILD_TESTS)
     message(FATAL_ERROR "BYOIO_BUILD_ASIO_TESTS requires BYOIO_BUILD_TESTS=ON")
+endif()
+if(BYOIO_BUILD_NETNS_TESTS AND NOT BYOIO_BUILD_ASIO_EXAMPLES)
+    message(FATAL_ERROR "BYOIO_BUILD_NETNS_TESTS requires BYOIO_BUILD_ASIO_EXAMPLES=ON")
 endif()
 
 # ---- Warning flags ----

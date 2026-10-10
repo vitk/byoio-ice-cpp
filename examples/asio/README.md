@@ -72,3 +72,50 @@ needs framing, partial writes, connection state, and TLS handshake/shutdown.
 after a dropped first request, protocol and application deadlines, cancellation
 with read/send/timers outstanding, and lifetime management after the caller
 releases its owner. It requires local socket access and IPv6 loopback.
+
+## Optional real NAT test on Linux
+
+Enable the namespace integration fixture separately:
+
+```sh
+cmake -S . -B build-async -DBYOIO_BUILD_TESTS=OFF -DBYOIO_BUILD_ASIO_EXAMPLES=ON -DBYOIO_BUILD_NETNS_TESTS=ON
+cmake --build build-async -j
+ctest --test-dir build-async -R stun_netns_nat_test --output-on-failure
+```
+
+`tests/run_netns_stun.py` creates this topology using real kernel networking:
+
+```text
+async client          router namespace          async server
+10.77.0.2 ---- 10.77.0.1 | 198.18.0.1 ---- 198.18.0.2
+                         UDP SNAT
+```
+
+It checks the reported mapped address against `198.18.0.1` and the configured
+external port pool, then tests 100 ms reply delay, 100% reply loss (bounded
+application deadline), and successful recovery. The router blocks unsolicited
+inbound forwarding and allows connection-tracked replies. All addresses are
+local to the fixture; no Internet service is contacted.
+
+Requires Linux, Python 3, `ip`, `nft`, `tc`, and `sysctl`. When run without root,
+the harness uses `unshare` with private user/mount/network namespaces and a
+private `/run/netns` overlay (`mount`/`umount` required). Missing prerequisites
+or prohibited unprivileged namespace creation produce CTest SKIP (exit 77).
+Setup and protocol failures otherwise fail the test. Check the result for a
+skip: it does not constitute NAT verification. On hosts prohibiting user
+namespaces, an administrator can run the harness directly:
+
+```sh
+sudo python3 tests/run_netns_stun.py \
+  build-async/examples/asio/stun_binding_client_async \
+  build-async/examples/asio/stun_server_async
+```
+
+Namespace names and links are unique per run. Processes and namespace resources
+are cleaned up on success, failure, and handled interruption. Routing, firewall,
+and traffic-control changes are confined to fixture namespaces. The direct-root
+mode briefly creates fixture veth links before moving them into namespaces.
+
+This validates one Linux SNAT/conntrack configuration, not a cone/symmetric NAT
+classification. It currently covers IPv4 STUN, not two-NAT ICE connectivity or
+TURN relaying; the deterministic netsim suites cover the broader behavior matrix.
