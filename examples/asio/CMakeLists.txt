@@ -6,3 +6,10 @@ foreach(name stun_binding_client_async stun_server_async stun_async_loopback_tes
 endforeach()
 add_test(NAME stun_async_loopback_test COMMAND stun_async_loopback_test)
 set_tests_properties(stun_async_loopback_test PROPERTIES TIMEOUT 10)
+if(BYOIO_BUILD_NETNS_TESTS)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME stun_netns_nat_test
+        COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/run_netns_stun.py
+                $<TARGET_FILE:stun_binding_client_async> $<TARGET_FILE:stun_server_async>)
+    set_tests_properties(stun_netns_nat_test PROPERTIES TIMEOUT 40 SKIP_RETURN_CODE 77 LABELS "netns;integration")
+endif()

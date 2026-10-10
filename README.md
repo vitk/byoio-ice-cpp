@@ -268,6 +268,7 @@ ctest --test-dir build --output-on-failure
 | `BYOIO_BUILD_TESTS` | `ON` | doctest unit + integration suites |
 | `BYOIO_BUILD_EXAMPLES` | `OFF` | blocking-UDP STUN client/server + loopback test |
 | `BYOIO_BUILD_ASIO_EXAMPLES` | `OFF` | asynchronous Boost.Asio STUN client/server + loopback test |
+| `BYOIO_BUILD_NETNS_TESTS` | `OFF` | Linux namespace NAT/netem integration; requires ASIO examples |
 | `BYOIO_BUILD_FUZZ` | `OFF` | libFuzzer targets (Clang only; ASan+UBSan folded in) |
 | `BYOIO_SANITIZERS` | `OFF` | whole-build ASan + UBSan |
 | `BYOIO_COVERAGE` | `OFF` | code coverage instrumentation + `byoio-coverage` report target |
