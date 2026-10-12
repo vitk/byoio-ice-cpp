@@ -94,6 +94,21 @@ Bytes make_allocate(TxnId txn, std::uint8_t proto = kProtoUdp,
     return byoio::turn::encode(m);
 }
 
+template <class Agent>
+std::string issued_nonce(Agent& agent, TransportAddress source) {
+    REQUIRE(agent.handle_read({source, make_allocate(random_txn_id())}));
+    auto out = agent.poll_write();
+    REQUIRE(out);
+    auto message = byoio::turn::decode(to_span(out->bytes));
+    REQUIRE(message);
+    for (const auto& attribute : message.value().attrs)
+        if (attribute.type == kAttrNonce)
+            if (const auto* shared = std::get_if<AttrValue>(&attribute.value))
+                if (const auto* text = std::get_if<TextAttr>(shared)) return text->s;
+    FAIL("server did not issue a nonce");
+    return {};
+}
+
 Bytes make_refresh(TxnId txn, std::uint32_t lifetime) {
     TurnMessage m;
     m.method = kMethodRefresh;
@@ -944,7 +959,7 @@ TEST_SUITE("TurnServerAgent: authentication") {
         CHECK(has_nonce);
     }
 
-    TEST_CASE("Authenticated Allocate with an unknown user is rejected with 441") {
+    TEST_CASE("Authenticated Allocate with an unknown user is challenged with 401") {
         TestAccess::set_now(TimePoint{});
         StubCreds creds;
         Harness h;
@@ -958,7 +973,7 @@ TEST_SUITE("TurnServerAgent: authentication") {
         const auto out = h.drain_one();
         const auto resp = decode_resp(to_span(out.bytes));
         CHECK(resp.cls == MsgClass::Error);
-        CHECK(error_code_of(resp) == 441);
+        CHECK(error_code_of(resp) == 401);
     }
 
     TEST_CASE("Authenticated Allocate with a known user proceeds to AllocateRelaySocket") {
@@ -970,8 +985,9 @@ TEST_SUITE("TurnServerAgent: authentication") {
         Bytes key = Bytes(16, std::byte{0x01});  // matches StubCreds' key for "alice"
         TxnId txn{};
         txn[0] = std::byte{0xA3};
-        h.deliver(client, make_authed_allocate(txn, "alice", "example.org", "nonce-abc",
-                                               to_span(key), StubCrypto{}));
+        h.deliver(client,
+                  make_authed_allocate(txn, "alice", "example.org", issued_nonce(h.agent, client),
+                                       to_span(key), StubCrypto{}));
         REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) != nullptr);
 
         // The deferred success response is integrity-protected.
@@ -1033,7 +1049,8 @@ TEST_SUITE("TurnServerAgent: SHA1/SHA256 sibling consistency") {
         m.attrs.push_back({kAttrRequestedTransport, TurnAttrValue{RequestedTransport{kProtoUdp}}});
         m.attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{"alice"}}));
         m.attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{"example.org"}}));
-        m.attrs.push_back(shared_attr(kAttrNonce, AttrValue{TextAttr{"nonce-abc"}}));
+        m.attrs.push_back(
+            shared_attr(kAttrNonce, AttrValue{TextAttr{issued_nonce(agent, client)}}));
         Bytes enc = byoio::turn::encode(m);
         REQUIRE(add_message_integrity_sha256(enc, to_span(key), crypto));
 
@@ -1089,7 +1106,8 @@ TEST_SUITE("TurnServerAgent: SHA1/SHA256 sibling consistency") {
         m.attrs.push_back({kAttrRequestedTransport, TurnAttrValue{RequestedTransport{kProtoUdp}}});
         m.attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{"alice"}}));
         m.attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{"example.org"}}));
-        m.attrs.push_back(shared_attr(kAttrNonce, AttrValue{TextAttr{"nonce-abc"}}));
+        m.attrs.push_back(
+            shared_attr(kAttrNonce, AttrValue{TextAttr{issued_nonce(agent, client)}}));
         Bytes enc = byoio::turn::encode(m);
         REQUIRE(add_message_integrity(enc, to_span(key_md5), crypto));  // genuinely valid SHA1
         const Bytes wrong_key(32, std::byte{0xAA});
@@ -1100,7 +1118,7 @@ TEST_SUITE("TurnServerAgent: SHA1/SHA256 sibling consistency") {
         REQUIRE(out.has_value());
         auto resp = decode_resp(to_span(out->bytes));
         CHECK(resp.cls == MsgClass::Error);
-        CHECK(error_code_of(resp) == 441);  // Wrong Credentials
+        CHECK(error_code_of(resp) == 401);  // Unauthenticated
     }
 }
 
@@ -1240,7 +1258,8 @@ TEST_CASE("allocation owner remains fixed when another valid user reuses the cli
         message.value().attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{user}}));
         message.value().attrs.push_back(
             shared_attr(kAttrRealm, AttrValue{TextAttr{"example.org"}}));
-        message.value().attrs.push_back(shared_attr(kAttrNonce, AttrValue{TextAttr{"nonce-abc"}}));
+        message.value().attrs.push_back(
+            shared_attr(kAttrNonce, AttrValue{TextAttr{issued_nonce(server, client)}}));
         auto bytes = byoio::turn::encode(message.value());
         const auto key = creds.long_term_key(user, "example.org");
         REQUIRE(key);
@@ -1287,4 +1306,174 @@ TEST_CASE("allocation owner remains fixed when another valid user reuses the cli
     auto accepted = server.poll_write();
     REQUIRE(accepted);
     CHECK(decode_resp(to_span(accepted->bytes)).cls == MsgClass::Success);
+}
+
+TEST_CASE("colliding transaction IDs remain isolated between clients and pending binds") {
+    Harness h;
+    TestAccess::set_now(TimePoint{});
+    TxnId id{};
+    h.deliver(client, make_allocate(id));
+    REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket));
+    h.actions.clear();
+    // Another source must not be suppressed by the first client's in-flight ID.
+    h.deliver(client2, make_allocate(id));
+    REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket));
+    h.actions.clear();
+    h.relay_bound(client, relayed);
+    auto first = h.drain_one();
+    CHECK(first.to == client);
+    const auto relay2 = TransportAddress::ipv4({198, 51, 100, 51}, 50001);
+    h.relay_bound(client2, relay2);
+    auto second = h.drain_one();
+    CHECK(second.to == client2);
+    CHECK(xor_relayed_of(decode_resp(to_span(second.bytes))) == relay2);
+    // Replaying each client's ID must return only that client's cached response.
+    h.deliver(client, make_allocate(id));
+    CHECK(h.drain_one().bytes == first.bytes);
+    h.deliver(client2, make_allocate(id));
+    CHECK(h.drain_one().bytes == second.bytes);
+}
+TEST_CASE("overlapping allocations preserve the original pending bind") {
+    Harness h;
+    TestAccess::set_now(TimePoint{});
+    TxnId first{}, second{};
+    second[0] = std::byte{1};
+    h.deliver(client, make_allocate(first));
+    REQUIRE(h.actions.size() == 1);
+    h.actions.clear();
+    h.deliver(client, make_allocate(second));
+    CHECK(h.actions.empty());
+    CHECK(error_code_of(decode_resp(to_span(h.drain_one().bytes))) == 437);
+    // The original retransmission is still suppressed until its own bind completes.
+    h.deliver(client, make_allocate(first));
+    CHECK_FALSE(h.agent.poll_write());
+    h.relay_bound(client, relayed);
+    auto response = decode_resp(to_span(h.drain_one().bytes));
+    CHECK(response.txn_id == first);
+    CHECK(response.cls == MsgClass::Success);
+    h.actions.clear();
+    // A late unexpected socket must be released; a duplicate current socket must not.
+    h.relay_bound(client, TransportAddress::ipv4({198, 51, 100, 51}, 50001));
+    REQUIRE(find_action(h.actions, ServerAction::Kind::FreeRelaySocket));
+    h.actions.clear();
+    h.relay_bound(client, relayed);
+    CHECK(h.actions.empty());
+}
+
+TEST_CASE("pending relay binds count against the allocation quota") {
+    Harness h;
+    TestAccess::set_now(TimePoint{});
+    h.agent.set_allocation_quota(1);
+    TxnId id{};
+    h.deliver(client, make_allocate(id));
+    REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket));
+    h.actions.clear();
+    id[0] = std::byte{1};
+    h.deliver(client2, make_allocate(id));
+    CHECK(h.actions.empty());
+    CHECK(error_code_of(decode_resp(to_span(h.drain_one().bytes))) == 486);
+}
+TEST_CASE("TURN nonce validation rejects an authenticated request from a new source") {
+    class Creds : public CredentialPolicy {
+    public:
+        std::optional<Bytes> long_term_key(std::string_view user,
+                                           std::string_view realm) const override {
+            if (user != "alice") return std::nullopt;
+            return long_term_key_md5(user, realm, "secret", byoio::crypto::OpenSSLCrypto{});
+        }
+    } policy;
+    using RealServer = TurnServerAgent<byoio::crypto::OpenSSLCrypto>;
+    RealServer::now() = TimePoint{};
+    RealServer agent(&policy);
+    const auto nonce = issued_nonce(agent, client);
+    auto message = byoio::turn::decode(to_span(make_allocate(random_txn_id())));
+    REQUIRE(message);
+    message.value().attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{"alice"}}));
+    message.value().attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{"example.org"}}));
+    message.value().attrs.push_back(shared_attr(kAttrNonce, AttrValue{TextAttr{nonce}}));
+    auto request = byoio::turn::encode(message.value());
+    auto key = policy.long_term_key("alice", "example.org");
+    REQUIRE(key);
+    REQUIRE(add_message_integrity(request, to_span(*key), byoio::crypto::OpenSSLCrypto{}));
+    REQUIRE(agent.handle_read({client2, request}));
+    auto response = agent.poll_write();
+    REQUIRE(response);
+    CHECK(error_code_of(decode_resp(to_span(response->bytes))) == 438);
+    CHECK_FALSE(agent.poll_read());
+}
+
+TEST_CASE("TURN authenticates only the configured realm and challenges without integrity") {
+    class PermissiveCreds : public CredentialPolicy {
+    public:
+        std::optional<Bytes> long_term_key(std::string_view user,
+                                           std::string_view realm) const override {
+            return long_term_key_md5(user, realm, "secret", byoio::crypto::OpenSSLCrypto{});
+        }
+    } policy;
+    using RealServer = TurnServerAgent<byoio::crypto::OpenSSLCrypto>;
+    RealServer::now() = TimePoint{};
+    RealServer agent(&policy, "configured.realm");
+    const auto nonce = issued_nonce(agent, client);
+    auto message = byoio::turn::decode(to_span(make_allocate(random_txn_id())));
+    REQUIRE(message);
+    message.value().attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{"alice"}}));
+    message.value().attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{"attacker.realm"}}));
+    message.value().attrs.push_back(shared_attr(kAttrNonce, AttrValue{TextAttr{nonce}}));
+    auto request = byoio::turn::encode(message.value());
+    auto key = policy.long_term_key("alice", "attacker.realm");
+    REQUIRE(key);
+    REQUIRE(add_message_integrity(request, to_span(*key), byoio::crypto::OpenSSLCrypto{}));
+    REQUIRE(agent.handle_read({client, request}));
+    auto out = agent.poll_write();
+    REQUIRE(out);
+    const auto response = decode_resp(to_span(out->bytes));
+    CHECK(error_code_of(response) == 401);
+    bool configured = false;
+    for (const auto& attribute : response.attrs) {
+        CHECK(attribute.type != kAttrMessageIntegrity);
+        if (attribute.type == kAttrRealm)
+            if (const auto* value = std::get_if<AttrValue>(&attribute.value))
+                if (const auto* text = std::get_if<TextAttr>(value))
+                    configured = text->s == "configured.realm";
+    }
+    CHECK(configured);
+    CHECK_FALSE(agent.poll_read());
+}
+
+TEST_CASE("a deferred TURN response retains the key that authenticated its request") {
+    class RotatingCreds : public CredentialPolicy {
+    public:
+        std::string password = "before";
+        std::optional<Bytes> long_term_key(std::string_view user,
+                                           std::string_view realm) const override {
+            return long_term_key_md5(user, realm, password, byoio::crypto::OpenSSLCrypto{});
+        }
+    } policy;
+    using RealServer = TurnServerAgent<byoio::crypto::OpenSSLCrypto>;
+    RealServer::now() = TimePoint{};
+    RealServer agent(&policy);
+    const auto nonce = issued_nonce(agent, client);
+    auto message = byoio::turn::decode(to_span(make_allocate(random_txn_id())));
+    REQUIRE(message);
+    message.value().attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{"alice"}}));
+    message.value().attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{"example.org"}}));
+    message.value().attrs.push_back(shared_attr(kAttrNonce, AttrValue{TextAttr{nonce}}));
+    auto request = byoio::turn::encode(message.value());
+    auto old_key = policy.long_term_key("alice", "example.org");
+    REQUIRE(old_key);
+    byoio::crypto::OpenSSLCrypto crypto;
+    REQUIRE(add_message_integrity(request, to_span(*old_key), crypto));
+    REQUIRE(agent.handle_read({client, request}));
+    REQUIRE(agent.poll_read());
+    policy.password = "after";
+    TurnServerEvent bound{};
+    bound.kind = TurnServerEvent::Kind::RelaySocketBound;
+    bound.client = client;
+    bound.relayed = relayed;
+    REQUIRE(agent.handle_event(bound));
+    auto out = agent.poll_write();
+    REQUIRE(out);
+    auto verified = verify_message_integrity(to_span(out->bytes), to_span(*old_key), crypto);
+    REQUIRE(verified);
+    CHECK(verified.value());
 }

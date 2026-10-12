@@ -17,7 +17,7 @@ unit/integration tests; gaps are noted explicitly.
 | MESSAGE-INTEGRITY-SHA256 (16..32 B, multiple of 4), FINGERPRINT (CRC-32 ⊕ 0x5354554E) | §14.5–14.7 | covered | M1 |
 | USERHASH, PASSWORD-ALGORITHMS, PASSWORD-ALGORITHM | §14.3–14.12 | covered | M1 |
 | Short-term credentials (key = password) | §9.1.1 | covered | M1 |
-| Long-term credentials (ha1 = MD5(user:realm:pw); 401 challenge; 438 stale nonce) | §9.2 | covered | M1 |
+| Long-term credentials (MD5 ha1, bounded 401/438 challenges, source-bound expiring server nonces) | §9.2 | partial: legacy challenge flow covered; PASSWORD-ALGORITHMS negotiation remains unsupported | M1 |
 | RFC 5769 test vectors decoded + re-encoded byte-exact | — | covered | M1 |
 | RFC 8489 Appendix B.1 long-term-auth vector (erratum EID 6268 corrected) | App. B | covered | M1 |
 | Retransmission policy (RTO 500ms, Rc=7 requests, Rm=16 final-wait multiplier, timeout at 39.5s) | §6.2.1 | covered | M2 |
@@ -39,11 +39,12 @@ unit/integration tests; gaps are noted explicitly.
 | CONNECTION-ID (RFC 6062), ADDITIONAL-ADDRESS-FAMILY, ADDRESS-ERROR-CODE, ICMP | §18 | covered | M2.5 |
 | ChannelData framing (0x4000–0x4FFF, 4-byte header, 4-byte padding) | §12.4 | covered | M2.5 |
 | TurnClient: Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data | §7–§12 | covered | M3 |
-| Long-term auth retry on 401/438; 300 Try Alternate | §9 | covered | M3 |
+| Long-term auth retry on 401/438; 300 Try Alternate | §9 | partial: challenge retries bounded; 401 requires credential change, 438 preserves realm; automatic alternate-server retry remains absent | M3 |
 | Permission (300s) / channel (600s) / allocation refresh+expiry timers | §8/§9/§12 | covered | M3 |
 | Data indication vs ChannelData receive; prefer channels after bind | §11–§12 | covered | M3 |
 | TurnServerAgent: relay-action model (ServerAction/ServerEvent) | §7.5 | covered | M4 |
-| Allocate deferred until relay socket bound (RelaySocketBound) | §7 | covered | M4 |
+| Allocate deferred until relay socket bound (RelaySocketBound); overlapping tuple requests rejected, pending binds count toward quota | §7 | covered | M4 |
+| Response cache and in-flight suppression isolated by source and transaction ID | RFC 8489 §6.3.1 | covered | M4 |
 | Error codes 401/437/440/441/442/443/486/508 | §19 | covered | M4 |
 | Allocation quota; 437 Allocation Mismatch (5-tuple reuse) | §3.2.3 | covered | M4 |
 | Allocation username continuity; another authenticated user receives 441 without modifying allocation state | §5 | covered | M4 |
@@ -54,7 +55,7 @@ unit/integration tests; gaps are noted explicitly.
 | DONT-FRAGMENT (DF bit on relayed Send) | §18.9/§11.1 | partial: codec parses; server does not forward DF to the relay adapter; client has no field to request it | — |
 | RESERVATION-TOKEN (even-port pair reservation) | §18.10 | partial: codec parses; client stores the field but server does not pair reserved ports | — |
 | 403 Forbidden (access control / allocation rejection) | §19 | partial: client surfaces a received 403 (with REASON-PHRASE) as an Error event; server has no policy mechanism to generate it | — |
-| Nonce rotation / expiry (438 Stale Nonce generation) | §9.2 | not covered: server uses a static nonce; no nonce refresh/expiry | — |
+| Source-bound nonce validation / one-hour expiry (438 generation and renewal) | RFC 8489 §9.2.4 / RFC 8656 §5 | covered for legacy opaque nonces; RFC 8489 password-algorithm negotiation is not advertised | — |
 | IPv4↔IPv6 packet translation | §13 | not covered | — |
 | Dual-address-family allocations (ADDITIONAL-ADDRESS-FAMILY) | §3.2.2 | not covered | — |
 | TURN client/server traffic over TCP/TLS with UDP allocations | §3.1/§12.6; RFC 8489 §6.2.2 | covered in netsim and optional Boost.Asio real-socket/coturn tests: reliable deadlines, incremental framing, TLS 1.2/1.3, UDP relay lifecycle; no production TCP driver or TCP NAT model | stream tests |

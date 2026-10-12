@@ -19,6 +19,20 @@
 
 namespace byoio::stun {
 
+// Bound each operation while permitting an initial challenge and nonce renewals.
+inline constexpr std::size_t kMaxAuthenticationChallenges = 3;
+
+[[nodiscard]] inline bool retry_authentication_challenge(std::uint16_t code,
+                                                         std::string_view old_realm,
+                                                         std::string_view realm,
+                                                         std::string_view nonce,
+                                                         std::size_t rounds) noexcept {
+    if (realm.empty() || nonce.empty() || rounds >= kMaxAuthenticationChallenges) return false;
+    if (code == 401) return realm != old_realm;
+    if (code == 438) return realm == old_realm;
+    return false;
+}
+
 // IANA password algorithm values (RFC 8489 §18.5.1).
 inline constexpr std::uint16_t kPwdAlgMd5 = 0x0001;
 inline constexpr std::uint16_t kPwdAlgSha256 = 0x0002;

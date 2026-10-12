@@ -53,8 +53,38 @@ sequenceDiagram
     end
 ```
 
+### Long-term authentication
+
+Set `StunClientCmd::long_term = true` for a long-term server whose realm is not
+known yet, or supply `realm` to select long-term authentication. Until a nonce
+is available, the transaction sends an anonymous challenge probe; it does not
+accept an unauthenticated success as completion. Short-term credentials retain
+the default behavior when no realm is supplied and `long_term` is false.
+
+```cpp
+StunClientCmd command;
+command.server = server_address;
+command.username = "alice";
+command.password = "secret";
+command.long_term = true;
+```
+
+Authenticated servers take a credential policy and optionally a configured realm:
+`StunServerAgent<> server(&credentials, "service.example")`. The default realm is
+`example.org`. The policy receives the bare username and configured realm; it
+must return the corresponding key. Requests cannot select another realm.
+
+Both STUN and TURN servers issue source-bound, one-hour nonces. Validation is
+stateless and uses a per-instance secret; an expired/invalid nonce produces 438.
+Clients allow at most three challenge retries per operation (including the
+initial 401). Another 401 requires changed credentials; 438 preserves the realm
+and can renew an opaque nonce even if its value is repeated. Unsigned 401/438
+are supported; supplied integrity on a challenge to a signed request must verify.
+Full password-algorithm negotiation and nonce-cookie security-feature bits remain
+unsupported. Entropy follows the platform caveat documented in `txn_id.hpp`.
+
 `StunServerAgent` additionally caches the last 40 seconds of transaction
-IDs (RFC 8489 §6.3.1): a retransmitted request (same txn ID) gets the
+IDs (RFC 8489 §6.3.1): a retransmitted request (same source and txn ID) gets the
 cached response re-sent verbatim rather than being reprocessed, which
 matters for idempotency when a request has a side effect (TURN's Allocate,
 built on top of this agent, is the clearest example).

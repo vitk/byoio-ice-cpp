@@ -70,6 +70,7 @@ struct StunClientCmd {
     std::string realm;                    // learned from 401 challenge
     std::string nonce;                    // learned from 401/438 challenge
     bool fingerprint = false;
+    bool long_term = false;  // Start with an anonymous challenge probe when nonce is unknown.
 };
 
 // ---- Types pulled out by the adapter ----
@@ -107,6 +108,7 @@ public:
         : cmd_(std::move(cmd)), retx_policy_(rp) {}
 
     result<void, Error> handle_read(RawDatagram dg) {
+        if (done_) return {};
         if (dg.from != cmd_.server) return {};
         if (!is_stun(to_span(dg.data))) return {};
         auto r = decode(to_span(dg.data));
@@ -128,11 +130,16 @@ public:
         // response (success or error) must be re-authenticated with the same
         // key before being trusted; on mismatch/absence it is discarded as if
         // never received (retransmission continues). The 401/438 challenge
-        // responses to the very first, credential-less request are exempt:
-        // no key exists yet to check them against.
+        // responses may be unsigned (RFC 8489 §9.2.4). If integrity is
+        // supplied after a signed request, it must verify.
+        if ((cmd_.long_term || !cmd_.realm.empty()) && cmd_.nonce.empty() &&
+            msg.cls == MsgClass::Success)
+            return {};
         if (!request_key_.empty()) {
-            const bool exempt_challenge =
-                msg.cls == MsgClass::Error && is_challenge_code(peek_error_code(msg));
+            const bool exempt_challenge = msg.cls == MsgClass::Error &&
+                                          is_challenge_code(peek_error_code(msg)) &&
+                                          !has_attr(msg, kAttrMessageIntegrity) &&
+                                          !has_attr(msg, kAttrMessageIntegritySha256);
             if (!exempt_challenge) {
                 bool verified = false;
                 if (!cmd_.realm.empty() && has_attr(msg, kAttrMessageIntegritySha256)) {
@@ -169,13 +176,21 @@ public:
     }
 
     result<void, Error> handle_write(StunClientCmd cmd) {
+        if ((cmd.long_term || !cmd.realm.empty()) && (!cmd.username || !cmd.password))
+            return Error{ErrorCategory::Invalid, 0,
+                         "long-term authentication requires credentials"};
+        if (cmd.long_term && !cmd.nonce.empty() && cmd.realm.empty())
+            return Error{ErrorCategory::Invalid, 0, "a long-term nonce requires a realm"};
         cmd_ = std::move(cmd);
+        auth_rounds_ = 0;
+        done_ = false;
         return send_request();
     }
 
     result<void, Error> handle_event(std::monostate) { return {}; }
 
     result<void, Error> handle_timeout(TimePoint now) {
+        if (done_) return {};
         if (!done_ && retx_.on_timeout(now)) {
             // Retransmit: re-enqueue the original encoded request.
             outbound_.push_back(Outbound{encoded_});
@@ -261,10 +276,12 @@ private:
 
     // Encode the Binding request with credentials + integrity + optional fingerprint.
     result<void, Error> send_request() {
+        const bool probe = (cmd_.long_term || !cmd_.realm.empty()) && cmd_.nonce.empty();
+        request_realm_ = probe ? "" : cmd_.realm;
         StunMessage m;
         m.method = kMethodBinding;
         m.txn_id = txn_id_ = random_txn_id();
-        if (cmd_.username) {
+        if (cmd_.username && !probe) {
             // RFC 5389 §15.4: USERNAME is the bare username; the realm is
             // carried separately in REALM (learned from the 401 challenge).
             AttrValue av{TextAttr{*cmd_.username}};
@@ -272,14 +289,14 @@ private:
         }
         // After a 401 challenge, cmd_.realm and cmd_.nonce are populated;
         // add them to the re-issued request so the server can validate.
-        if (!cmd_.realm.empty()) {
+        if (!cmd_.realm.empty() && !probe) {
             m.attrs.push_back({kAttrRealm, TextAttr{cmd_.realm}});
         }
         if (!cmd_.nonce.empty()) {
             m.attrs.push_back({kAttrNonce, TextAttr{cmd_.nonce}});
         }
         Bytes key;
-        if (cmd_.username && cmd_.password) {
+        if (cmd_.username && cmd_.password && !probe) {
             if (cmd_.realm.empty()) {
                 // Short-term: key = password bytes.
                 const auto& pw = *cmd_.password;
@@ -326,17 +343,40 @@ private:
             }
         }
         if (code == 401 || code == 438) {
-            // Long-term re-auth: learn realm+nonce, recompute ha1, re-issue.
+            auto realm = cmd_.realm;
+            std::string nonce;
+            bool has_realm = false;
             for (const auto& a : msg.attrs) {
                 if (a.type == kAttrRealm) {
-                    if (const auto* t = std::get_if<TextAttr>(&a.value)) cmd_.realm = t->s;
+                    if (const auto* value = std::get_if<TextAttr>(&a.value)) {
+                        realm = value->s;
+                        has_realm = true;
+                    }
                 } else if (a.type == kAttrNonce) {
-                    if (const auto* t = std::get_if<TextAttr>(&a.value)) cmd_.nonce = t->s;
+                    if (const auto* value = std::get_if<TextAttr>(&a.value)) nonce = value->s;
                 }
             }
+            // RFC 8489 §9.2.5: changing only the nonce does not authorize
+            // another 401 retry. A 438 renews the nonce independently.
+            if (!cmd_.username || !cmd_.password || !has_realm ||
+                !retry_authentication_challenge(code, request_realm_, realm, nonce, auth_rounds_)) {
+                done_ = true;
+                retx_.cancel();
+                emit(StunClientEvent{StunClientEvent::Kind::Error,
+                                     {},
+                                     {},
+                                     code,
+                                     Error{ErrorCategory::Auth, code,
+                                           "invalid or repeated authentication challenge"}});
+                return {};
+            }
+            ++auth_rounds_;
+            cmd_.realm = std::move(realm);
+            cmd_.nonce = std::move(nonce);
             done_ = false;
-            return send_request();  // fresh txn id + new nonce
+            return send_request();
         }
+
         if (code == 300 && alt) {
             emit(StunClientEvent{StunClientEvent::Kind::AlternateServer, {}, *alt, 300, Error{}});
             return {};
@@ -353,6 +393,8 @@ private:
     RetxPolicy retx_policy_;
     TxnId txn_id_{};
     Bytes encoded_;
+    std::string request_realm_;
+    std::size_t auth_rounds_ = 0;
     Bytes request_key_;  // key used to sign the outstanding request, if any
     RetxState retx_{retx_policy_};
     std::deque<Outbound> outbound_;

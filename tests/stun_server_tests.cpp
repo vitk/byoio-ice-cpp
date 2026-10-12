@@ -12,6 +12,7 @@
 #include "byoio/crypto/openssl_crypto.hpp"
 #include "byoio/stun/attr.hpp"
 #include "byoio/stun/auth.hpp"
+#include "byoio/stun/client.hpp"
 #include "byoio/stun/codec.hpp"
 #include "byoio/stun/integrity.hpp"
 #include "byoio/stun/message.hpp"
@@ -110,6 +111,21 @@ Bytes make_binding_request_unknown_attr(TxnId txn, std::uint16_t attr_type) {
     return r.value();
 }
 
+template <class Agent>
+std::string issued_nonce(Agent& agent, TransportAddress source) {
+    const auto id = random_txn_id();
+    REQUIRE(agent.handle_read({source, make_binding_request(id)}));
+    auto out = agent.poll_write();
+    REQUIRE(out);
+    auto message = decode(to_span(out->bytes));
+    REQUIRE(message);
+    for (const auto& attribute : message.value().attrs)
+        if (attribute.type == kAttrNonce)
+            if (const auto* text = std::get_if<TextAttr>(&attribute.value)) return text->s;
+    FAIL("server did not issue a nonce");
+    return {};
+}
+
 // ---- Long-term auth / MESSAGE-INTEGRITY mirroring (real OpenSSLCrypto) ----
 
 using RealServer = StunServerAgent<byoio::crypto::OpenSSLCrypto>;
@@ -123,7 +139,7 @@ class TestCreds : public CredentialPolicy {
 public:
     [[nodiscard]] std::optional<Bytes> long_term_key(std::string_view username,
                                                      std::string_view realm) const override {
-        if (username == "alice:example.org") {
+        if (username == "alice") {
             byoio::crypto::OpenSSLCrypto crypto;
             return long_term_key_md5("alice", realm, "secret", crypto);
         }
@@ -138,7 +154,7 @@ Bytes make_authed_binding_request(TxnId txn, std::string_view username, std::str
     m.method = kMethodBinding;
     m.cls = MsgClass::Request;
     m.txn_id = txn;
-    m.attrs.push_back({kAttrUsername, TextAttr{std::string{username} + ":" + std::string{realm}}});
+    m.attrs.push_back({kAttrUsername, TextAttr{std::string{username}}});
     m.attrs.push_back({kAttrRealm, TextAttr{std::string{realm}}});
     m.attrs.push_back({kAttrNonce, TextAttr{std::string{nonce}}});
     Bytes enc = encode(m);
@@ -168,7 +184,7 @@ class TestCredsSha256 : public CredentialPolicy {
 public:
     [[nodiscard]] std::optional<Bytes> long_term_key(std::string_view username,
                                                      std::string_view realm) const override {
-        if (username == "alice:example.org") {
+        if (username == "alice") {
             byoio::crypto::OpenSSLCrypto crypto;
             return long_term_key_sha256("alice", realm, "secret", crypto);
         }
@@ -185,7 +201,7 @@ Bytes make_sha256_authed_binding_request(TxnId txn, std::string_view username,
     m.method = kMethodBinding;
     m.cls = MsgClass::Request;
     m.txn_id = txn;
-    m.attrs.push_back({kAttrUsername, TextAttr{std::string{username} + ":" + std::string{realm}}});
+    m.attrs.push_back({kAttrUsername, TextAttr{std::string{username}}});
     m.attrs.push_back({kAttrRealm, TextAttr{std::string{realm}}});
     m.attrs.push_back({kAttrNonce, TextAttr{std::string{nonce}}});
     Bytes enc = encode(m);
@@ -205,7 +221,7 @@ Bytes make_dual_integrity_binding_request(TxnId txn, std::string_view username,
     m.method = kMethodBinding;
     m.cls = MsgClass::Request;
     m.txn_id = txn;
-    m.attrs.push_back({kAttrUsername, TextAttr{std::string{username} + ":" + std::string{realm}}});
+    m.attrs.push_back({kAttrUsername, TextAttr{std::string{username}}});
     m.attrs.push_back({kAttrRealm, TextAttr{std::string{realm}}});
     m.attrs.push_back({kAttrNonce, TextAttr{std::string{nonce}}});
     Bytes enc = encode(m);
@@ -392,8 +408,8 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
         RealServer agent{&creds};
         TxnId txn{};
         txn[0] = std::byte{0x01};
-        const auto req =
-            make_authed_binding_request(txn, "alice", "example.org", "secret", "nonce-abc");
+        const auto req = make_authed_binding_request(txn, "alice", "example.org", "secret",
+                                                     issued_nonce(agent, client));
         (void)agent.handle_read({client, req});
 
         auto o = agent.poll_write();
@@ -462,8 +478,8 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
         RealServer agent{&creds};
         TxnId txn{};
         txn[0] = std::byte{0x04};
-        const auto req =
-            make_authed_binding_request(txn, "bob", "example.org", "secret", "nonce-abc");
+        const auto req = make_authed_binding_request(txn, "bob", "example.org", "secret",
+                                                     issued_nonce(agent, client));
         (void)agent.handle_read({client, req});
 
         auto o = agent.poll_write();
@@ -491,8 +507,8 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
         txn[0] = std::byte{0x05};
         // Signed with the wrong password -> verify_message_integrity fails even
         // though username/realm/nonce are all well-formed and known.
-        const auto req =
-            make_authed_binding_request(txn, "alice", "example.org", "not-secret", "nonce-abc");
+        const auto req = make_authed_binding_request(txn, "alice", "example.org", "not-secret",
+                                                     issued_nonce(agent, client));
         (void)agent.handle_read({client, req});
 
         auto o = agent.poll_write();
@@ -519,8 +535,8 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
         RealServer agent{&creds};
         TxnId txn{};
         txn[0] = std::byte{0x07};
-        const auto req =
-            make_sha256_authed_binding_request(txn, "alice", "example.org", "secret", "nonce-abc");
+        const auto req = make_sha256_authed_binding_request(txn, "alice", "example.org", "secret",
+                                                            issued_nonce(agent, client));
         (void)agent.handle_read({client, req});
 
         auto o = agent.poll_write();
@@ -546,8 +562,8 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
         RealServer agent{&creds};
         TxnId txn{};
         txn[0] = std::byte{0x08};
-        const auto req =
-            make_dual_integrity_binding_request(txn, "alice", "example.org", "secret", "nonce-abc");
+        const auto req = make_dual_integrity_binding_request(txn, "alice", "example.org", "secret",
+                                                             issued_nonce(agent, client));
         (void)agent.handle_read({client, req});
 
         auto o = agent.poll_write();
@@ -573,7 +589,7 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
         m.method = kMethodBinding;
         m.cls = MsgClass::Request;
         m.txn_id = txn;
-        m.attrs.push_back({kAttrUsername, TextAttr{"alice:example.org"}});
+        m.attrs.push_back({kAttrUsername, TextAttr{"alice"}});
         // Deliberately no REALM/NONCE.
         Bytes enc = encode(m);
         byoio::crypto::OpenSSLCrypto crypto;
@@ -596,4 +612,148 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
         }
         CHECK(found_400);
     }
+}
+
+TEST_CASE("long-term server rejects expired, tampered and cross-source nonces") {
+    RealTestAccess::set_now(TimePoint{});
+    TestCreds creds;
+    RealServer agent{&creds};
+    auto nonce = issued_nonce(agent, client);
+    TransportAddress source = client;
+    SUBCASE("source address changes") {
+        source = TransportAddress::ipv4({192, 0, 2, 99}, client.port);
+    }
+    SUBCASE("source port changes") {
+        ++source.port;
+    }
+    SUBCASE("nonce expires") {
+        RealTestAccess::set_now(TimePoint{} + std::chrono::hours(1));
+    }
+    SUBCASE("nonce MAC tampered") {
+        nonce.back() = nonce.back() == '0' ? '1' : '0';
+    }
+    SUBCASE("nonce issued by another server") {
+        RealServer other{&creds};
+        nonce = issued_nonce(other, client);
+    }
+    auto request =
+        make_authed_binding_request(random_txn_id(), "alice", "example.org", "secret", nonce);
+    REQUIRE(agent.handle_read({source, request}));
+    auto out = agent.poll_write();
+    REQUIRE(out);
+    const auto response = decode_response(to_span(out->bytes));
+    bool stale = false;
+    std::string renewed;
+    for (const auto& attribute : response.attrs) {
+        if (const auto* error = std::get_if<ErrorCode>(&attribute.value))
+            stale |= error->code == 438;
+        if (attribute.type == kAttrNonce)
+            if (const auto* text = std::get_if<TextAttr>(&attribute.value)) renewed = text->s;
+    }
+    REQUIRE(stale);
+    REQUIRE_FALSE(renewed.empty());
+    REQUIRE(
+        agent.handle_read({source, make_authed_binding_request(random_txn_id(), "alice",
+                                                               "example.org", "secret", renewed)}));
+    auto accepted = agent.poll_write();
+    REQUIRE(accepted);
+    CHECK(decode_response(to_span(accepted->bytes)).cls == MsgClass::Success);
+}
+
+TEST_CASE("nonce lifetime also works with a negative injected clock epoch") {
+    byoio::crypto::OpenSSLCrypto crypto;
+    ServerNonces<byoio::crypto::OpenSSLCrypto> nonces;
+    const auto now = TimePoint{} - std::chrono::milliseconds(125);
+    const auto token = nonces.issue(client, now, crypto);
+    CHECK(nonces.valid(token, client, now, crypto));
+    CHECK(nonces.valid(token, client, now + std::chrono::minutes(59), crypto));
+    CHECK_FALSE(nonces.valid(token, client, now + std::chrono::hours(1), crypto));
+}
+
+TEST_CASE("STUN challenge and key selection use the configured realm") {
+    class PermissiveCreds : public CredentialPolicy {
+    public:
+        std::optional<Bytes> long_term_key(std::string_view user,
+                                           std::string_view realm) const override {
+            return long_term_key_md5(user, realm, "secret", byoio::crypto::OpenSSLCrypto{});
+        }
+    } policy;
+    RealTestAccess::set_now(TimePoint{});
+    RealServer agent(&policy, "configured.realm");
+    auto nonce = issued_nonce(agent, client);
+    REQUIRE(agent.handle_read(
+        {client, make_authed_binding_request(random_txn_id(), "alice", "attacker.realm", "secret",
+                                             nonce)}));
+    auto out = agent.poll_write();
+    REQUIRE(out);
+    auto response = decode_response(to_span(out->bytes));
+    bool challenged = false, configured = false;
+    for (const auto& attribute : response.attrs) {
+        if (const auto* error = std::get_if<ErrorCode>(&attribute.value))
+            challenged |= error->code == 401;
+        if (attribute.type == kAttrRealm)
+            if (const auto* text = std::get_if<TextAttr>(&attribute.value))
+                configured = text->s == "configured.realm";
+        CHECK(attribute.type != kAttrMessageIntegrity);
+    }
+    CHECK(challenged);
+    CHECK(configured);
+    REQUIRE(agent.handle_read(
+        {client, make_authed_binding_request(random_txn_id(), "alice", "configured.realm", "secret",
+                                             nonce)}));
+    out = agent.poll_write();
+    REQUIRE(out);
+    CHECK(decode_response(to_span(out->bytes)).cls == MsgClass::Success);
+}
+
+TEST_CASE("long-term Binding performs a real anonymous challenge then authenticates") {
+    TestCreds credentials;
+    RealServer binding(&credentials);
+    using Transaction = StunClientTransaction<byoio::crypto::OpenSSLCrypto>;
+    Transaction transaction;
+    RealServer::now() = TimePoint{};
+    Transaction::now() = TimePoint{};
+    const auto endpoint = TransportAddress::ipv4({198, 51, 100, 1}, 3478);
+    StunClientCmd command;
+    command.server = endpoint;
+    command.username = "alice";
+    command.password = "secret";
+    SUBCASE("explicit long-term mode discovers an unknown realm") {
+        command.long_term = true;
+    }
+    SUBCASE("a configured realm also selects long-term mode") {
+        command.realm = "example.org";
+    }
+    REQUIRE(transaction.handle_write(command));
+    auto probe = transaction.poll_write();
+    REQUIRE(probe);
+    auto decoded = decode(to_span(probe->bytes));
+    REQUIRE(decoded);
+    for (const auto& attribute : decoded.value().attrs) {
+        CHECK(attribute.type != kAttrUsername);
+        CHECK(attribute.type != kAttrMessageIntegrity);
+        CHECK(attribute.type != kAttrRealm);
+    }
+    // Supplying credentials must not silently accept an unauthenticated success.
+    StunMessage unprotected;
+    unprotected.method = kMethodBinding;
+    unprotected.cls = MsgClass::Success;
+    unprotected.txn_id = decoded.value().txn_id;
+    unprotected.attrs.push_back({kAttrXorMappedAddress, XorMappedAddr{client}});
+    REQUIRE(transaction.handle_read({endpoint, encode(unprotected)}));
+    CHECK_FALSE(transaction.poll_read());
+    REQUIRE(binding.handle_read({client, probe->bytes}));
+    auto challenge = binding.poll_write();
+    REQUIRE(challenge);
+    REQUIRE(transaction.handle_read({endpoint, challenge->bytes}));
+    auto authenticated = transaction.poll_write();
+    REQUIRE(authenticated);
+    REQUIRE(binding.handle_read({client, authenticated->bytes}));
+    auto success = binding.poll_write();
+    REQUIRE(success);
+    REQUIRE(transaction.handle_read({endpoint, success->bytes}));
+    auto result = transaction.poll_read();
+    REQUIRE(result);
+    CHECK(result->kind == StunClientEvent::Kind::Success);
+    CHECK(result->srflx == client);
 }

@@ -119,3 +119,28 @@ See [`tests/README.md`](../../../tests/README.md) for the full test-suite
 map. `examples/turn_echo.cpp` (gated behind `BYOIO_BUILD_EXAMPLES`) runs
 this exact lifecycle over real loopback UDP with no external TURN server;
 `examples/turn_coturn_test.cpp` runs it against a real coturn deployment.
+
+## Authentication and deferred relay binds
+
+Configure the authentication realm with
+`TurnServerAgent<> server(&credentials, "service.example")`; the default is
+`example.org`. A request cannot choose another realm. Source-bound nonces expire
+within one hour and are renewed with 438. The legacy MD5 challenge flow is
+supported; full PASSWORD-ALGORITHMS negotiation remains unsupported.
+
+Each pending client request retains its own signing key, so a challenge on one
+operation cannot invalidate another operation's response. Repeated authentication
+challenges are limited to three retries per operation; an unchanged-credentials
+401 ends the operation, while valid 438 renewals remain possible within that
+budget. Failed Allocate authentication leaves the client ready for an explicit
+new Allocate command.
+
+Server response caching and in-flight suppression use `(source, transaction ID)`.
+Pending relay binds count toward the allocation quota. A different Allocate for
+an already-pending client tuple receives 437 without replacing the original bind
+or emitting another allocation action. A delayed allocation response uses the
+key captured at authentication, even if credentials change before binding ends.
+Unexpected late bound sockets are freed; duplicate callbacks for the active
+socket are harmless. The adapter must still report bind success or failure;
+this change does not introduce a provisioning timeout or an automatic TURN/ICE
+forwarding adapter.

@@ -30,6 +30,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -46,6 +47,7 @@
 #include "byoio/stun/codec.hpp"
 #include "byoio/stun/integrity.hpp"
 #include "byoio/stun/message.hpp"
+#include "byoio/stun/nonce.hpp"
 #include "byoio/stun/retx.hpp"
 #include "byoio/stun/server.hpp"
 #include "byoio/turn/attr.hpp"
@@ -158,7 +160,10 @@ public:
     using time_type = TimePoint;
 
     TurnServerAgent() = default;
-    explicit TurnServerAgent(CredentialPolicy* creds) : creds_(creds) {}
+    explicit TurnServerAgent(CredentialPolicy* creds, std::string realm = "example.org")
+        : creds_(creds), default_realm_(std::move(realm)) {
+        if (default_realm_.empty()) throw std::invalid_argument("empty authentication realm");
+    }
 
     result<void, Error> handle_read(TurnServerDatagram dg) {
         const auto sp = to_span(dg.data);
@@ -170,14 +175,14 @@ public:
         const auto& hdr = h.value();
         if (hdr.cls == MsgClass::Request) {
             // Retransmission idempotency: re-send a cached response (RFC 8489 §6.3.1).
-            auto cit = txn_cache_.find(hdr.txn_id);
+            auto cit = txn_cache_.find({dg.from, hdr.txn_id});
             if (cit != txn_cache_.end()) {
                 outbound_.push_back({dg.from, cit->second.response});
                 return {};
             }
             // A deferred Allocate (relay socket pending): suppress retransmissions
             // until the adapter reports the bind result.
-            if (in_flight_.count(hdr.txn_id) != 0) return {};
+            if (in_flight_.count({dg.from, hdr.txn_id}) != 0) return {};
             auto r = byoio::turn::decode(sp);
             if (!r) return {};
             return dispatch_request(r.value(), dg.from, sp);
@@ -279,6 +284,7 @@ private:
         bool had_integrity = false;
         std::optional<std::string> username;
         std::optional<std::string> realm;
+        std::optional<Bytes> request_key;
         std::uint8_t family = kFamilyIpv4;
     };
     struct CacheEntry {
@@ -288,9 +294,10 @@ private:
 
     CredentialPolicy* creds_ = nullptr;
     std::map<TransportAddress, Allocation> allocations_;
+    byoio::stun::ServerNonces<CP> nonces_;
     std::map<TransportAddress, PendingAllocate> pending_allocates_;
-    std::set<TxnId> in_flight_;
-    std::map<TxnId, CacheEntry> txn_cache_;
+    std::set<std::pair<TransportAddress, TxnId>> in_flight_;
+    std::map<std::pair<TransportAddress, TxnId>, CacheEntry> txn_cache_;
     std::deque<ServerAction> actions_;
     std::deque<TurnServerOutbound> outbound_;
 
@@ -300,7 +307,6 @@ private:
     std::uint32_t permission_lifetime_{300};
     std::uint32_t channel_lifetime_{600};
     std::string default_realm_{"example.org"};
-    std::string nonce_{"nonce-abc"};
     std::chrono::seconds cache_ttl_{40};
 
     CP crypto_{};
@@ -429,6 +435,7 @@ private:
                 return send_error(req, src, 420, "Unknown Attribute");
             }
         }
+        std::optional<Bytes> authenticated_key;
         // Long-term authentication for request methods (RFC 8656 §2.2).
         if (creds_ != nullptr) {
             if (!req_had_integrity(req)) {
@@ -436,12 +443,13 @@ private:
             }
             auto username = text_attr(req, kAttrUsername);
             auto realm = text_attr(req, kAttrRealm);
-            if (!username || !realm) {
-                return send_error(req, src, kErrWrongCredentials, "Wrong Credentials");
+            if (!username || !realm || !text_attr(req, kAttrNonce)) {
+                return send_error(req, src, 400, "Bad Request");
             }
-            auto key = creds_->long_term_key(*username, *realm);
+            if (*realm != default_realm_) return send_error(req, src, 401, "Unauthenticated");
+            auto key = creds_->long_term_key(*username, default_realm_);
             if (!key) {
-                return send_error(req, src, kErrWrongCredentials, "Wrong Credentials");
+                return send_error(req, src, 401, "Unauthenticated");
             }
             // RFC 8489 §9.2.4 (inherited via RFC 8656 §5): verify using
             // MESSAGE-INTEGRITY-SHA256 when present, else MESSAGE-INTEGRITY --
@@ -451,8 +459,12 @@ private:
             auto v = has_sha256 ? verify_message_integrity_sha256(raw, to_span(*key), crypto_)
                                 : verify_message_integrity(raw, to_span(*key), crypto_);
             if (!v || !v.value()) {
-                return send_error(req, src, kErrWrongCredentials, "Wrong Credentials");
+                return send_error(req, src, 401, "Unauthenticated");
             }
+            const auto nonce = text_attr(req, kAttrNonce);
+            if (!nonce || !nonces_.valid(*nonce, src, now(), crypto_))
+                return send_error(req, src, 438, "Stale Nonce");
+            authenticated_key = std::move(key);
             // RFC 8656 §5: authentication does not authorize a different user
             // to modify an allocation already owned by this transport tuple.
             auto allocation = allocations_.find(src);
@@ -463,7 +475,7 @@ private:
         }
         switch (req.method) {
             case kMethodAllocate:
-                return handle_allocate(req, src);
+                return handle_allocate(req, src, std::move(authenticated_key));
             case kMethodRefresh:
                 return handle_refresh(req, src);
             case kMethodCreatePermission:
@@ -482,9 +494,10 @@ private:
     // we emit AllocateRelaySocket and stash a PendingAllocate; the response is
     // sent from handle_relay_bound().  Retransmissions are suppressed via
     // in_flight_ until then, and cached afterwards.
-    result<void, Error> handle_allocate(const TurnMessage& req, TransportAddress src) {
+    result<void, Error> handle_allocate(const TurnMessage& req, TransportAddress src,
+                                        std::optional<Bytes> request_key) {
         // 437 Allocation Mismatch: a 5-tuple already has an allocation.
-        if (allocations_.count(src) != 0) {
+        if (allocations_.count(src) != 0 || pending_allocates_.count(src) != 0) {
             return send_error(req, src, kErrAllocationMismatch, "Allocation Mismatch");
         }
         // 442 Unsupported Transport Protocol: only UDP (17) is supported.
@@ -514,7 +527,7 @@ private:
                               "Address Family Not Supported");
         }
         // 486 Allocation Quota Reached.
-        if (allocations_.size() >= allocation_quota_) {
+        if (allocations_.size() + pending_allocates_.size() >= allocation_quota_) {
             return send_error(req, src, kErrAllocationQuotaReached, "Allocation Quota Reached");
         }
         // Defer: ask the adapter for a relay socket on the requested family.
@@ -524,8 +537,9 @@ private:
         pa.username = text_attr(req, kAttrUsername);
         pa.realm = text_attr(req, kAttrRealm);
         pa.family = family;
+        pa.request_key = std::move(request_key);
         pending_allocates_[src] = std::move(pa);
-        in_flight_.insert(req.txn_id);
+        in_flight_.insert({src, req.txn_id});
         emit_action(act(ServerAction::Kind::AllocateRelaySocket, src, {}, {}, 0, family));
         return {};
     }
@@ -680,10 +694,15 @@ private:
 
     result<void, Error> handle_relay_bound(TransportAddress client, TransportAddress relayed) {
         auto it = pending_allocates_.find(client);
-        if (it == pending_allocates_.end()) return {};
+        if (it == pending_allocates_.end()) {
+            auto active = allocations_.find(client);
+            if (active == allocations_.end() || active->second.relayed != relayed)
+                emit_action(act(ServerAction::Kind::FreeRelaySocket, client, relayed));
+            return {};
+        }
         PendingAllocate pa = std::move(it->second);
         pending_allocates_.erase(it);
-        in_flight_.erase(pa.txn_id);
+        in_flight_.erase({client, pa.txn_id});
 
         Allocation alloc;
         alloc.client = client;
@@ -700,7 +719,8 @@ private:
         resp.attrs.push_back({kAttrXorRelayedAddress, TurnAttrValue{XorRelayedAddress{relayed}}});
         resp.attrs.push_back(make_xor_mapped(client));
         resp.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{default_lifetime_}}});
-        finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp);
+        finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp,
+                        pa.request_key);
         return {};
     }
 
@@ -709,14 +729,15 @@ private:
         if (it == pending_allocates_.end()) return {};
         PendingAllocate pa = std::move(it->second);
         pending_allocates_.erase(it);
-        in_flight_.erase(pa.txn_id);
+        in_flight_.erase({client, pa.txn_id});
         // 508 Insufficient Capacity: could not bind a relay socket.
         TurnMessage resp;
         resp.method = kMethodAllocate;
         resp.cls = MsgClass::Error;
         resp.txn_id = pa.txn_id;
         resp.attrs.push_back(make_error_code(kErrInsufficientCapacity, "Insufficient Capacity"));
-        finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp);
+        finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp,
+                        pa.request_key);
         return {};
     }
 
@@ -822,14 +843,16 @@ private:
 
     // ---- response building ----
 
-    void send_response(const TurnMessage& req, TransportAddress src, const TurnMessage& resp) {
-        finish_response(src, req.txn_id, req_had_integrity(req), text_attr(req, kAttrUsername),
-                        text_attr(req, kAttrRealm), resp);
+    void send_response(const TurnMessage& req, TransportAddress src, const TurnMessage& resp,
+                       bool sign = true) {
+        finish_response(src, req.txn_id, sign && req_had_integrity(req),
+                        text_attr(req, kAttrUsername), text_attr(req, kAttrRealm), resp);
     }
 
     void finish_response(TransportAddress to, const TxnId& txn, bool had_integrity,
                          const std::optional<std::string>& username,
-                         const std::optional<std::string>& realm, const TurnMessage& resp) {
+                         const std::optional<std::string>& realm, const TurnMessage& resp,
+                         const std::optional<Bytes>& request_key = std::nullopt) {
         Bytes enc = byoio::turn::encode(resp);
         // RFC 8489 §9.2.4's final paragraph (inherited via RFC 8656 §5): a
         // response MUST use MESSAGE-INTEGRITY-SHA256 unless the request was
@@ -842,11 +865,12 @@ private:
         // separate verification-algorithm selection). The key is the
         // long-term ha1 for the request's username+realm; for
         // short-term/unauthenticated (no creds) we omit it.
-        if (had_integrity && creds_ != nullptr && username && realm) {
-            auto key = creds_->long_term_key(*username, *realm);
+        if (had_integrity && (request_key || creds_ != nullptr) && username && realm &&
+            *realm == default_realm_) {
+            auto key = request_key ? request_key : creds_->long_term_key(*username, default_realm_);
             if (key) (void)add_message_integrity(enc, to_span(*key), crypto_);
         }
-        txn_cache_[txn] = {enc, now() + cache_ttl_};
+        txn_cache_[{to, txn}] = {enc, now() + cache_ttl_};
         outbound_.push_back({to, std::move(enc)});
     }
 
@@ -857,12 +881,12 @@ private:
         resp.cls = MsgClass::Error;
         resp.txn_id = req.txn_id;
         resp.attrs.push_back(make_error_code(code, std::string{reason}));
-        if (code == 401) {
+        if (code == 401 || code == 438) {
             // Unauthenticated: challenge with REALM + NONCE (RFC 8489 §9.2).
-            resp.attrs.push_back(make_text(kAttrRealm, realm_of(req)));
-            resp.attrs.push_back(make_text(kAttrNonce, nonce_));
+            resp.attrs.push_back(make_text(kAttrRealm, default_realm_));
+            resp.attrs.push_back(make_text(kAttrNonce, nonces_.issue(src, now(), crypto_)));
         }
-        send_response(req, src, resp);
+        send_response(req, src, resp, code != 401);
         return {};
     }
 

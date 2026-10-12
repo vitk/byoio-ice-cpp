@@ -691,7 +691,7 @@ TEST_SUITE("TurnClient sans-IO: 438 Stale Nonce and lifecycle edges") {
         const auto txn2 = txn_of(to_span(out2.bytes));
 
         // 438 Stale Nonce: refresh nonce only, re-issue again.
-        h.deliver(make_error(txn2, kMethodAllocate, 438, "Stale Nonce", {}, "nonce456"));
+        h.deliver(make_error(txn2, kMethodAllocate, 438, "Stale Nonce", "example.org", "nonce456"));
         CHECK(!h.poll_event().has_value());
         const auto out3 = h.drain_one();
         const auto txn3 = txn_of(to_span(out3.bytes));
@@ -1045,4 +1045,103 @@ TEST_CASE("reliable connection failure fails all requests and invalidates alloca
     CHECK_FALSE(client.poll_timeout());
     CHECK(client.closed());
     CHECK_FALSE(client.relayed_address());
+}
+
+TEST_CASE("TURN challenges cannot indefinitely restart a pending request") {
+    TurnClientTestAccess::set_now(TimePoint{});
+    Harness h;
+    h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+    auto packet = h.drain_one();
+    h.deliver(make_error(txn_of(to_span(packet.bytes)), kMethodAllocate, 401, "Unauthenticated",
+                         "example.org", "nonce0"));
+    packet = h.drain_one();
+    SUBCASE("repeated 401 with unchanged credentials") {
+        h.deliver(make_error(txn_of(to_span(packet.bytes)), kMethodAllocate, 401, "Unauthenticated",
+                             "example.org", "nonce1"));
+    }
+    SUBCASE("fresh 438 nonces are renewed only within the operation budget") {
+        for (int i = 1; i <= 2; ++i) {
+            h.deliver(make_error(txn_of(to_span(packet.bytes)), kMethodAllocate, 438, "Stale Nonce",
+                                 "example.org", "nonce" + std::to_string(i)));
+            packet = h.drain_one();
+        }
+        h.deliver(make_error(txn_of(to_span(packet.bytes)), kMethodAllocate, 438, "Stale Nonce",
+                             "example.org", "nonce3"));
+    }
+    SUBCASE("438 may not change realm") {
+        h.deliver(make_error(txn_of(to_span(packet.bytes)), kMethodAllocate, 438, "Stale Nonce",
+                             "other-realm", "nonce1"));
+    }
+    CHECK_FALSE(h.tc.poll_write());
+    CHECK_FALSE(h.tc.poll_timeout());
+    auto error = h.poll_event();
+    REQUIRE(error);
+    CHECK(error->kind == TurnClientEvent::Kind::Error);
+    CHECK(error->error.category == ErrorCategory::Auth);
+    // Failed Allocate is reusable instead of getting stuck in Allocating.
+    CHECK(h.tc.handle_write(make_cmd(TurnClientCmd::Kind::Allocate)));
+    CHECK(h.tc.poll_write().has_value());
+}
+
+TEST_CASE("TURN verifies integrity when a 438 challenge supplies it") {
+    using RealClient = TurnClient<byoio::crypto::OpenSSLCrypto>;
+    RealClient::now() = TimePoint{};
+    RealClient client(server, {"alice", "example.org", "secret", ""});
+    REQUIRE(client.handle_write(make_cmd(TurnClientCmd::Kind::Allocate)));
+    auto first = client.poll_write();
+    REQUIRE(first);
+    REQUIRE(
+        client.handle_read({server, make_error(txn_of(to_span(first->bytes)), kMethodAllocate, 401,
+                                               "Unauthenticated", "example.org", "nonce0")}));
+    auto signed_request = client.poll_write();
+    REQUIRE(signed_request);
+    auto response = make_error(txn_of(to_span(signed_request->bytes)), kMethodAllocate, 438,
+                               "Stale Nonce", "example.org", "nonce1");
+    byoio::crypto::OpenSSLCrypto crypto;
+    auto key = long_term_key_md5("alice", "example.org", "secret", crypto);
+    bool valid = true;
+    SUBCASE("valid signed renewal") {}
+    SUBCASE("forged signed renewal") {
+        key[0] ^= std::byte{1};
+        valid = false;
+    }
+    REQUIRE(add_message_integrity(response, to_span(key), crypto));
+    REQUIRE(client.handle_read({server, response}));
+    CHECK(client.poll_write().has_value() == valid);
+    CHECK_FALSE(client.poll_read());
+    CHECK(client.poll_timeout().has_value());
+}
+
+TEST_CASE("one TURN challenge cannot change another transaction's verification key") {
+    using RealClient = TurnClient<byoio::crypto::OpenSSLCrypto>;
+    RealClient::now() = TimePoint{};
+    RealClient client(server, {"alice", "example.org", "secret", "nonce0"});
+    byoio::crypto::OpenSSLCrypto crypto;
+    const auto old_key = long_term_key_md5("alice", "example.org", "secret", crypto);
+    REQUIRE(client.handle_write(make_cmd(TurnClientCmd::Kind::Allocate)));
+    auto allocate = client.poll_write();
+    REQUIRE(allocate);
+    auto allocated = make_alloc_success(txn_of(to_span(allocate->bytes)),
+                                        TransportAddress::ipv4({198, 51, 100, 50}, 50000),
+                                        TransportAddress::ipv4({203, 0, 113, 50}, 40000), 600);
+    REQUIRE(add_message_integrity(allocated, to_span(old_key), crypto));
+    REQUIRE(client.handle_read({server, allocated}));
+    REQUIRE(client.poll_read());
+    REQUIRE(client.handle_write(make_cmd(TurnClientCmd::Kind::CreatePermission,
+                                         TransportAddress::ipv4({203, 0, 113, 5}, 4000))));
+    auto permission = client.poll_write();
+    REQUIRE(permission);
+    REQUIRE(client.handle_write(make_cmd(TurnClientCmd::Kind::Refresh)));
+    auto refresh = client.poll_write();
+    REQUIRE(refresh);
+    REQUIRE(
+        client.handle_read({server, make_error(txn_of(to_span(refresh->bytes)), kMethodRefresh, 401,
+                                               "Unauthenticated", "other-realm", "nonce1")}));
+    REQUIRE(client.poll_write());  // Refresh reissued with the new realm/key.
+    auto permitted = make_createperm_success(txn_of(to_span(permission->bytes)));
+    REQUIRE(add_message_integrity(permitted, to_span(old_key), crypto));
+    REQUIRE(client.handle_read({server, permitted}));
+    auto event = client.poll_read();
+    REQUIRE(event);
+    CHECK(event->kind == TurnClientEvent::Kind::PermissionOk);
 }
