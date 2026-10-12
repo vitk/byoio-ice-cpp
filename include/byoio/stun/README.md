@@ -48,7 +48,7 @@ sequenceDiagram
         Server-->>Client: 200 Success
         Client->>App: poll_read() yields Success{srflx}
     else no response at all
-        Note over Client: RetxState retransmits at<br/>RTO, 2x RTO, 4x RTO, ... (RFC 8489 Sec7.2.1)
+        Note over Client: RetxState retransmits at<br/>RTO, 2x RTO, 4x RTO, ... (RFC 8489 Sec6.2.1)
         Client->>App: poll_read() yields Timeout
     end
 ```

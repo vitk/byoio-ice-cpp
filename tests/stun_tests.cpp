@@ -715,3 +715,30 @@ TEST_SUITE("attribute round-trips") {
               Bytes{std::byte{0xAA}, std::byte{0xBB}, std::byte{0xCC}});
     }
 }
+
+TEST_CASE("default UDP policy sends seven requests and times out at 39.5 seconds") {
+    RetxState state;
+    const TimePoint start{};
+    state.arm(start);
+    for (const auto milliseconds : {500, 1500, 3500, 7500, 15500, 31500}) {
+        REQUIRE(state.next_deadline());
+        CHECK(*state.next_deadline() == start + std::chrono::milliseconds(milliseconds));
+        CHECK(state.on_timeout(*state.next_deadline()));
+    }
+    REQUIRE(state.next_deadline());
+    CHECK(*state.next_deadline() == start + std::chrono::milliseconds(39500));
+    CHECK_FALSE(state.on_timeout(start + std::chrono::milliseconds(39499)));
+    CHECK_FALSE(state.on_timeout(start + std::chrono::milliseconds(39500)));
+    CHECK(state.given_up());
+    CHECK_FALSE(state.next_deadline());
+}
+TEST_CASE("UDP deadline cap is scheduled even before first retransmit") {
+    RetxPolicy policy;
+    policy.max_total_time = std::chrono::milliseconds(10);
+    RetxState state(policy);
+    state.arm(TimePoint{});
+    REQUIRE(state.next_deadline());
+    CHECK(*state.next_deadline() == TimePoint{} + std::chrono::milliseconds(10));
+    CHECK_FALSE(state.on_timeout(*state.next_deadline()));
+    CHECK(state.given_up());
+}

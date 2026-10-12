@@ -267,6 +267,7 @@ private:
     };
     struct Allocation {
         TransportAddress client;
+        std::optional<std::string> username;
         TransportAddress relayed;
         std::uint32_t lifetime = 0;
         TimePoint expiry;
@@ -450,6 +451,13 @@ private:
             auto v = has_sha256 ? verify_message_integrity_sha256(raw, to_span(*key), crypto_)
                                 : verify_message_integrity(raw, to_span(*key), crypto_);
             if (!v || !v.value()) {
+                return send_error(req, src, kErrWrongCredentials, "Wrong Credentials");
+            }
+            // RFC 8656 §5: authentication does not authorize a different user
+            // to modify an allocation already owned by this transport tuple.
+            auto allocation = allocations_.find(src);
+            if (req.method != kMethodAllocate && allocation != allocations_.end() &&
+                allocation->second.username != username) {
                 return send_error(req, src, kErrWrongCredentials, "Wrong Credentials");
             }
         }
@@ -679,6 +687,7 @@ private:
 
         Allocation alloc;
         alloc.client = client;
+        alloc.username = pa.username;
         alloc.relayed = relayed;
         alloc.lifetime = default_lifetime_;
         alloc.expiry = now() + std::chrono::seconds(default_lifetime_);

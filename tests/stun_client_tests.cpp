@@ -522,3 +522,26 @@ TEST_SUITE("StunClientTransaction: response validation") {
         CHECK(!h.tc.done());
     }
 }
+
+TEST_CASE("default Binding transaction fails at the RFC UDP deadline") {
+    TestAccess::set_now(TimePoint{});
+    StunClientCmd cmd;
+    cmd.server = server;
+    Harness h(cmd);
+    REQUIRE(h.tc.poll_write());
+    for (const int milliseconds : {500, 1500, 3500, 7500, 15500, 31500}) {
+        const auto now = TimePoint{} + std::chrono::milliseconds(milliseconds);
+        TestAccess::set_now(now);
+        REQUIRE(h.tc.handle_timeout(now));
+        CHECK(h.tc.poll_write().has_value());
+        CHECK_FALSE(h.poll_event());
+    }
+    const auto deadline = TimePoint{} + std::chrono::milliseconds(39500);
+    REQUIRE(h.tc.poll_timeout());
+    CHECK(*h.tc.poll_timeout() == deadline);
+    REQUIRE(h.tc.handle_timeout(deadline));
+    auto event = h.poll_event();
+    REQUIRE(event);
+    CHECK(event->kind == StunClientEvent::Kind::Timeout);
+    CHECK_FALSE(h.tc.poll_write());
+}

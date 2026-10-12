@@ -194,8 +194,10 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
     }
 
     TEST_CASE("giving up after all retransmissions emits a Timeout event") {
-        RetxPolicy fast{
-            .rto = std::chrono::milliseconds(1), .max_retrans = 1, .backoff_factor = 1.0};
+        RetxPolicy fast{.rto = std::chrono::milliseconds(1),
+                        .max_retrans = 1,
+                        .backoff_factor = 1.0,
+                        .final_wait_multiplier = 1.0};
         Harness h{Txn(fast)};
         CheckTxnTestAccess::set_now(TimePoint{});
         h.send(make_cmd());

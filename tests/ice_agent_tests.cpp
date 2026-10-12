@@ -723,8 +723,10 @@ TEST_SUITE("IceAgent robustness to malformed/unexpected datagrams") {
         cfg.local = {"aufrag", "apwd"};
         cfg.remote = {"bufrag", "bpwd"};
         cfg.role = IceRole::Controlling;
-        cfg.retx_policy = RetxPolicy{
-            .rto = std::chrono::milliseconds(10), .max_retrans = 1, .backoff_factor = 1.0};
+        cfg.retx_policy = RetxPolicy{.rto = std::chrono::milliseconds(10),
+                                     .max_retrans = 1,
+                                     .backoff_factor = 1.0,
+                                     .final_wait_multiplier = 1.0};
         Agent alice{cfg};
         (void)alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp)));
         (void)alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp)));
@@ -741,4 +743,61 @@ TEST_SUITE("IceAgent robustness to malformed/unexpected datagrams") {
         CHECK(alice.state() == ChecklistState::Failed);
         CHECK(has_kind(drain_events(alice), IceAgentEvent::Kind::Failed));
     }
+}
+
+TEST_CASE("failed nomination releases the component for nomination on another valid pair") {
+    const auto local = TransportAddress::ipv4({127, 0, 0, 1}, 26000);
+    const auto first = TransportAddress::ipv4({127, 0, 0, 1}, 26001);
+    const auto fallback = TransportAddress::ipv4({127, 0, 0, 1}, 26002);
+    IceAgentConfig config;
+    config.local = {"alice", "alice-password"};
+    config.remote = {"bob", "bob-password"};
+    config.role = IceRole::Controlling;
+    config.consent = false;
+    config.retx_policy = RetxPolicy{
+        .rto = std::chrono::milliseconds(10), .max_retrans = 1, .final_wait_multiplier = 1.0};
+    Agent::time_type now{};
+    Agent alice(config);
+    auto peer_config = config;
+    peer_config.local = config.remote;
+    peer_config.remote = config.local;
+    peer_config.role = IceRole::Controlled;
+    peer_config.lite = true;
+    Agent bob(peer_config);
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(local, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(first, kComponentRtp))));
+    auto second = host_candidate(fallback, kComponentRtp);
+    --second.priority;
+    REQUIRE(alice.handle_write(add_remote_candidate(second)));
+    REQUIRE(bob.handle_write(add_local_candidate(host_candidate(first, kComponentRtp))));
+    REQUIRE(bob.handle_write(add_local_candidate(second)));
+    REQUIRE(bob.handle_write(add_remote_candidate(host_candidate(local, kComponentRtp))));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    REQUIRE(bob.handle_write(start_ice_checks()));
+    int lost_nominations = 0, fallback_nominations = 0;
+    for (int tick = 0; tick < 400 && alice.state() != ChecklistState::Completed; ++tick) {
+        now += std::chrono::milliseconds(5);
+        REQUIRE(alice.handle_timeout(now));
+        while (auto packet = alice.poll_write()) {
+            auto message = decode(to_span(packet->bytes));
+            REQUIRE(message);
+            bool nomination = false;
+            for (const auto& attribute : message.value().attrs)
+                nomination |= attribute.type == kAttrUseCandidate;
+            if (nomination && packet->to == first) {
+                ++lost_nominations;
+                continue;
+            }
+            if (nomination && packet->to == fallback) ++fallback_nominations;
+            REQUIRE(bob.handle_read({packet->to, packet->local, packet->bytes}));
+        }
+        REQUIRE(bob.handle_timeout(now));
+        route(bob, alice);
+    }
+    CHECK(lost_nominations > 0);
+    CHECK(fallback_nominations == 1);
+    CHECK(alice.state() == ChecklistState::Completed);
+    // Completion events follow retirement of the finished transaction on a timer drive.
+    REQUIRE(alice.handle_timeout(now + std::chrono::milliseconds(5)));
+    CHECK(has_kind(drain_events(alice), IceAgentEvent::Kind::Completed));
 }

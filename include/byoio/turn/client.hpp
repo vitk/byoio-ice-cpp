@@ -186,7 +186,7 @@ public:
         : server_(server), creds_(std::move(creds)), retx_(retx) {}
     TurnClient(TransportAddress server, Credentials creds, ReliableTransport transport)
         : TurnClient(server, std::move(creds),
-                     byoio::stun::RetxPolicy{transport.timeout, 0, 1.0, {}}) {
+                     byoio::stun::RetxPolicy{transport.timeout, 0, 1.0, {}, 1.0}) {
         if (transport.timeout <= Duration::zero())
             throw std::invalid_argument("invalid reliable timeout");
         reliable_ = true;

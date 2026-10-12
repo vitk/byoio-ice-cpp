@@ -180,7 +180,8 @@ TEST_SUITE("SimNetwork + STUN: Binding exchange through real NAT configurations 
         // live external port on a NAT it's never seen traffic from.
         const auto server_internal_addr = server_sock.bind();
 
-        RetxPolicy fast{.rto = std::chrono::milliseconds(50), .max_retrans = 2};
+        RetxPolicy fast{
+            .rto = std::chrono::milliseconds(50), .max_retrans = 2, .final_wait_multiplier = 1.0};
         StunClientCmd cmd;
         cmd.server = server_internal_addr;
         cmd.fingerprint = true;

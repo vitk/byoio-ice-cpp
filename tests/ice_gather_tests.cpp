@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "byoio/core/transport_address.hpp"
+#include "byoio/ice/agent.hpp"
 #include "byoio/ice/candidate.hpp"
 #include "byoio/ice/gather.hpp"
 #include "byoio/stun/attr.hpp"
@@ -101,7 +102,8 @@ byoio::stun::TxnId turn_txn_of(ByteSpan bytes) {
 // A fast retx policy so timeout tests don't need dozens of iterations.
 GatherConfig fast_retx_cfg() {
     GatherConfig cfg;
-    cfg.retx_policy = RetxPolicy{.rto = std::chrono::milliseconds(10), .max_retrans = 1};
+    cfg.retx_policy = RetxPolicy{
+        .rto = std::chrono::milliseconds(10), .max_retrans = 1, .final_wait_multiplier = 1.0};
     return cfg;
 }
 }  // namespace
@@ -423,7 +425,8 @@ TEST_SUITE("CandidateGatherer relay candidates (M11b)") {
         CHECK(g.handle_write(start_gathering()));
         (void)g.poll_event();
         CHECK(g.handle_write(supply_interfaces({InterfaceAddress{iface}})));
-        (void)g.poll_read();  // host candidate
+        auto gathered_host = g.poll_read();  // host candidate
+        REQUIRE(gathered_host);
 
         auto out = g.poll_write();
         REQUIRE(out.has_value());
@@ -441,7 +444,24 @@ TEST_SUITE("CandidateGatherer relay candidates (M11b)") {
         CHECK(ev->kind == GatheredCandidate::Kind::Candidate);
         CHECK(ev->candidate.type == CandidateType::Relay);
         CHECK(ev->candidate.address == relayed);
-        CHECK(ev->candidate.base == iface);
+        CHECK(ev->candidate.base == relayed);
+        IceAgentConfig agent_config;
+        agent_config.local = {"local", "local-password"};
+        agent_config.remote = {"remote", "remote-password"};
+        IceAgent<> agent(agent_config);
+        REQUIRE(agent.handle_write(add_local_candidate(gathered_host->candidate)));
+        REQUIRE(agent.handle_write(add_local_candidate(ev->candidate)));
+        Candidate remote = gathered_host->candidate;
+        remote.address = v4(203, 0, 113, 20, 6000);
+        remote.base = remote.address;
+        REQUIRE(agent.handle_write(add_remote_candidate(remote)));
+        REQUIRE(agent.handle_write(start_ice_checks()));
+        REQUIRE(agent.checklist().pairs().size() == 2);
+        bool has_relay = false;
+        for (const auto& pair : agent.checklist().pairs())
+            has_relay |= pair.local.type == CandidateType::Relay;
+        CHECK(has_relay);
+
         REQUIRE(ev->candidate.related_address.has_value());
         CHECK(*ev->candidate.related_address == srflx);
 
