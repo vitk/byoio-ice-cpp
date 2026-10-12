@@ -192,7 +192,7 @@ Bytes make_send_no_peer(TxnId txn, Bytes data) {
     return byoio::turn::encode(m);
 }
 
-// A Send indication with a peer but empty DATA.
+// A Send indication with a peer but missing DATA.
 Bytes make_send_empty_data(TxnId txn, TransportAddress p) {
     TurnMessage m;
     m.method = kMethodSend;
@@ -1217,7 +1217,7 @@ TEST_SUITE("TurnServerAgent: request dispatch and validation edges") {
         CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);
     }
 
-    TEST_CASE("Send indication with empty DATA is discarded") {
+    TEST_CASE("Send indication with missing DATA is discarded") {
         TestAccess::set_now(TimePoint{});
         Harness h;
         complete_allocate(h, client, relayed);
@@ -1626,4 +1626,19 @@ TEST_CASE("TURN Allocate optional attribute combinations are validated before pr
         CHECK(error_code_of(decode_resp(to_span(h.drain_one().bytes))) == expected);
         CHECK(h.actions.empty());
     }
+}
+
+TEST_CASE("Send indication with a present zero-length DATA relays an empty datagram") {
+    TestAccess::set_now(TimePoint{});
+    Harness h;
+    complete_allocate(h, client, relayed);
+    h.deliver(client, make_create_permission(random_txn_id(), peer));
+    (void)h.drain_one();
+    h.actions.clear();
+    h.deliver(client, make_send_indication(random_txn_id(), peer, Bytes{}));
+    const auto* action = find_action(h.actions, ServerAction::Kind::SendToPeer);
+    REQUIRE(action != nullptr);
+    CHECK(action->peer == peer);
+    CHECK(action->data.empty());
+    CHECK(!h.try_write().has_value());
 }

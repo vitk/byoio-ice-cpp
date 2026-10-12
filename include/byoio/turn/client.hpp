@@ -137,14 +137,17 @@ struct TurnClientEvent {
         DataFromPeer,
         AllocationClosed,
         Error,
+        PermissionExpired,
+        ChannelExpired,
     } kind;
     TransportAddress relayed;    // Allocated/AllocationRefreshed
     TransportAddress srflx;      // Allocated (server-reflexive)
     std::uint32_t lifetime = 0;  // Allocated/AllocationRefreshed (granted seconds)
-    TransportAddress peer;       // Permission*/ChannelBound/DataFromPeer
-    std::uint16_t channel = 0;   // ChannelBound/DataFromPeer
-    Bytes data;                  // DataFromPeer
-    Error error;                 // Error/PermissionError
+    TransportAddress
+        peer;  // Permission*/ChannelBound/DataFromPeer; PermissionExpired is IP-wide (port 0)
+    std::uint16_t channel = 0;  // ChannelBound/DataFromPeer
+    Bytes data;                 // DataFromPeer
+    Error error;                // Error/PermissionError
 };
 
 // Outbound bytes to send to the TURN server.
@@ -287,8 +290,14 @@ public:
         for (auto& [id, pen] : pending_) consider(pen.retx.next_deadline());
         consider(alloc_refresh_at_);
         consider(alloc_expiry_at_);
-        for (const auto& [peer, p] : permissions_) consider(p.refresh_at);
-        for (const auto& [ch, c] : channels_) consider(c.refresh_at);
+        for (const auto& [peer, p] : permissions_) {
+            consider(p.refresh_at);
+            consider(p.expiry_at);
+        }
+        for (const auto& [ch, c] : channels_) {
+            consider(c.refresh_at);
+            consider(c.expiry_at);
+        }
         return best;
     }
 
@@ -383,6 +392,11 @@ private:
     // credential-less request in an exchange is not itself integrity-protected.
     [[nodiscard]] static bool is_challenge_code(std::uint16_t code) noexcept {
         return code == 401 || code == 438;
+    }
+
+    static TransportAddress permission_key(TransportAddress peer) {
+        peer.port = 0;
+        return peer;
     }
 
     void emit(TurnClientEvent e) { results_.push_back(std::move(e)); }
@@ -545,10 +559,7 @@ private:
         m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{cmd.peer}}});
         m.attrs.push_back({kAttrData, TurnAttrValue{Data{cmd.data}}});
         Bytes encoded = byoio::turn::encode(m);
-        // Indications are not retransmitted and not integrity-protected by default, but the
-        // TURN spec requires MESSAGE-INTEGRITY on Send indications (RFC 8656 §11.1).
-        if (auto r = add_message_integrity(encoded, current_key(), crypto_provider_); !r)
-            return r.error();
+        // RFC 8656 §11.1: Send indications carry no integrity attributes.
         enqueue_outbound(encoded);
         return {};
     }
@@ -557,6 +568,10 @@ private:
         if (state_ != State::Allocated) {
             return Error{ErrorCategory::Invalid, 0, "ChannelData while not allocated"};
         }
+        const auto channel = channels_.find(cmd.channel);
+        if (channel == channels_.end() || !channel->second.expiry_at ||
+            now() >= *channel->second.expiry_at)
+            return Error{ErrorCategory::Invalid, 0, "ChannelData requires a live bound channel"};
         ChannelData cd;
         cd.channel = cmd.channel;
         cd.data = cmd.data;
@@ -752,7 +767,8 @@ private:
     result<void, Error> handle_permission_success(Pending& p, const TurnMessage& /*msg*/) {
         // Permission installed/refreshed: expiry = now + 300s (RFC 8656 §9).
         const auto now = TurnClient::now();
-        permissions_[p.peer] = Permission{now + kPermissionRefresh, now + kPermissionLifetime};
+        permissions_[permission_key(p.peer)] =
+            Permission{now + kPermissionRefresh, now + kPermissionLifetime};
         emit(TurnClientEvent{
             TurnClientEvent::Kind::PermissionOk, {}, {}, 0, p.peer, 0, {}, Error{}});
         return {};
@@ -762,7 +778,8 @@ private:
         const auto now = TurnClient::now();
         channels_[p.channel] = Channel{p.peer, now + kChannelRefresh, now + kChannelLifetime};
         // ChannelBind also installs/refreshes a permission for the peer (RFC 8656 §12.2).
-        permissions_[p.peer] = Permission{now + kPermissionRefresh, now + kPermissionLifetime};
+        permissions_[permission_key(p.peer)] =
+            Permission{now + kPermissionRefresh, now + kPermissionLifetime};
         emit(TurnClientEvent{
             TurnClientEvent::Kind::ChannelBound, {}, {}, 0, p.peer, p.channel, {}, Error{}});
         return {};
@@ -896,7 +913,7 @@ private:
     }
 
     // 300 Try Alternate: surface the alternate server and terminate the transaction.
-    result<void, Error> handle_300(Pending& /*p*/, const TurnMessage& msg) {
+    result<void, Error> handle_300(Pending& p, const TurnMessage& msg) {
         for (const auto& a : msg.attrs) {
             if (a.type == byoio::stun::kAttrAlternateServer) {
                 if (const auto* sv = std::get_if<AttrValue>(&a.value)) {
@@ -906,6 +923,10 @@ private:
                 }
             }
         }
+        if (p.method == kMethodAllocate)
+            state_ = State::Idle;
+        else if (p.method == kMethodRefresh && p.lifetime == 0)
+            state_ = State::Allocated;
         pending_.erase(msg.txn_id);
         emit(TurnClientEvent{TurnClientEvent::Kind::Error,
                              {},
@@ -939,7 +960,8 @@ private:
         if (!r) return {};
         const auto& cd = r.value();
         auto it = channels_.find(cd.channel);
-        if (it == channels_.end()) return {};  // unbound channel -> discard
+        if (it == channels_.end() || !it->second.expiry_at || now() >= *it->second.expiry_at)
+            return {};  // unbound or expired channel -> discard
         emit(TurnClientEvent{TurnClientEvent::Kind::DataFromPeer,
                              {},
                              {},
@@ -961,18 +983,47 @@ private:
     }
 
     void fire_timers(TimePoint now) {
+        // Expire first: a late timer drive must not refresh resources already gone.
+        if (alloc_expiry_at_ && now >= *alloc_expiry_at_) {
+            state_ = State::Closed;
+            cancel_all();
+            emit(TurnClientEvent{
+                TurnClientEvent::Kind::AllocationClosed, {}, {}, 0, {}, 0, {}, Error{}});
+            return;
+        }
+        for (auto it = permissions_.begin(); it != permissions_.end();) {
+            if (it->second.expiry_at && now >= *it->second.expiry_at) {
+                emit(TurnClientEvent{TurnClientEvent::Kind::PermissionExpired,
+                                     {},
+                                     {},
+                                     0,
+                                     it->first,
+                                     0,
+                                     {},
+                                     Error{}});
+                it = permissions_.erase(it);
+            } else
+                ++it;
+        }
+        for (auto it = channels_.begin(); it != channels_.end();) {
+            if (it->second.expiry_at && now >= *it->second.expiry_at) {
+                emit(TurnClientEvent{TurnClientEvent::Kind::ChannelExpired,
+                                     {},
+                                     {},
+                                     0,
+                                     it->second.peer,
+                                     it->first,
+                                     {},
+                                     Error{}});
+                it = channels_.erase(it);
+            } else
+                ++it;
+        }
         if (alloc_refresh_at_ && now >= *alloc_refresh_at_ && state_ == State::Allocated) {
             alloc_refresh_at_.reset();
             TurnClientCmd cmd{};
             cmd.kind = TurnClientCmd::Kind::Refresh;
             (void)start_refresh(cmd);
-        }
-        if (alloc_expiry_at_ && now >= *alloc_expiry_at_) {
-            alloc_expiry_at_.reset();
-            state_ = State::Closed;
-            cancel_all();
-            emit(TurnClientEvent{
-                TurnClientEvent::Kind::AllocationClosed, {}, {}, 0, {}, 0, {}, Error{}});
         }
         for (auto& [peer, p] : permissions_) {
             if (p.refresh_at && now >= p.refresh_at) {

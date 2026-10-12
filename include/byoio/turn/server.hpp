@@ -739,6 +739,7 @@ private:
         TransportAddress peer;
         Bytes data;
         bool got_peer = false;
+        bool got_data = false;
         for (const auto& a : ind.attrs) {
             if (a.type == kAttrXorPeerAddress) {
                 if (const auto* v = std::get_if<XorPeerAddress>(&a.value)) {
@@ -746,10 +747,13 @@ private:
                     got_peer = true;
                 }
             } else if (a.type == kAttrData) {
-                if (const auto* v = std::get_if<Data>(&a.value)) data = v->data;
+                if (const auto* v = std::get_if<Data>(&a.value)) {
+                    data = v->data;
+                    got_data = true;
+                }
             }
         }
-        if (!got_peer || data.empty()) return {};
+        if (!got_peer || !got_data) return {};
         // RFC 8656 §11.1: relay only if a permission is installed for the peer.
         if (it->second.permissions.count(permission_key(peer)) == 0) return {};
         emit_action(act(ServerAction::Kind::SendToPeer, src, it->second.relayed, peer, 0, 0,

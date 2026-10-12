@@ -162,3 +162,19 @@ unsupported by the relay-action interface. Invalid attribute combinations return
 ignoring their requirements. Other malformed attribute decoding remains subject
 to the existing discard behavior; the explicit malformed-transport 400 path
 requires valid framing and decodable remaining attributes.
+
+Client expiry handling exposes `PermissionExpired` (IP-wide peer address, port
+zero) and `ChannelExpired` (peer and channel) events. `poll_timeout()` includes
+expiry as well as refresh deadlines. A timer drive removes expired resources
+before issuing automatic refreshes; allocation closure supersedes individual
+resource expiry events. Successful CreatePermission or ChannelBind refreshes the
+same IP permission even when a different peer port is used. ChannelData sends
+require a live binding, and expired inbound ChannelData is discarded even before
+the next timer drive. Send indications carry no integrity attributes; a present,
+zero-length DATA attribute is relayed as an empty UDP datagram.
+
+A 300 response terminates the transaction and restores a failed Allocate to an
+idle, reusable state. `alternate_server()` reports the advertised destination;
+the adapter must choose/create the client and transport for that server. Automatic
+redirect following remains outside the core. A rejected Delete preserves the
+existing allocation rather than leaving the client in the deleting state.
