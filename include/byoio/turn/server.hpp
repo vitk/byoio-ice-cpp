@@ -184,6 +184,30 @@ public:
             // until the adapter reports the bind result.
             if (in_flight_.count({dg.from, hdr.txn_id}) != 0) return {};
             auto r = byoio::turn::decode(sp);
+            if (!r && hdr.method == kMethodAllocate) {
+                // Preserve a malformed transport attribute for the method's 400 check,
+                // while still decoding authentication and validating TLV framing.
+                TurnMessage req;
+                req.method = hdr.method;
+                req.cls = hdr.cls;
+                req.txn_id = hdr.txn_id;
+                const auto parsed = byoio::stun::for_each_attr(
+                    sp.subspan(byoio::core::kStunHeaderLen, hdr.body_len), hdr.txn_id,
+                    [&](std::uint16_t type, ByteSpan value,
+                        const TxnId& txn) -> result<void, Error> {
+                        auto attr = decode_turn_attr_value(type, value, txn);
+                        if (!attr) {
+                            if (type != kAttrRequestedTransport) return attr.error();
+                            req.attrs.push_back(
+                                {type, TurnAttrValue{byoio::stun::AttrValue{byoio::stun::RawAttr{
+                                           Bytes{value.begin(), value.end()}}}}});
+                        } else {
+                            req.attrs.push_back({type, std::move(attr.value())});
+                        }
+                        return {};
+                    });
+                if (parsed) return dispatch_request(req, dg.from, sp);
+            }
             if (!r) return {};
             return dispatch_request(r.value(), dg.from, sp);
         }
@@ -255,7 +279,13 @@ public:
     // ---- configuration (for tests / deployment) ----
     void set_allocation_quota(std::uint32_t q) noexcept { allocation_quota_ = q; }
     void set_supports_ipv6(bool v) noexcept { supports_ipv6_ = v; }
-    void set_default_lifetime(std::uint32_t s) noexcept { default_lifetime_ = s; }
+    void set_default_lifetime(std::uint32_t s) noexcept {
+        default_lifetime_ = std::max(1u, s);
+        maximum_lifetime_ = std::max(maximum_lifetime_, default_lifetime_);
+    }
+    void set_maximum_lifetime(std::uint32_t s) noexcept {
+        maximum_lifetime_ = std::max(s, default_lifetime_);
+    }
 
     // Injectable clock for deterministic tests; defaults to steady_clock::now.
     // Public so tests in another TU can set it without friendship gymnastics.
@@ -286,6 +316,7 @@ private:
         std::optional<std::string> realm;
         std::optional<Bytes> request_key;
         std::uint8_t family = kFamilyIpv4;
+        std::uint32_t lifetime = 600;
     };
     struct CacheEntry {
         Bytes response;
@@ -304,6 +335,7 @@ private:
     std::uint32_t allocation_quota_{1000};
     bool supports_ipv6_{false};
     std::uint32_t default_lifetime_{600};
+    std::uint32_t maximum_lifetime_{3600};
     std::uint32_t permission_lifetime_{300};
     std::uint32_t channel_lifetime_{600};
     std::string default_realm_{"example.org"};
@@ -494,6 +526,18 @@ private:
     // we emit AllocateRelaySocket and stash a PendingAllocate; the response is
     // sent from handle_relay_bound().  Retransmissions are suppressed via
     // in_flight_ until then, and cached afterwards.
+    std::uint32_t desired_lifetime(const TurnMessage& req, bool allow_delete) const {
+        for (const auto& a : req.attrs) {
+            if (a.type == kAttrLifetime) {
+                if (const auto* v = std::get_if<Lifetime>(&a.value)) {
+                    if (allow_delete && v->seconds == 0) return 0;
+                    return std::max(default_lifetime_, std::min(v->seconds, maximum_lifetime_));
+                }
+            }
+        }
+        return default_lifetime_;
+    }
+
     result<void, Error> handle_allocate(const TurnMessage& req, TransportAddress src,
                                         std::optional<Bytes> request_key) {
         // 437 Allocation Mismatch: a 5-tuple already has an allocation.
@@ -502,27 +546,49 @@ private:
         }
         // 442 Unsupported Transport Protocol: only UDP (17) is supported.
         std::uint8_t proto = kProtoUdp;
+        bool got_transport = false;
         for (const auto& a : req.attrs) {
             if (a.type == kAttrRequestedTransport) {
-                if (const auto* v = std::get_if<RequestedTransport>(&a.value)) proto = v->protocol;
+                if (const auto* v = std::get_if<RequestedTransport>(&a.value)) {
+                    proto = v->protocol;
+                    got_transport = true;
+                }
             }
         }
+        if (!got_transport) return send_error(req, src, 400, "Bad Request");
         if (proto != kProtoUdp) {
             return send_error(req, src, kErrUnsupportedTransportProtocol,
                               "Unsupported Transport Protocol");
         }
+        const auto has = [&](std::uint16_t type) {
+            return std::any_of(req.attrs.begin(), req.attrs.end(),
+                               [type](const auto& a) { return a.type == type; });
+        };
+        const bool token = has(kAttrReservationToken);
+        const bool even = has(kAttrEvenPort);
+        const bool raf = has(kAttrRequestedAddressFamily);
+        const bool aaf = has(kAttrAdditionalAddressFamily);
+        bool reserve = false;
+        bool additional_ipv4 = false;
+        for (const auto& a : req.attrs) {
+            if (const auto* v = std::get_if<EvenPort>(&a.value)) reserve = v->reserve;
+            if (const auto* v = std::get_if<AdditionalAddressFamily>(&a.value))
+                additional_ipv4 = v->family == kFamilyIpv4;
+        }
+        if ((token && (even || raf || aaf)) || (raf && aaf) || (reserve && aaf) || additional_ipv4)
+            return send_error(req, src, 400, "Bad Request");
+        // Relay actions cannot provision reservations, even ports or dual allocations.
+        if (token || even || aaf) return send_error(req, src, 508, "Insufficient Capacity");
         // 440 Address Family Not Supported.
         std::uint8_t family = kFamilyIpv4;
-        bool family_requested = false;
         for (const auto& a : req.attrs) {
             if (a.type == kAttrRequestedAddressFamily) {
                 if (const auto* v = std::get_if<RequestedAddressFamily>(&a.value)) {
                     family = v->family;
-                    family_requested = true;
                 }
             }
         }
-        if (family_requested && !supports_family(family)) {
+        if (!supports_family(family)) {
             return send_error(req, src, kErrAddressFamilyNotSupported,
                               "Address Family Not Supported");
         }
@@ -538,6 +604,7 @@ private:
         pa.realm = text_attr(req, kAttrRealm);
         pa.family = family;
         pa.request_key = std::move(request_key);
+        pa.lifetime = desired_lifetime(req, false);
         pending_allocates_[src] = std::move(pa);
         in_flight_.insert({src, req.txn_id});
         emit_action(act(ServerAction::Kind::AllocateRelaySocket, src, {}, {}, 0, family));
@@ -549,12 +616,19 @@ private:
         if (it == allocations_.end()) {
             return send_error(req, src, kErrAllocationMismatch, "Allocation Mismatch");
         }
-        std::uint32_t lifetime = default_lifetime_;
         for (const auto& a : req.attrs) {
-            if (a.type == kAttrLifetime) {
-                if (const auto* v = std::get_if<Lifetime>(&a.value)) lifetime = v->seconds;
+            if (a.type == kAttrRequestedAddressFamily) {
+                if (const auto* v = std::get_if<RequestedAddressFamily>(&a.value)) {
+                    const auto family = it->second.relayed.family == byoio::core::Family::IPv4
+                                            ? kFamilyIpv4
+                                            : kFamilyIpv6;
+                    if (v->family != family)
+                        return send_error(req, src, kErrPeerAddressFamilyMismatch,
+                                          "Peer Address Family Mismatch");
+                }
             }
         }
+        const auto lifetime = desired_lifetime(req, true);
         TurnMessage resp;
         resp.method = kMethodRefresh;
         resp.cls = MsgClass::Success;
@@ -637,6 +711,13 @@ private:
             return send_error(req, src, kErrPeerAddressFamilyMismatch,
                               "Peer Address Family Mismatch");
         }
+        std::erase_if(it->second.channels,
+                      [](const auto& entry) { return entry.second.expiry <= now(); });
+        for (const auto& [number, binding] : it->second.channels) {
+            if ((number == channel && binding.peer != peer) ||
+                (number != channel && binding.peer == peer))
+                return send_error(req, src, 400, "Bad Request");
+        }
         it->second.channels[channel] = {peer, now() + std::chrono::seconds(channel_lifetime_)};
         // ChannelBind also installs/refreshes a permission for the peer (RFC 8656 §12.2).
         it->second.permissions[permission_key(peer)] =
@@ -708,8 +789,8 @@ private:
         alloc.client = client;
         alloc.username = pa.username;
         alloc.relayed = relayed;
-        alloc.lifetime = default_lifetime_;
-        alloc.expiry = now() + std::chrono::seconds(default_lifetime_);
+        alloc.lifetime = pa.lifetime;
+        alloc.expiry = now() + std::chrono::seconds(pa.lifetime);
         allocations_[client] = alloc;
 
         TurnMessage resp;
@@ -718,7 +799,7 @@ private:
         resp.txn_id = pa.txn_id;
         resp.attrs.push_back({kAttrXorRelayedAddress, TurnAttrValue{XorRelayedAddress{relayed}}});
         resp.attrs.push_back(make_xor_mapped(client));
-        resp.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{default_lifetime_}}});
+        resp.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{pa.lifetime}}});
         finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp,
                         pa.request_key);
         return {};

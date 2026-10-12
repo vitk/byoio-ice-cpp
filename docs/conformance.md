@@ -46,18 +46,20 @@ unit/integration tests; gaps are noted explicitly.
 | Allocate deferred until relay socket bound (RelaySocketBound); overlapping tuple requests rejected, pending binds count toward quota | §7 | covered | M4 |
 | Response cache and in-flight suppression isolated by source and transaction ID | RFC 8489 §6.3.1 | covered | M4 |
 | Error codes 401/437/440/441/442/443/486/508 | §19 | covered | M4 |
+| Allocate required transport/attribute combinations; ChannelBind conflicts; Refresh address-family validation | §7.2/§8.2/§12.2 | covered | — |
+| Allocate/Refresh lifetime floor and maximum; zero Refresh deletes allocation | §7.2/§8.2 | covered | — |
 | Allocation quota; 437 Allocation Mismatch (5-tuple reuse) | §3.2.3 | covered | M4 |
 | Allocation username continuity; another authenticated user receives 441 without modifying allocation state | §5 | covered | M4 |
 | Peer→client relay: ChannelData when bound, else Data indication | §11/§12 | covered | M4 |
 | ICMP error relay (Data indication + ICMP attr) | §11/§18.13 | covered | M4 |
 | Allocation/permission/channel expiry → FreeRelaySocket | §6/§9/§12 | covered | M4 |
-| EVEN-PORT reservation (R bit, paired relayed ports) | §18.7 | partial: codec parses; server/client do not act on the R bit | — |
+| EVEN-PORT reservation (R bit, paired relayed ports) | §18.7 | partial: codec parses; server rejects requests with 508 because even-port provisioning is unsupported | — |
 | DONT-FRAGMENT (DF bit on relayed Send) | §18.9/§11.1 | partial: codec parses; server does not forward DF to the relay adapter; client has no field to request it | — |
-| RESERVATION-TOKEN (even-port pair reservation) | §18.10 | partial: codec parses; client stores the field but server does not pair reserved ports | — |
+| RESERVATION-TOKEN (even-port pair reservation) | §18.10 | partial: codec parses; client stores the field; server rejects unsupported reservation requests with 508 | — |
 | 403 Forbidden (access control / allocation rejection) | §19 | partial: client surfaces a received 403 (with REASON-PHRASE) as an Error event; server has no policy mechanism to generate it | — |
 | Source-bound nonce validation / one-hour expiry (438 generation and renewal) | RFC 8489 §9.2.4 / RFC 8656 §5 | covered for legacy opaque nonces; RFC 8489 password-algorithm negotiation is not advertised | — |
 | IPv4↔IPv6 packet translation | §13 | not covered | — |
-| Dual-address-family allocations (ADDITIONAL-ADDRESS-FAMILY) | §3.2.2 | not covered | — |
+| Dual-address-family allocations (ADDITIONAL-ADDRESS-FAMILY) | §3.2.2 | not supported: invalid combinations rejected with 400; otherwise 508 | — |
 | TURN client/server traffic over TCP/TLS with UDP allocations | §3.1/§12.6; RFC 8489 §6.2.2 | covered in netsim and optional Boost.Asio real-socket/coturn tests: reliable deadlines, incremental framing, TLS 1.2/1.3, UDP relay lifecycle; no production TCP driver or TCP NAT model | stream tests |
 | RFC 6062 TCP allocations (Connect/ConnectionBind/ConnectionAttempt) | — | codec parses; state machine not covered | — |
 
