@@ -332,6 +332,8 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         REQUIRE(ev.has_value());
         CHECK(ev->kind == TurnClientEvent::Kind::Error);
         CHECK(ev->error.code == 300);
+        CHECK(h.tc.handle_write(make_cmd(TurnClientCmd::Kind::Allocate)));
+        CHECK(h.tc.poll_write().has_value());
     }
 
     TEST_CASE("Allocate timeout gives up and emits Error") {
@@ -511,6 +513,8 @@ TEST_SUITE("TurnClient sans-IO: data send and receive") {
         REQUIRE(r);
         CHECK(r.value().method == kMethodSend);
         CHECK(r.value().cls == MsgClass::Indication);
+        CHECK(!has_attr(r.value(), kAttrMessageIntegrity));
+        CHECK(!has_attr(r.value(), kAttrMessageIntegritySha256));
         CHECK(!h.poll_event().has_value());  // indications are fire-and-forget
     }
 
@@ -1144,4 +1148,91 @@ TEST_CASE("one TURN challenge cannot change another transaction's verification k
     auto event = client.poll_read();
     REQUIRE(event);
     CHECK(event->kind == TurnClientEvent::Kind::PermissionOk);
+}
+
+namespace {
+void allocate_for_expiry(Harness& h) {
+    TurnClientTestAccess::set_now(TimePoint{});
+    h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+    const auto request = h.drain_one();
+    h.deliver(make_alloc_success(txn_of(to_span(request.bytes)),
+                                 TransportAddress::ipv4({198, 51, 100, 50}, 50000),
+                                 TransportAddress::ipv4({192, 0, 2, 1}, 32853), 2400));
+    (void)h.poll_event();
+}
+void bind_for_expiry(Harness& h, TransportAddress peer, std::uint16_t channel) {
+    h.send(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, channel));
+    const auto request = h.drain_one();
+    h.deliver(make_channelbind_success(txn_of(to_span(request.bytes))));
+    (void)h.poll_event();
+}
+}  // namespace
+
+TEST_CASE("TURN permission expires once when automatic renewal fails") {
+    Harness h;
+    allocate_for_expiry(h);
+    const auto peer = TransportAddress::ipv4({203, 0, 113, 1}, 9000);
+    h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+    const auto request = h.drain_one();
+    h.deliver(make_createperm_success(txn_of(to_span(request.bytes))));
+    (void)h.poll_event();
+    h.advance(std::chrono::seconds(240));
+    const auto renewal = h.drain_one();
+    h.deliver(
+        make_error(txn_of(to_span(renewal.bytes)), kMethodCreatePermission, 403, "Forbidden"));
+    (void)h.poll_event();
+    REQUIRE(h.tc.poll_timeout().has_value());
+    CHECK(*h.tc.poll_timeout() == TimePoint{} + std::chrono::seconds(300));
+    h.advance(std::chrono::seconds(60));
+    const auto expired = h.poll_event();
+    REQUIRE(expired.has_value());
+    CHECK(expired->kind == TurnClientEvent::Kind::PermissionExpired);
+    CHECK(expired->peer.ip == peer.ip);
+    CHECK(expired->peer.port == 0);
+    h.advance(std::chrono::seconds(1));
+    CHECK(!h.poll_event().has_value());
+}
+
+TEST_CASE("TURN channels reject unbound or expired sends and ignore expired inbound data") {
+    Harness h;
+    allocate_for_expiry(h);
+    const auto peer = TransportAddress::ipv4({203, 0, 113, 1}, 9000);
+    CHECK(!h.tc.handle_write(make_cmd(TurnClientCmd::Kind::SendDataChannel, peer, 0x4100)));
+    bind_for_expiry(h, peer, 0x4100);
+    // A late adapter drive must not permit use beyond the channel deadline.
+    TurnClientTestAccess::set_now(TimePoint{} + std::chrono::seconds(600));
+    CHECK(!h.tc.handle_write(make_cmd(TurnClientCmd::Kind::SendDataChannel, peer, 0x4100)));
+    h.deliver(make_channel_data(0x4100, from_hex("01")));
+    CHECK(!h.poll_event().has_value());
+    REQUIRE(h.tc.handle_timeout(Client::now()));
+    unsigned channel_events = 0;
+    while (auto event = h.poll_event()) {
+        if (event->kind == TurnClientEvent::Kind::ChannelExpired) {
+            ++channel_events;
+            CHECK(event->channel == 0x4100);
+            CHECK(event->peer == peer);
+        }
+    }
+    CHECK(channel_events == 1);
+    CHECK(!h.tc.poll_write().has_value());  // expired resources aren't refreshed
+    REQUIRE(h.tc.handle_timeout(Client::now()));
+    CHECK(!h.poll_event().has_value());
+    bind_for_expiry(h, peer, 0x4100);
+    CHECK(h.tc.handle_write(make_cmd(TurnClientCmd::Kind::SendDataChannel, peer, 0x4100)));
+}
+
+TEST_CASE("TURN permission refresh on another port extends the same IP-wide expiry") {
+    Harness h;
+    allocate_for_expiry(h);
+    const auto peer = TransportAddress::ipv4({203, 0, 113, 1}, 9000);
+    bind_for_expiry(h, peer, 0x4100);
+    TurnClientTestAccess::set_now(TimePoint{} + std::chrono::seconds(200));
+    auto other_port = peer;
+    other_port.port = 9001;
+    bind_for_expiry(h, other_port, 0x4101);
+    h.advance(std::chrono::seconds(100));
+    while (auto event = h.poll_event())
+        CHECK(event->kind != TurnClientEvent::Kind::PermissionExpired);
+    // The refreshed IP permission's deadline is 500s, rather than the old 300s.
+    CHECK(*h.tc.poll_timeout() == TimePoint{} + std::chrono::seconds(440));
 }

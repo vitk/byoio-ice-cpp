@@ -39,8 +39,9 @@ unit/integration tests; gaps are noted explicitly.
 | CONNECTION-ID (RFC 6062), ADDITIONAL-ADDRESS-FAMILY, ADDRESS-ERROR-CODE, ICMP | §18 | covered | M2.5 |
 | ChannelData framing (0x4000–0x4FFF, 4-byte header, 4-byte padding) | §12.4 | covered | M2.5 |
 | TurnClient: Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data | §7–§12 | covered | M3 |
-| Long-term auth retry on 401/438; 300 Try Alternate | §9 | partial: challenge retries bounded; 401 requires credential change, 438 preserves realm; automatic alternate-server retry remains absent | M3 |
-| Permission (300s) / channel (600s) / allocation refresh+expiry timers | §8/§9/§12 | covered | M3 |
+| Long-term auth retry on 401/438; 300 Try Alternate | §9 | partial: challenge retries bounded; 401 requires credential change, 438 preserves realm; 300 restores reusable Allocate state; automatic alternate-server retry remains absent | M3 |
+| Permission (300s) / channel (600s) / allocation refresh+expiry timers | §8/§9/§12 | covered on client and server; client emits resource-expiry events and rejects expired ChannelData | M3 |
+| Send indications omit integrity; present zero-length DATA relays an empty UDP datagram | §11.1/§11.2 | covered | — |
 | Data indication vs ChannelData receive; prefer channels after bind | §11–§12 | covered | M3 |
 | TurnServerAgent: relay-action model (ServerAction/ServerEvent) | §7.5 | covered | M4 |
 | Allocate deferred until relay socket bound (RelaySocketBound); overlapping tuple requests rejected, pending binds count toward quota | §7 | covered | M4 |
