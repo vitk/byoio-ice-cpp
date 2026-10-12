@@ -205,11 +205,10 @@ public:
         const TransportAddress original_dest = to;
         SegmentId current_seg = endpoints_[from].segment;
         std::vector<const LinkConfig*> impairment;
-        std::optional<SegmentId> exclude_from_search;
+        std::vector<SegmentId> excluded_segments;
 
         for (;;) {
-            auto found = search_downward(current_seg, original_dest, exclude_from_search);
-            exclude_from_search.reset();
+            auto found = search_downward(current_seg, original_dest, excluded_segments);
             if (found) {
                 auto& [dest_ep, steps] = *found;
                 // Each hop's own filter decision (and, if it passes, its own
@@ -234,7 +233,7 @@ public:
             const SegmentId parent = *segments_[current_seg].parent;
             if (segments_[current_seg].nat) {
                 const NatBoxConfig cfg = segments_[current_seg].nat->config();
-                if (!cfg.hairpinning) exclude_from_search = current_seg;
+                if (!cfg.hairpinning) excluded_segments.push_back(current_seg);
                 apparent_src = segments_[current_seg].nat->translate_outbound(apparent_src,
                                                                               original_dest, now_);
             }
@@ -302,26 +301,28 @@ private:
     // Searches only *downward* from `seg` for `addr`: true if `addr` is a
     // real bound endpoint on `seg` itself; otherwise recurses into every
     // child of `seg`, consulting that child's NatBox (if any) to translate
-    // `addr` first. `excluded_child`, when set, skips that one child outright
+    // `addr` first. `excluded_segments` skips every crossed hairpin-disabled NAT
     // (the hairpin-disabled case -- see README.md). Returns the found
     // endpoint plus the top-down chain of hops crossed to reach it.
     [[nodiscard]] std::optional<std::pair<EndpointId, std::vector<DownwardStep>>> search_downward(
         SegmentId seg, const TransportAddress& addr,
-        std::optional<SegmentId> excluded_child = std::nullopt) const {
+        const std::vector<SegmentId>& excluded_segments) const {
         auto it = address_table_.find(addr);
         if (it != address_table_.end() && endpoints_[it->second].segment == seg) {
             return std::make_pair(it->second, std::vector<DownwardStep>{});
         }
         for (SegmentId child = 0; child < segments_.size(); ++child) {
             if (!segments_[child].parent || *segments_[child].parent != seg) continue;
-            if (excluded_child && child == *excluded_child) continue;
+            if (std::find(excluded_segments.begin(), excluded_segments.end(), child) !=
+                excluded_segments.end())
+                continue;
             TransportAddress next_addr = addr;
             if (segments_[child].nat) {
                 auto internal = segments_[child].nat->peek_internal(addr, now_);
                 if (!internal) continue;  // this NAT doesn't currently own `addr`
                 next_addr = *internal;
             }
-            auto sub = search_downward(child, next_addr);  // no exclusion propagated deeper
+            auto sub = search_downward(child, next_addr, excluded_segments);
             if (sub) {
                 auto& [endpoint, rest] = *sub;
                 std::vector<DownwardStep> steps;
