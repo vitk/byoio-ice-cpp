@@ -3,11 +3,11 @@
 #include <string_view>
 #include <vector>
 
-#include "doctest.h"
 #include "byoio/core/error.hpp"
 #include "byoio/core/result.hpp"
 #include "byoio/core/transport_address.hpp"
 #include "byoio/stun/uri.hpp"
+#include "doctest.h"
 
 using namespace byoio::core;
 using namespace byoio::stun;

@@ -6,13 +6,13 @@
 #include <string_view>
 #include <vector>
 
-#include "doctest.h"
 #include "byoio/core/bytes.hpp"
 #include "byoio/stun/attr.hpp"
 #include "byoio/stun/codec.hpp"
 #include "byoio/stun/message.hpp"
 #include "byoio/turn/attr.hpp"
 #include "byoio/turn/codec.hpp"
+#include "doctest.h"
 
 using namespace byoio::core;
 using namespace byoio::stun;
@@ -433,8 +433,8 @@ Bytes tz(std::size_t n) {
 
 TEST_SUITE("TURN attribute decode size guards") {
     TEST_CASE("CHANNEL-NUMBER wrong length -> error") {
-        CHECK(
-            !byoio::turn::decode(to_span(turn_msg_with_attr(kAttrChannelNumber, tz(2)))).has_value());
+        CHECK(!byoio::turn::decode(to_span(turn_msg_with_attr(kAttrChannelNumber, tz(2))))
+                   .has_value());
     }
     TEST_CASE("LIFETIME wrong length -> error") {
         CHECK(!byoio::turn::decode(to_span(turn_msg_with_attr(kAttrLifetime, tz(2)))).has_value());
@@ -455,16 +455,16 @@ TEST_SUITE("TURN attribute decode size guards") {
                    .has_value());
     }
     TEST_CASE("DONT-FRAGMENT non-empty -> error") {
-        CHECK(
-            !byoio::turn::decode(to_span(turn_msg_with_attr(kAttrDontFragment, tz(1)))).has_value());
+        CHECK(!byoio::turn::decode(to_span(turn_msg_with_attr(kAttrDontFragment, tz(1))))
+                   .has_value());
     }
     TEST_CASE("RESERVATION-TOKEN wrong length -> error") {
         CHECK(!byoio::turn::decode(to_span(turn_msg_with_attr(kAttrReservationToken, tz(4))))
                    .has_value());
     }
     TEST_CASE("CONNECTION-ID wrong length -> error") {
-        CHECK(
-            !byoio::turn::decode(to_span(turn_msg_with_attr(kAttrConnectionId, tz(2)))).has_value());
+        CHECK(!byoio::turn::decode(to_span(turn_msg_with_attr(kAttrConnectionId, tz(2))))
+                   .has_value());
     }
     TEST_CASE("ADDRESS-ERROR-CODE too short -> error") {
         CHECK(!byoio::turn::decode(to_span(turn_msg_with_attr(kAttrAddressErrorCode, tz(2))))

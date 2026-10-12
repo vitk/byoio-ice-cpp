@@ -197,7 +197,8 @@ inline result<bool, Error> verify_fingerprint(ByteSpan msg,
     const std::uint16_t len_field = static_cast<std::uint16_t>(value_off + 4 - kStunHeaderLen);
     const auto input = detail::patched_prefix(msg, value_off - 4, len_field);
     const std::uint32_t crc = crypto.crc32(ByteSpan{input.data(), input.size()}) ^ kFingerprintXor;
-    const std::uint32_t present = byoio::core::load_be32(byoio::core::as_u8(msg.data()) + value_off);
+    const std::uint32_t present =
+        byoio::core::load_be32(byoio::core::as_u8(msg.data()) + value_off);
     return crc == present;
 }
 

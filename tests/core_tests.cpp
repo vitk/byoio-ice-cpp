@@ -9,7 +9,6 @@
 #include <string>
 #include <variant>
 
-#include "doctest.h"
 #include "byoio/core/bytes.hpp"
 #include "byoio/core/clock.hpp"
 #include "byoio/core/concepts.hpp"
@@ -18,6 +17,7 @@
 #include "byoio/core/ints.hpp"
 #include "byoio/core/result.hpp"
 #include "byoio/core/transport_address.hpp"
+#include "doctest.h"
 
 using namespace byoio::core;
 

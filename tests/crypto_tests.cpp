@@ -5,11 +5,11 @@
 #include <string>
 #include <vector>
 
-#include "doctest.h"
 #include "byoio/core/bytes.hpp"
 #include "byoio/crypto/crypto_provider.hpp"
 #include "byoio/crypto/null_crypto.hpp"
 #include "byoio/crypto/openssl_crypto.hpp"
+#include "doctest.h"
 
 using namespace byoio::core;
 using namespace byoio::crypto;

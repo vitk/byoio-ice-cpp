@@ -428,8 +428,8 @@ int main() {
     std::string local_sdp = "m=text 9 ICE/SDP\nc=IN IP4 " + local_host_only +
                             "\n"
                             "a=ice-ufrag:" +
-                            cfg.local.ufrag + "\na=ice-pwd:" + cfg.local.pwd + "\na=" +
-                            format_candidate_attribute(*local_host) + "\n";
+                            cfg.local.ufrag + "\na=ice-pwd:" + cfg.local.pwd +
+                            "\na=" + format_candidate_attribute(*local_host) + "\n";
     const std::string local_b64 = base64_encode(local_sdp) + "\n";
     if (::write(proc->stdin_fd, local_b64.data(), local_b64.size()) < 0) {
         return fail("failed to write our SDP to libnice's stdin");

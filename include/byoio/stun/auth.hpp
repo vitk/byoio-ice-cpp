@@ -26,13 +26,13 @@ inline constexpr std::uint16_t kPwdAlgSha256 = 0x0002;
 namespace detail {
 
 inline byoio::core::ByteSpan to_span(std::string_view s) noexcept {
-    return byoio::core::ByteSpan{byoio::core::as_byte(reinterpret_cast<const std::uint8_t*>(s.data())),
-                               s.size()};
+    return byoio::core::ByteSpan{
+        byoio::core::as_byte(reinterpret_cast<const std::uint8_t*>(s.data())), s.size()};
 }
 
 // Concatenate a ':' - separated "username:realm:password" into a buffer.
 inline byoio::core::Bytes concat_user_realm_pass(std::string_view username, std::string_view realm,
-                                               std::string_view password) {
+                                                 std::string_view password) {
     byoio::core::Bytes out;
     out.reserve(username.size() + realm.size() + password.size() + 2);
     auto append = [&](std::string_view s) {
@@ -57,8 +57,8 @@ inline byoio::core::Bytes short_term_key(std::string_view password) {
 
 // Long-term HMAC key using MD5 (ha1), 16 bytes.
 inline byoio::core::Bytes long_term_key_md5(std::string_view username, std::string_view realm,
-                                          std::string_view password,
-                                          const crypto::CryptoProvider auto& crypto) {
+                                            std::string_view password,
+                                            const crypto::CryptoProvider auto& crypto) {
     const auto input = detail::concat_user_realm_pass(username, realm, password);
     const auto digest = crypto.md5(byoio::core::ByteSpan{input.data(), input.size()});
     return byoio::core::Bytes{digest.begin(), digest.end()};
@@ -66,8 +66,8 @@ inline byoio::core::Bytes long_term_key_md5(std::string_view username, std::stri
 
 // Long-term HMAC key using SHA-256, 32 bytes.
 inline byoio::core::Bytes long_term_key_sha256(std::string_view username, std::string_view realm,
-                                             std::string_view password,
-                                             const crypto::CryptoProvider auto& crypto) {
+                                               std::string_view password,
+                                               const crypto::CryptoProvider auto& crypto) {
     const auto input = detail::concat_user_realm_pass(username, realm, password);
     const auto digest = crypto.sha256(byoio::core::ByteSpan{input.data(), input.size()});
     return byoio::core::Bytes{digest.begin(), digest.end()};

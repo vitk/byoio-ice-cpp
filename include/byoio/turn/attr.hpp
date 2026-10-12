@@ -199,7 +199,7 @@ inline result<TurnAttrValue, Error> decode_turn_attr_value(std::uint16_t type, B
         }
         case kAttrXorPeerAddress: {
             auto r = byoio::core::read_xor_address_value(c, kMagicCookie,
-                                                       ByteSpan{txn.data(), txn.size()});
+                                                         ByteSpan{txn.data(), txn.size()});
             if (!r) return r.error();
             return XorPeerAddress{r.value()};
         }
@@ -208,7 +208,7 @@ inline result<TurnAttrValue, Error> decode_turn_attr_value(std::uint16_t type, B
         }
         case kAttrXorRelayedAddress: {
             auto r = byoio::core::read_xor_address_value(c, kMagicCookie,
-                                                       ByteSpan{txn.data(), txn.size()});
+                                                         ByteSpan{txn.data(), txn.size()});
             if (!r) return r.error();
             return XorRelayedAddress{r.value()};
         }
@@ -307,7 +307,7 @@ inline result<void, Error> encode_turn_attr_value(Writer& w, std::uint16_t type,
         case kAttrXorPeerAddress: {
             const auto& a = std::get<XorPeerAddress>(v);
             return byoio::core::write_xor_address_value(w, a.addr, kMagicCookie,
-                                                      ByteSpan{txn.data(), txn.size()});
+                                                        ByteSpan{txn.data(), txn.size()});
         }
         case kAttrData: {
             const auto& d = std::get<Data>(v);
@@ -317,7 +317,7 @@ inline result<void, Error> encode_turn_attr_value(Writer& w, std::uint16_t type,
         case kAttrXorRelayedAddress: {
             const auto& a = std::get<XorRelayedAddress>(v);
             return byoio::core::write_xor_address_value(w, a.addr, kMagicCookie,
-                                                      ByteSpan{txn.data(), txn.size()});
+                                                        ByteSpan{txn.data(), txn.size()});
         }
         case kAttrRequestedAddressFamily: {
             const auto& a = std::get<RequestedAddressFamily>(v);
@@ -368,9 +368,9 @@ inline result<void, Error> encode_turn_attr_value(Writer& w, std::uint16_t type,
             w.write_u8(0x00);
             w.write_u8(cls);
             w.write_u8(num);
-            w.write_bytes(
-                ByteSpan{byoio::core::as_byte(reinterpret_cast<const std::uint8_t*>(a.reason.data())),
-                         a.reason.size()});
+            w.write_bytes(ByteSpan{
+                byoio::core::as_byte(reinterpret_cast<const std::uint8_t*>(a.reason.data())),
+                a.reason.size()});
             return {};
         }
         case kAttrIcmp: {

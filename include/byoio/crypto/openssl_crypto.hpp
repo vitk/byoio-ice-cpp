@@ -17,7 +17,8 @@ namespace byoio::crypto {
 class OpenSSLCrypto {
 public:
     std::array<std::byte, 20> hmac_sha1(byoio::core::ByteSpan key, byoio::core::ByteSpan msg) const;
-    std::array<std::byte, 32> hmac_sha256(byoio::core::ByteSpan key, byoio::core::ByteSpan msg) const;
+    std::array<std::byte, 32> hmac_sha256(byoio::core::ByteSpan key,
+                                          byoio::core::ByteSpan msg) const;
     std::array<std::byte, 32> sha256(byoio::core::ByteSpan msg) const;
     std::array<std::byte, 16> md5(byoio::core::ByteSpan msg) const;
     std::uint32_t crc32(byoio::core::ByteSpan msg) const noexcept;
