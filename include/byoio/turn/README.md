@@ -144,3 +144,21 @@ Unexpected late bound sockets are freed; duplicate callbacks for the active
 socket are harmless. The adapter must still report bind success or failure;
 this change does not introduce a provisioning timeout or an automatic TURN/ICE
 forwarding adapter.
+
+Server method validation follows RFC 8656 §§7.2, 8.2 and 12.2:
+Allocate requires a well-formed REQUESTED-TRANSPORT (UDP); ChannelBind rejects
+channel-to-peer or peer-to-channel conflicts with 400 while allowing refreshes of
+the same pair. Refresh rejects a mismatched REQUESTED-ADDRESS-FAMILY with 443.
+Allocate and nonzero Refresh lifetimes use a 600-second default/floor and a
+3600-second maximum. `set_default_lifetime(seconds)` and
+`set_maximum_lifetime(seconds)` configure those bounds; the default is at least
+one second and the maximum is always at least the default. Zero Refresh deletes
+the allocation; zero Allocate uses the default. The selected Allocate lifetime
+is retained while the adapter binds the relay socket.
+
+Even-port provisioning, reservation tokens and dual-family allocation remain
+unsupported by the relay-action interface. Invalid attribute combinations return
+400; otherwise requests for these resources return 508 instead of silently
+ignoring their requirements. Other malformed attribute decoding remains subject
+to the existing discard behavior; the explicit malformed-transport 400 path
+requires valid framing and decodable remaining attributes.
