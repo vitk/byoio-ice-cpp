@@ -261,6 +261,7 @@ private:
     std::optional<Discovered> discovered_;
 };
 
-static_assert(byoio::core::Protocol<StunDiscovery, ResolveResult, StunDiscoveryCmd, std::monostate>);
+static_assert(
+    byoio::core::Protocol<StunDiscovery, ResolveResult, StunDiscoveryCmd, std::monostate>);
 
 }  // namespace byoio::stun

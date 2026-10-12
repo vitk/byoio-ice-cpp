@@ -14,10 +14,12 @@ namespace byoio::crypto {
 
 class NullCrypto {
 public:
-    std::array<std::byte, 20> hmac_sha1(byoio::core::ByteSpan, byoio::core::ByteSpan) const noexcept {
+    std::array<std::byte, 20> hmac_sha1(byoio::core::ByteSpan,
+                                        byoio::core::ByteSpan) const noexcept {
         return {};
     }
-    std::array<std::byte, 32> hmac_sha256(byoio::core::ByteSpan, byoio::core::ByteSpan) const noexcept {
+    std::array<std::byte, 32> hmac_sha256(byoio::core::ByteSpan,
+                                          byoio::core::ByteSpan) const noexcept {
         return {};
     }
     std::array<std::byte, 32> sha256(byoio::core::ByteSpan) const noexcept { return {}; }
