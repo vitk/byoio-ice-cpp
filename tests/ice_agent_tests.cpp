@@ -801,3 +801,143 @@ TEST_CASE("failed nomination releases the component for nomination on another va
     REQUIRE(alice.handle_timeout(now + std::chrono::milliseconds(5)));
     CHECK(has_kind(drain_events(alice), IceAgentEvent::Kind::Completed));
 }
+
+TEST_CASE("ICE checklist cap retains highest priority initial and trickled pairs") {
+    IceAgentConfig cfg;
+    cfg.local = {"local", "local-secret"};
+    cfg.remote = {"remote", "remote-secret"};
+    cfg.trickle = true;
+    cfg.max_candidate_pairs = 2;
+    Agent agent{cfg};
+    const auto local = host_candidate(TransportAddress::ipv4({192, 0, 2, 1}, 1000), 1);
+    REQUIRE(agent.handle_write(add_local_candidate(local)));
+    for (unsigned i = 1; i <= 5; ++i) {
+        auto remote = host_candidate(
+            TransportAddress::ipv4({198, 51, 100, 1}, static_cast<std::uint16_t>(2000 + i)), 1);
+        remote.priority = i * 100;
+        REQUIRE(agent.handle_write(add_remote_candidate(remote)));
+    }
+    REQUIRE(agent.handle_write(start_ice_checks()));
+    REQUIRE(agent.checklist().pairs().size() == 2);
+    for (const auto& pair : agent.checklist().pairs()) CHECK(pair.remote.priority >= 400);
+    auto remote = host_candidate(TransportAddress::ipv4({198, 51, 100, 1}, 3000), 1);
+    remote.priority = 600;
+    REQUIRE(agent.handle_write(add_remote_candidate(remote)));
+    REQUIRE(agent.checklist().pairs().size() == 2);
+    for (const auto& pair : agent.checklist().pairs()) CHECK(pair.remote.priority >= 500);
+    REQUIRE(agent.handle_timeout(Agent::time_type{}));
+    auto request = agent.poll_write();
+    REQUIRE(request.has_value());
+    remote.address.port = 4000;
+    remote.base = remote.address;
+    remote.priority = 700;
+    REQUIRE(agent.handle_write(add_remote_candidate(remote)));
+    REQUIRE(agent.checklist().pairs().size() == 2);
+    bool retained_active = false;
+    for (const auto& pair : agent.checklist().pairs()) {
+        if (pair.remote.address == request->to) {
+            retained_active = true;
+            CHECK(pair.state == CandidatePairState::InProgress);
+        }
+    }
+    CHECK(retained_active);
+}
+
+TEST_CASE("ICE check response constructs a mapped valid candidate and nominates through its base") {
+    IceAgentConfig cfg;
+    cfg.local = {"local", "local-secret"};
+    cfg.remote = {"remote", "remote-secret"};
+    cfg.max_candidate_pairs = 1;
+    Agent agent{cfg};
+    const auto base = TransportAddress::ipv4({192, 0, 2, 1}, 1000);
+    const auto remote = TransportAddress::ipv4({198, 51, 100, 1}, 2000);
+    const auto mapped = TransportAddress::ipv4({203, 0, 113, 1}, 3000);
+    REQUIRE(agent.handle_write(add_local_candidate(host_candidate(base, 1))));
+    auto expected_type = CandidateType::PeerReflexive;
+    SUBCASE("new peer-reflexive mapping") {}
+    SUBCASE("reuse known server-reflexive mapping") {
+        expected_type = CandidateType::ServerReflexive;
+        auto known = candidate_of(CandidateType::ServerReflexive, mapped, base, 1, "srflx");
+        REQUIRE(agent.handle_write(add_local_candidate(known)));
+    }
+    REQUIRE(agent.handle_write(add_remote_candidate(host_candidate(remote, 1))));
+    REQUIRE(agent.handle_write(start_ice_checks()));
+    REQUIRE(agent.handle_timeout(Agent::time_type{}));
+    auto request = agent.poll_write();
+    REQUIRE(request.has_value());
+    const auto decoded = byoio::stun::decode(to_span(request->bytes));
+    REQUIRE(decoded.has_value());
+    std::uint32_t advertised = 0;
+    for (const auto& a : decoded.value().attrs)
+        if (a.type == kAttrPriority) advertised = std::get<Priority>(a.value).value;
+    CHECK(advertised == compute_priority(CandidateType::PeerReflexive, 65535, 1));
+    OpenSSLCrypto crypto;
+    const auto response =
+        build_check_success_response(decoded.value().txn_id, mapped, cfg.remote.pwd, crypto);
+    REQUIRE(response.has_value());
+    REQUIRE(agent.handle_read({base, remote, response.value()}));
+    REQUIRE(agent.checklist().pairs().size() == 1);
+    const auto& valid = agent.checklist().pair(0);
+    CHECK(valid.local.address == mapped);
+    CHECK(valid.local.base == base);
+    CHECK(valid.local.type == expected_type);
+    if (valid.local.type == CandidateType::PeerReflexive)
+        CHECK(valid.local.priority == advertised);
+    else
+        CHECK(valid.local.type == CandidateType::ServerReflexive);
+    auto nomination = agent.poll_write();
+    REQUIRE(nomination.has_value());
+    CHECK(nomination->local == base);
+    CHECK(nomination->to == remote);
+}
+
+TEST_CASE(
+    "ICE authenticated inbound peer-reflexive pairs obey the cap but still receive responses") {
+    IceAgentConfig cfg;
+    cfg.local = {"local", "local-secret"};
+    cfg.remote = {"remote", "remote-secret"};
+    cfg.role = IceRole::Controlled;
+    cfg.max_candidate_pairs = 2;
+    cfg.trickle = true;
+    Agent agent{cfg};
+    const auto base = TransportAddress::ipv4({192, 0, 2, 1}, 1000);
+    REQUIRE(agent.handle_write(add_local_candidate(host_candidate(base, 1))));
+    REQUIRE(agent.handle_write(start_ice_checks()));
+    OpenSSLCrypto crypto;
+    for (unsigned i = 1; i <= 5; ++i) {
+        const auto peer_addr =
+            TransportAddress::ipv4({198, 51, 100, 1}, static_cast<std::uint16_t>(2000 + i));
+        const auto request = build_check_request(random_txn_id(), cfg.remote.ufrag, cfg.local,
+                                                 i * 100, IceRole::Controlling, 100, false, crypto);
+        REQUIRE(request.has_value());
+        REQUIRE(agent.handle_read({base, peer_addr, request.value()}));
+        auto response = agent.poll_write();
+        REQUIRE(response.has_value());
+        CHECK(byoio::stun::decode(to_span(response->bytes)).value().cls == MsgClass::Success);
+        CHECK(agent.checklist().pairs().size() <= 2);
+    }
+    for (const auto& pair : agent.checklist().pairs()) CHECK(pair.remote.priority >= 400);
+    REQUIRE(agent.handle_timeout(Agent::time_type{}));
+    auto check = agent.poll_write();
+    REQUIRE(check.has_value());
+    // A replaced slot must not retain an old peer's queued trigger.
+    CHECK(check->to.port >= 2004);
+}
+
+TEST_CASE("ICE defaults to at most 100 pairs and normalizes a zero configured cap") {
+    IceAgentConfig cfg;
+    std::size_t expected = 100;
+    SUBCASE("default cap") {}
+    SUBCASE("zero cap") {
+        cfg.max_candidate_pairs = 0;
+        expected = 1;
+    }
+    Agent agent{cfg};
+    REQUIRE(agent.handle_write(
+        add_local_candidate(host_candidate(TransportAddress::ipv4({192, 0, 2, 1}, 1000), 1))));
+    for (unsigned i = 0; i < 110; ++i)
+        REQUIRE(agent.handle_write(add_remote_candidate(host_candidate(
+            TransportAddress::ipv4({198, 51, 100, 1}, static_cast<std::uint16_t>(2000 + i)), 1))));
+    REQUIRE(agent.handle_write(start_ice_checks()));
+    CHECK(agent.checklist().pairs().size() == expected);
+}

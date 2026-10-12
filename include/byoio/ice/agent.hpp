@@ -12,7 +12,9 @@
 // the scope deliberately deferred to later milestones.
 #pragma once
 
+#include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <optional>
@@ -79,6 +81,7 @@ struct IceAgentConfig {
     bool consent = false;
     Duration consent_period{std::chrono::seconds(5)};    // RFC 7675 §5.1 default; jittered ±20%
     Duration consent_timeout{std::chrono::seconds(30)};  // RFC 7675 §5.1 consent expiry
+    std::size_t max_candidate_pairs = 100;               // per agent; zero is normalized to one
 };
 
 // Application commands. Non-trickle usage: add every local and remote
@@ -184,6 +187,7 @@ public:
     using time_type = TimePoint;
 
     explicit IceAgent(IceAgentConfig cfg) : cfg_(std::move(cfg)) {
+        cfg_.max_candidate_pairs = std::max(std::size_t{1}, cfg_.max_candidate_pairs);
         // RFC 8445 §4.2: a lite agent never controls.
         role_ = cfg_.lite ? IceRole::Controlled : cfg_.role;
         consent_prng_ = cfg_.tiebreaker != 0 ? (cfg_.tiebreaker | 1) : 0x9E3779B97F4A7C15ull;
@@ -199,14 +203,14 @@ public:
                                  "ICE-lite agents may only use host candidates"};
                 }
                 if (started_) {
-                    insert_trickled_pairs(form_pairs({cmd.candidate}, remote_candidates_, role_));
+                    insert_trickled_pairs(bounded_pairs({cmd.candidate}, remote_candidates_));
                 }
                 local_candidates_.push_back(std::move(cmd.candidate));
                 return {};
             }
             case IceAgentCmd::Kind::AddRemoteCandidate: {
                 if (started_) {
-                    insert_trickled_pairs(form_pairs(local_candidates_, {cmd.candidate}, role_));
+                    insert_trickled_pairs(bounded_pairs(local_candidates_, {cmd.candidate}));
                 }
                 remote_candidates_.push_back(std::move(cmd.candidate));
                 return {};
@@ -320,6 +324,7 @@ public:
     result<void, Error> close() {
         for (auto& [idx, txn] : active_checks_) (void)txn.close();
         active_checks_.clear();
+        checked_pairs_.clear();
         for (auto& [component, txn] : consent_checks_) (void)txn.close();
         consent_checks_.clear();
         return {};
@@ -330,8 +335,61 @@ public:
     [[nodiscard]] const Checklist& checklist() const noexcept { return checklist_; }
 
 private:
+    std::vector<CandidatePair> bounded_pairs(const std::vector<Candidate>& locals,
+                                             const std::vector<Candidate>& remotes) const {
+        std::vector<CandidatePair> out;
+        for (const auto& local : locals) {
+            for (const auto& remote : remotes) {
+                if (local.component != remote.component ||
+                    local.address.family != remote.address.family)
+                    continue;
+                CandidatePair pair;
+                pair.local = local;
+                pair.remote = remote;
+                pair.update_priority(role_);
+                auto existing = std::find_if(out.begin(), out.end(), [&](const auto& p) {
+                    return p.local.component == local.component && p.local.base == local.base &&
+                           p.remote.address == remote.address;
+                });
+                if (existing != out.end()) {
+                    if (pair.priority > existing->priority) *existing = std::move(pair);
+                } else if (out.size() < cfg_.max_candidate_pairs) {
+                    out.push_back(std::move(pair));
+                } else {
+                    auto lowest = std::min_element(
+                        out.begin(), out.end(),
+                        [](const auto& a, const auto& b) { return a.priority < b.priority; });
+                    if (pair.priority > lowest->priority) *lowest = std::move(pair);
+                }
+            }
+        }
+        return out;
+    }
+
+    std::optional<std::size_t> admit_pair(CandidatePair pair) {
+        if (checklist_.pairs().size() < cfg_.max_candidate_pairs)
+            return checklist_.add_pair(std::move(pair));
+        std::optional<std::size_t> lowest;
+        for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
+            const auto& p = checklist_.pair(i);
+            if (p.state != CandidatePairState::Waiting && p.state != CandidatePairState::Frozen)
+                continue;
+            if (checked_pairs_.count(i) || active_checks_.count(i) || nominating_.count(i))
+                continue;
+            if (!lowest || p.priority < checklist_.pair(*lowest).priority) lowest = i;
+        }
+        if (!lowest || checklist_.pair(*lowest).priority >= pair.priority) return std::nullopt;
+        pending_nomination_.erase(*lowest);
+        checklist_.replace_pair(*lowest, std::move(pair));
+        return lowest;
+    }
+
+    static std::uint32_t check_priority(const Candidate& c) {
+        return (c.priority & 0x00ffffffu) | (type_preference(CandidateType::PeerReflexive) << 24);
+    }
+
     result<void, Error> start() {
-        auto pairs = prune_pairs(form_pairs(local_candidates_, remote_candidates_, role_));
+        auto pairs = bounded_pairs(local_candidates_, remote_candidates_);
         checklist_.initialize(std::move(pairs));
         started_ = true;
         paced_ = false;
@@ -354,6 +412,7 @@ private:
         local_candidates_.clear();
         remote_candidates_.clear();
         remote_foundations_ = FoundationTable{};
+        local_foundations_ = FoundationTable{};
         for (auto& [idx, txn] : active_checks_) (void)txn.close();
         active_checks_.clear();
         for (auto& [component, txn] : consent_checks_) (void)txn.close();
@@ -382,7 +441,7 @@ private:
     // A genuinely new pair is added as Waiting, per §12.
     void insert_trickled_pairs(std::vector<CandidatePair> fresh) {
         for (auto& np : fresh) {
-            auto existing = find_pair_index(np.local.base, np.remote.address);
+            auto existing = find_pair_index(np.local.base, np.remote.address, np.local.component);
             if (existing) {
                 CandidatePair& old = checklist_.pair(*existing);
                 if (old.state == CandidatePairState::Succeeded ||
@@ -397,7 +456,7 @@ private:
                 continue;
             }
             np.state = CandidatePairState::Waiting;
-            (void)checklist_.add_pair(std::move(np));
+            (void)admit_pair(std::move(np));
         }
         maybe_conclude();
     }
@@ -405,12 +464,13 @@ private:
     // ---- Client side: driving per-pair check transactions ----
 
     void begin_check(std::size_t idx, bool use_candidate) {
+        checked_pairs_.insert(idx);
         const CandidatePair& p = checklist_.pair(idx);
         CheckCmd cmd;
         cmd.target = p.remote.address;
         cmd.local_ufrag = cfg_.local.ufrag;
         cmd.peer = cfg_.remote;
-        cmd.priority = p.local.priority;
+        cmd.priority = check_priority(p.local);
         cmd.role = role_;
         cmd.tiebreaker = cfg_.tiebreaker;
         cmd.use_candidate = use_candidate;
@@ -444,6 +504,37 @@ private:
                 const bool peer_wants_nomination = pending_nomination_.erase(idx) != 0;
                 p.state = CandidatePairState::Succeeded;
                 checklist_.unfreeze_same_foundation(idx);
+                // The succeeded slot is also this agent's valid-list entry. Preserve
+                // the send base while replacing the local candidate by the mapping.
+                auto known = std::find_if(
+                    local_candidates_.begin(), local_candidates_.end(), [&](const auto& c) {
+                        return c.component == p.local.component && c.address == ev.mapped;
+                    });
+                if (known != local_candidates_.end()) {
+                    auto valid_local = *known;
+                    valid_local.base = p.local.base;
+                    p.local = std::move(valid_local);
+                } else {
+                    Candidate learned = p.local;
+                    learned.type = CandidateType::PeerReflexive;
+                    learned.address = ev.mapped;
+                    learned.related_address = learned.base;
+                    learned.priority = check_priority(p.local);
+                    learned.mdns_name.reset();
+                    learned.foundation = "prflx" + local_foundations_.assign(
+                                                       learned.type, learned.base, std::nullopt);
+                    while (std::any_of(local_candidates_.begin(), local_candidates_.end(),
+                                       [&](const auto& c) {
+                                           return c.foundation == learned.foundation &&
+                                                  (c.type != learned.type ||
+                                                   c.base.family != learned.base.family ||
+                                                   c.base.ip != learned.base.ip);
+                                       }))
+                        learned.foundation.insert(0, "p");
+                    local_candidates_.push_back(learned);
+                    p.local = std::move(learned);
+                }
+                p.update_priority(role_);
                 if (was_nominating || peer_wants_nomination) {
                     p.nominated = true;
                     on_nominated(p.local.component, idx);
@@ -593,7 +684,7 @@ private:
         cmd.target = p.remote.address;
         cmd.local_ufrag = cfg_.local.ufrag;
         cmd.peer = cfg_.remote;
-        cmd.priority = p.local.priority;
+        cmd.priority = check_priority(p.local);
         cmd.role = role_;
         cmd.tiebreaker = cfg_.tiebreaker;
         cmd.use_candidate = false;
@@ -671,9 +762,11 @@ private:
             }
         }
 
-        const std::size_t idx = find_or_learn_pair(dg.local, dg.from, check.priority);
-        checklist_.trigger(idx);
+        const auto admitted = find_or_learn_pair(dg.local, dg.from, check.priority);
         send_success_response(dg, check.txn_id);
+        if (!admitted) return {};
+        const auto idx = *admitted;
+        checklist_.trigger(idx);
 
         if (check.use_candidate) {
             // RFC 8445 §7.3.1.5 "Updating the Nominated Flag": the
@@ -694,19 +787,23 @@ private:
     // redundancy key both peer-reflexive learning and trickled-pair
     // insertion prune against.
     [[nodiscard]] std::optional<std::size_t> find_pair_index(
-        const TransportAddress& local_base, const TransportAddress& remote_addr) const {
+        const TransportAddress& local_base, const TransportAddress& remote_addr,
+        std::optional<std::uint16_t> component = std::nullopt) const {
         for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
             const CandidatePair& p = checklist_.pair(i);
-            if (p.local.base == local_base && p.remote.address == remote_addr) return i;
+            if (p.local.base == local_base && p.remote.address == remote_addr &&
+                (!component || p.local.component == *component))
+                return i;
         }
         return std::nullopt;
     }
 
     // Find the existing pair for (local, remote), or learn a new
     // peer-reflexive remote candidate and pair (RFC 8445 §7.3.1.3/.4).
-    std::size_t find_or_learn_pair(const TransportAddress& local_addr,
-                                   const TransportAddress& remote_addr, std::uint32_t priority) {
-        if (auto idx = find_pair_index(local_addr, remote_addr)) return *idx;
+    std::optional<std::size_t> find_or_learn_pair(const TransportAddress& local_addr,
+                                                  const TransportAddress& remote_addr,
+                                                  std::uint32_t priority) {
+        if (auto idx = find_pair_index(local_addr, remote_addr)) return idx;
 
         const Candidate* local_cand = nullptr;
         for (const auto& c : local_candidates_) {
@@ -722,16 +819,20 @@ private:
         remote_c.base = remote_addr;
         remote_c.component = local_cand != nullptr ? local_cand->component : kComponentRtp;
         remote_c.priority = priority;
-        remote_c.foundation =
-            remote_foundations_.assign(CandidateType::PeerReflexive, remote_addr, std::nullopt);
-        remote_candidates_.push_back(remote_c);
 
         CandidatePair p;
         p.local = local_cand != nullptr ? *local_cand : synthetic_local(local_addr);
         p.remote = remote_c;
         p.state = CandidatePairState::Waiting;
         p.update_priority(role_);
-        return checklist_.add_pair(std::move(p));
+        auto idx = admit_pair(std::move(p));
+        if (idx) {
+            remote_c.foundation =
+                remote_foundations_.assign(CandidateType::PeerReflexive, remote_addr, std::nullopt);
+            checklist_.pair(*idx).remote.foundation = remote_c.foundation;
+            remote_candidates_.push_back(std::move(remote_c));
+        }
+        return idx;
     }
 
     [[nodiscard]] static Candidate synthetic_local(const TransportAddress& addr) {
@@ -764,8 +865,10 @@ private:
     std::vector<Candidate> local_candidates_;
     std::vector<Candidate> remote_candidates_;
     FoundationTable remote_foundations_;
+    FoundationTable local_foundations_;
     std::unordered_map<std::size_t, CheckTxn> active_checks_;
-    std::unordered_set<std::size_t> nominating_;  // pairs with an in-flight nomination check
+    std::unordered_set<std::size_t> checked_pairs_;  // never recycle slots that have sent a check
+    std::unordered_set<std::size_t> nominating_;     // pairs with an in-flight nomination check
     std::unordered_set<std::size_t>
         pending_nomination_;  // controlled side: nominate once succeeded
     std::unordered_map<std::uint16_t, std::size_t> nominated_pair_;   // component -> pair index
