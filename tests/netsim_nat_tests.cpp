@@ -513,3 +513,53 @@ TEST_SUITE("SimNetwork + NatBox: double-NAT (NAT444) chains") {
         CHECK(!host.recvfrom().has_value());
     }
 }
+
+TEST_CASE("nested NAT hairpin policy survives plain ancestors and recursive descent") {
+    for (const bool outer_nat : {false, true}) {
+        for (const bool inner_hairpin : {false, true}) {
+            for (const bool outer_hairpin : {false, true}) {
+                SimNetwork net;
+                const auto pub = make_public(net);
+                const auto mid = net.add_segment("mid", Ipv4{{172, 16, 0, 0}});
+                const auto plain = net.add_segment("plain", Ipv4{{172, 17, 0, 0}});
+                const auto lan = net.add_segment("lan", Ipv4{{192, 168, 1, 0}});
+                auto cfg = NatPresets::full_cone();
+                cfg.hairpinning = outer_hairpin;
+                if (outer_nat)
+                    net.attach_nat(mid, pub, cfg);
+                else
+                    net.connect(mid, pub);
+                net.connect(plain, mid);
+                cfg.hairpinning = inner_hairpin;
+                net.attach_nat(lan, plain, cfg);
+                SimSocket alice{net, lan};
+                SimSocket bob{net, lan};
+                SimSocket rendezvous{net, pub};
+                alice.bind();
+                const auto bob_local = bob.bind();
+                const auto server = rendezvous.bind();
+                bob.sendto(server, to_span(msg("gather")));
+                net.advance(std::chrono::milliseconds(0));
+                auto gathered = rendezvous.recvfrom();
+                REQUIRE(gathered.has_value());
+                // External inbound traffic must work even when hairpins are disabled.
+                rendezvous.sendto(gathered->first, to_span(msg("external")));
+                net.advance(std::chrono::milliseconds(0));
+                REQUIRE(bob.recvfrom().has_value());
+                // Direct LAN delivery does not cross either NAT.
+                alice.sendto(bob_local, to_span(msg("local")));
+                net.advance(std::chrono::milliseconds(0));
+                REQUIRE(bob.recvfrom().has_value());
+                alice.sendto(gathered->first, to_span(msg("hairpin")));
+                net.advance(std::chrono::milliseconds(0));
+                const auto received = bob.recvfrom();
+                const bool expected = inner_hairpin && (!outer_nat || outer_hairpin);
+                CAPTURE(outer_nat);
+                CAPTURE(inner_hairpin);
+                CAPTURE(outer_hairpin);
+                CHECK(received.has_value() == expected);
+                if (received) CHECK(str(received->second) == "hairpin");
+            }
+        }
+    }
+}

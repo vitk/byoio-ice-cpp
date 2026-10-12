@@ -156,7 +156,9 @@ in either direction.
 
 `NatBox::config().hairpinning`: ascending through a NAT with hairpinning
 *disabled* excludes that same child segment as a downward-search candidate
-on the very next search -- without this, the algorithm above would always
+throughout the remaining ascent and every recursive search -- including
+plain intermediate segments and additional NAT ancestors. Each crossed
+hairpin-disabled NAT remains excluded for this packet. Without this, the algorithm above would always
 find a packet addressed to one's own NAT's sibling internal host (that's
 exactly how a hairpin-*capable* NAT behaves), which is correct only when
 hairpinning is actually enabled. See
