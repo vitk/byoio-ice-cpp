@@ -120,7 +120,11 @@ public:
     // candidate; pass std::nullopt for host candidates (no server involved).
     [[nodiscard]] std::string assign(CandidateType type, const TransportAddress& base,
                                      std::optional<TransportAddress> server) {
-        Key key{type, base, server};
+        auto base_ip = base;
+        base_ip.port = 0;
+        if (server) server->port = 0;
+        if (type == CandidateType::Host) server.reset();
+        Key key{type, base_ip, server};
         auto it = ids_.find(key);
         if (it != ids_.end()) return it->second;
         std::string id = std::to_string(next_id_++);
@@ -137,7 +141,7 @@ private:
     };
     struct KeyHash {
         [[nodiscard]] std::size_t operator()(const Key& k) const noexcept {
-            // Family+port gives decent spread at gathering scale (dozens of
+            // Family gives a coarse hash at gathering scale (dozens of
             // candidates, not millions); operator== still discriminates
             // exactly, so a coarse hash only costs extra probes, never
             // correctness.

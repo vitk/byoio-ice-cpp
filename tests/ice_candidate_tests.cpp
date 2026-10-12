@@ -213,3 +213,25 @@ TEST_SUITE("ICE checklist forming and pruning (RFC 8445 §6.1.2.2/6.1.2.4)") {
         CHECK(pruned.size() == 2);
     }
 }
+
+TEST_CASE("foundations ignore base and STUN server ports, preserve IP and type") {
+    FoundationTable table;
+    const auto base = TransportAddress::ipv4({192, 0, 2, 1}, 1000);
+    auto other_port = base;
+    other_port.port = 2000;
+    const auto server = TransportAddress::ipv4({198, 51, 100, 1}, 3478);
+    auto other_server_port = server;
+    other_server_port.port = 5349;
+    CHECK(table.assign(CandidateType::Host, base, std::nullopt) ==
+          table.assign(CandidateType::Host, other_port, std::nullopt));
+    CHECK(table.assign(CandidateType::ServerReflexive, base, server) ==
+          table.assign(CandidateType::ServerReflexive, other_port, other_server_port));
+    CHECK(table.assign(CandidateType::Host, base, std::nullopt) !=
+          table.assign(CandidateType::PeerReflexive, base, std::nullopt));
+    CHECK(table.assign(CandidateType::Host, base, std::nullopt) !=
+          table.assign(CandidateType::Host, TransportAddress::ipv4({192, 0, 2, 2}, 1000),
+                       std::nullopt));
+    CHECK(table.assign(CandidateType::ServerReflexive, base, server) !=
+          table.assign(CandidateType::ServerReflexive, base,
+                       TransportAddress::ipv4({198, 51, 100, 2}, 3478)));
+}

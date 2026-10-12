@@ -125,6 +125,11 @@ public:
         return pairs_.size() - 1;
     }
 
+    void replace_pair(std::size_t index, CandidatePair p) {
+        std::erase(triggered_, index);
+        pairs_.at(index) = std::move(p);
+    }
+
     // RFC 8445 §7.2.5.4: queue a pair for an out-of-schedule check (a
     // triggered check), e.g. because a request for it just arrived, or a
     // check response revealed a new valid pair. No-op if already queued or

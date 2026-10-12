@@ -229,3 +229,21 @@ and the test harness's explicit bridge.
 See [`tests/README.md`](../../../tests/README.md) for the full test-suite
 map, and `examples/ice_echo.cpp`/`examples/ice_nice_interop_test.cpp`
 (gated behind `BYOIO_BUILD_EXAMPLES`) for real-socket end-to-end runs.
+
+`IceAgentConfig::max_candidate_pairs` limits this agent's checklist to 100 pairs
+by default (zero is normalized to one). Initial pairing keeps the highest-priority
+nonredundant pairs without materializing the full Cartesian product. Trickle and
+inbound discovery may replace a lower-priority unchecked slot; pairs that have
+sent checks and succeeded/active pairs retain stable indices. Authenticated inbound
+requests still receive responses when no additional pair can be admitted. This
+budget is per agent: callers managing a multi-stream checklist set must distribute
+the aggregate budget across agents. It bounds checklist storage, not the candidate
+lists supplied by signaling or the CPU spent considering candidate combinations.
+
+A successful connectivity response supplies the local address of the valid pair.
+The agent reuses a known same-component candidate at that address or learns a
+local peer-reflexive candidate with the request's PRIORITY and original send base.
+Succeeded checklist slots serve as this implementation's integrated valid list;
+nomination uses the resulting valid-pair priority and sends through its base.
+Check PRIORITY uses peer-reflexive type preference (RFC 8445 §7.1.1).
+Foundation keys exclude base and STUN/TURN server ports, as §5.1.1.3 requires.

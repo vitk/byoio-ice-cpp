@@ -118,7 +118,10 @@ unit/integration tests; gaps are noted explicitly.
 | Feature | Section | Status | Milestone |
 | --- | --- | --- | --- |
 | Empty Checklist (a checklist that starts with zero pairs) | §2 | covered: `Checklist::state()` reports Running, not Failed, for zero pairs | M9 |
-| Post-`Start()` candidate addition + incremental pairing | §10 | covered, opt-in via `IceAgentConfig::trickle`; reuses `form_pairs()` for the single-new-candidate case | M9 |
+| Local peer-reflexive discovery and mapped valid pairs from check responses | RFC 8445 §7.2.5.3.1–2 | covered; succeeded slots provide an integrated valid-list representation | — |
+| Configurable candidate-pair cap (100 default) | RFC 8445 §6.1.2.5 | covered per agent; multi-stream aggregate budgeting remains the caller's responsibility | — |
+| Foundation equality ignores base/server ports | RFC 8445 §5.1.1.3 | covered for UDP candidates | — |
+| Post-`Start()` candidate addition + incremental pairing | §10 | covered, opt-in via `IceAgentConfig::trickle`; uses bounded pairing for the single-new-candidate case | M9 |
 | Inserting a newly paired candidate as Waiting | §12 | covered via `Checklist::add_pair()` | M9 |
 | Pruning a newly formed pair redundant with an existing one | §10 | covered with a simplification: a pair that is Succeeded or InProgress is never displaced (its outcome/priority isn't renegotiated); otherwise the higher-priority pair's fields win | M9 |
 | End-of-candidates indication (local + remote) gating Failed detection | §13/§14 | covered via `local_candidates_done()`/`remote_candidates_done()`; Failed is only declared once both sides are done and nothing remains pending | M9 |
