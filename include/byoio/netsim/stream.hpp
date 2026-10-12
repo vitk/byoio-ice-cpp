@@ -39,7 +39,7 @@ struct StreamConfig {
     Duration connect_timeout{std::chrono::seconds(5)};
     Duration latency{};
     Duration jitter{};
-    std::size_t capacity = 64 * 1024;  // per direction, in-flight + unread bytes
+    std::size_t capacity = std::size_t{64} * 1024;  // per direction, in-flight + unread bytes
     std::size_t max_write = std::numeric_limits<std::size_t>::max();
     std::size_t max_read = std::numeric_limits<std::size_t>::max();
     ConnectOutcome outcome = ConnectOutcome::Accept;
@@ -225,25 +225,34 @@ private:
     void shutdown_write(std::size_t id) {
         auto& e = endpoint(id);
         if (e.state != StreamState::Connected) throw std::logic_error("stream not connected");
+        finish_write(e);
+    }
+    // Connected endpoints always have a valid, stable peer ID. Cleanup uses
+    // these helpers after state validation and must not call throwing APIs.
+    void finish_write(Endpoint& e) noexcept {
         if (e.write_closed) return;
         e.write_closed = true;
-        endpoint(*e.peer).fin_at = std::max(now_ + e.config.latency, e.last_delivery);
+        endpoints_[*e.peer].fin_at = std::max(now_ + e.config.latency, e.last_delivery);
     }
     void reset(std::size_t id) {
         auto& e = endpoint(id);
         if (e.state != StreamState::Connected && e.state != StreamState::Reset)
             throw std::logic_error("reset requires a connected stream");
+        reset_endpoint(e);
+    }
+    void reset_endpoint(Endpoint& e) noexcept {
         auto clear = [](Endpoint& p) {
             p.state = StreamState::Reset;
             p.incoming.clear();
             p.buffered = 0;
             p.fin_at.reset();
         };
-        if (e.peer && endpoint(*e.peer).state != StreamState::Closed) clear(endpoint(*e.peer));
+        if (e.peer && endpoints_[*e.peer].state != StreamState::Closed) clear(endpoints_[*e.peer]);
         clear(e);
     }
     void close(std::size_t id) noexcept {
-        auto& e = endpoint(id);
+        // IDs are allocated internally and never removed from endpoints_.
+        auto& e = endpoints_[id];
         if (e.state == StreamState::Closed) return;
         if (e.state == StreamState::Listening) {
             listeners_.erase(*e.local);
@@ -251,11 +260,11 @@ private:
             while (!e.accepted.empty()) {
                 const auto child = e.accepted.front();
                 e.accepted.pop_front();
-                reset(child);
+                reset_endpoint(endpoints_[child]);
                 close(child);
             }
         } else if (e.state == StreamState::Connected) {
-            shutdown_write(id);
+            finish_write(e);
         }
         if (e.local) {
             auto it = bound_.find(*e.local);

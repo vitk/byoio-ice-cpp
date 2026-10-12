@@ -124,7 +124,7 @@ public:
         auto it = ids_.find(key);
         if (it != ids_.end()) return it->second;
         std::string id = std::to_string(next_id_++);
-        ids_.emplace(std::move(key), id);
+        ids_.emplace(key, id);
         return id;
     }
 

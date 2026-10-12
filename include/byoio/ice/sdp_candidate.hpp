@@ -186,7 +186,7 @@ template <class T>
     }
     bool looks_ipv4 = !host.empty();
     for (char c : host) {
-        if (!((c >= '0' && c <= '9') || c == '.')) {
+        if ((c < '0' || c > '9') && c != '.') {
             looks_ipv4 = false;
             break;
         }
@@ -230,7 +230,7 @@ struct ParsedConnectionAddress {
     const auto& ip = std::get<Ipv6>(a.ip);
     std::string out;
     char buf[5];
-    for (int i = 0; i < 8; ++i) {
+    for (std::size_t i = 0; i < 8; ++i) {
         if (i != 0) out += ':';
         const auto v = static_cast<std::uint16_t>(
             (static_cast<std::uint16_t>(ip.octets[i * 2]) << 8) | ip.octets[i * 2 + 1]);

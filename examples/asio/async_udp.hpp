@@ -84,6 +84,9 @@ public:
         timer_.cancel();
         deadline_.cancel();
         boost::system::error_code ignored;
+        // Best-effort cleanup after stopping; close errors cannot restart I/O.
+        // The error-code overload also works with Boost versions returning void.
+        // NOLINTNEXTLINE(bugprone-unused-return-value)
         socket_.close(ignored);
         sends_.clear();
         queued_bytes_ = 0;
@@ -191,7 +194,7 @@ private:
     std::array<std::byte, 65536> input_{};
     udp::endpoint source_, peer_;
     std::deque<std::shared_ptr<Packet>> sends_;
-    static constexpr std::size_t max_queue_bytes = 1024 * 1024;
+    static constexpr std::size_t max_queue_bytes = std::size_t{1024} * 1024;
     std::size_t queued_bytes_ = 0;
     std::uint64_t generation_ = 0;
     bool stopped_ = false, sending_ = false, started_ = false;

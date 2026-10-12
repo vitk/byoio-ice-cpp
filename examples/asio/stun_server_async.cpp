@@ -23,7 +23,7 @@ int main(int argc, char** argv) {
                 status = 1;
                 signals.cancel();
             });
-        std::cout << "listening on " << server->local_endpoint() << std::endl;
+        std::cout << "listening on " << server->local_endpoint() << '\n' << std::flush;
         server->start();
         signals.async_wait([server](auto ec, int) {
             if (!ec) server->stop();
