@@ -118,7 +118,7 @@ struct GatherConfig {
     std::vector<TurnServerConfig> turn_servers;
     // Applied to every internal StunClientTransaction/TurnClient Allocate;
     // override for a tighter/looser gathering deadline than the RFC 8489
-    // §7.2.1 default (mainly useful for tests).
+    // §6.2.1 default (mainly useful for tests).
     RetxPolicy retx_policy = kDefaultRetxPolicy;
     // RFC 8828: obfuscate each host candidate's address behind a random
     // "<uuid>.local" mDNS name (see mdns.hpp) instead of exposing the
@@ -418,7 +418,9 @@ private:
                 Candidate c;
                 c.type = CandidateType::Relay;
                 c.address = ev->relayed;
-                c.base = interfaces_[key.iface_idx];
+                // RFC 8445 §3: a relay candidate is its own base. Keep the
+                // physical TURN transport in the gatherer's interface key.
+                c.base = c.address;
                 c.related_address = ev->srflx;
                 c.component = cfg_.component;
                 c.foundation = foundations_.assign(CandidateType::Relay, c.base,

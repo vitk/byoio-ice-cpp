@@ -205,12 +205,12 @@ When `GatherConfig::mdns` is set, each host candidate is assigned a random
 `<uuid>.local` name (`mdns.hpp`) and a `RegisterMdnsName` request is
 emitted for the adapter to publish it (RFC 8828).
 
-**Relay candidates are signaling-only here** -- see
-[`docs/conformance.md`](../../../docs/conformance.md)'s RFC 4787 section
-for why a gathered Relay candidate's `base` (the physical interface, for
-signaling correctness) isn't enough for a generic adapter to route actual
-connectivity checks through the TURN allocation automatically, and what a
-relay-aware adapter needs to do instead.
+**Relay candidates require a relay-aware adapter.** Their base equals the
+relayed address, so they survive checklist pruning independently of host pairs.
+The adapter must route datagrams identifying that relay address through the
+corresponding TURN allocation; this is not installed automatically by gathering.
+See [`docs/conformance.md`](../../../docs/conformance.md) for the routing contract
+and the test harness's explicit bridge.
 
 ## Testing
 

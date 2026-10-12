@@ -1218,3 +1218,73 @@ TEST_SUITE("TurnServerAgent: request dispatch and validation edges") {
         CHECK(!h.try_write().has_value());
     }
 }
+
+TEST_CASE("allocation owner remains fixed when another valid user reuses the client tuple") {
+    using RealServer = TurnServerAgent<byoio::crypto::OpenSSLCrypto>;
+    class TwoUsers : public CredentialPolicy {
+    public:
+        std::optional<Bytes> long_term_key(std::string_view user,
+                                           std::string_view realm) const override {
+            if (user != "alice" && user != "bob") return std::nullopt;
+            return long_term_key_md5(user, realm,
+                                     user == "alice" ? "alice-password" : "bob-password",
+                                     byoio::crypto::OpenSSLCrypto{});
+        }
+    } creds;
+    byoio::crypto::OpenSSLCrypto crypto;
+    RealServer::now() = TimePoint{};
+    RealServer server{&creds};
+    auto signed_request = [&](Bytes request, std::string user) {
+        auto message = byoio::turn::decode(to_span(request));
+        REQUIRE(message);
+        message.value().attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{user}}));
+        message.value().attrs.push_back(
+            shared_attr(kAttrRealm, AttrValue{TextAttr{"example.org"}}));
+        message.value().attrs.push_back(shared_attr(kAttrNonce, AttrValue{TextAttr{"nonce-abc"}}));
+        auto bytes = byoio::turn::encode(message.value());
+        const auto key = creds.long_term_key(user, "example.org");
+        REQUIRE(key);
+        REQUIRE(add_message_integrity(bytes, to_span(*key), crypto));
+        return bytes;
+    };
+    TxnId id{};
+    REQUIRE(server.handle_read({client, signed_request(make_allocate(id), "alice")}));
+    auto action = server.poll_read();
+    REQUIRE(action);
+    REQUIRE(action->kind == ServerAction::Kind::AllocateRelaySocket);
+    TurnServerEvent bound{};
+    bound.kind = TurnServerEvent::Kind::RelaySocketBound;
+    bound.client = client;
+    bound.relayed = relayed;
+    REQUIRE(server.handle_event(bound));
+    REQUIRE(server.poll_write());
+    Bytes request;
+    id[0] = std::byte{1};
+    SUBCASE("Refresh delete") {
+        request = make_refresh(id, 0);
+    }
+    SUBCASE("CreatePermission") {
+        request = make_create_permission(id, peer);
+    }
+    SUBCASE("ChannelBind") {
+        request = make_channel_bind(id, 0x4000, peer);
+    }
+    REQUIRE(server.handle_read({client, signed_request(request, "bob")}));
+    auto rejected = server.poll_write();
+    REQUIRE(rejected);
+    CHECK(error_code_of(decode_resp(to_span(rejected->bytes))) == 441);
+    const auto bob_key = creds.long_term_key("bob", "example.org");
+    auto mac = verify_message_integrity(to_span(rejected->bytes), to_span(*bob_key), crypto);
+    REQUIRE(mac);
+    CHECK(mac.value());
+    CHECK_FALSE(server.poll_read());  // No deletion, relay forwarding, or channel mutation.
+    // A fresh transaction from the original owner must still succeed.
+    auto decoded = byoio::turn::decode(to_span(request));
+    REQUIRE(decoded);
+    decoded.value().txn_id[0] = std::byte{2};
+    REQUIRE(server.handle_read(
+        {client, signed_request(byoio::turn::encode(decoded.value()), "alice")}));
+    auto accepted = server.poll_write();
+    REQUIRE(accepted);
+    CHECK(decode_resp(to_span(accepted->bytes)).cls == MsgClass::Success);
+}

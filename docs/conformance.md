@@ -20,7 +20,7 @@ unit/integration tests; gaps are noted explicitly.
 | Long-term credentials (ha1 = MD5(user:realm:pw); 401 challenge; 438 stale nonce) | §9.2 | covered | M1 |
 | RFC 5769 test vectors decoded + re-encoded byte-exact | — | covered | M1 |
 | RFC 8489 Appendix B.1 long-term-auth vector (erratum EID 6268 corrected) | App. B | covered | M1 |
-| Retransmission policy (RTO 500ms, backoff, Rm=16, give-up) | §7.2.1 | covered | M2 |
+| Retransmission policy (RTO 500ms, Rc=7 requests, Rm=16 final-wait multiplier, timeout at 39.5s) | §6.2.1 | covered | M2 |
 | StunClientTransaction: success/error/401-reauth/300-alternate/timeout | §6 | covered | M2 |
 | StunServerAgent: Binding, 40s txn-id cache (retransmission idempotency) | §6.3.1 | covered | M2 |
 | Server 420 on unknown comprehension-required attrs; 400 unknown method | §6.3.1 | covered | M2 |
@@ -46,6 +46,7 @@ unit/integration tests; gaps are noted explicitly.
 | Allocate deferred until relay socket bound (RelaySocketBound) | §7 | covered | M4 |
 | Error codes 401/437/440/441/442/443/486/508 | §19 | covered | M4 |
 | Allocation quota; 437 Allocation Mismatch (5-tuple reuse) | §3.2.3 | covered | M4 |
+| Allocation username continuity; another authenticated user receives 441 without modifying allocation state | §5 | covered | M4 |
 | Peer→client relay: ChannelData when bound, else Data indication | §11/§12 | covered | M4 |
 | ICMP error relay (Data indication + ICMP attr) | §11/§18.13 | covered | M4 |
 | Allocation/permission/channel expiry → FreeRelaySocket | §6/§9/§12 | covered | M4 |
@@ -206,37 +207,24 @@ test case for the full derivation and a machine-checked demonstration.
 | Symmetric-vs-symmetric NAT, no TURN: `IceAgent` reports `Failed`, not a false `Completed` or an unasserted timeout | covered | M12d |
 | Symmetric-vs-symmetric NAT, rescued by TURN: `IceAgent` reports `Completed` via relayed candidates | covered | M12d |
 
-**Finding: `CandidateGatherer`'s gathered Relay candidate isn't wired for an
-adapter to actually route checks through the TURN allocation.**
+**Relay candidate bases and adapter routing.**
 
-- `gather.hpp` sets a gathered Relay candidate's `base` to the *physical
-  gathering interface* (matching every other candidate type it gathers),
-  not the relayed address itself -- fine for signaling (SDP only needs
-  `address`), but not enough for the connectivity-check path.
-- A generic adapter that sends every `IceOutboundDatagram` as a plain
-  `sendto()` -- exactly how `local` is used everywhere else in this
-  codebase (see `examples/ice_echo.cpp`) -- cannot tell "this pair's local
-  candidate is a Relay, send it via `TurnClient::SendTo`/`SendDataChannel`
-  instead" from the datagram alone, since `local` is just the same physical
-  address regardless of candidate type.
-- Routing it as a plain send degrades silently to a direct UDP send that
-  bypasses the relay's actual mapping/permission semantics -- under a
-  Symmetric NAT this just doesn't work.
-- `tests/ice_nat_sim_tests.cpp`'s TURN-rescue scenario works around this
-  purely in the test harness: a dedicated `RelayPeer` drives its own
-  standalone `TurnClient` (separate from `CandidateGatherer`) and manually
-  bridges `IceAgent`'s outbound/inbound datagrams through
-  `TurnClient::SendTo()`/`DataFromPeer`, constructing its Relay candidate
-  with `base == address` (the RFC 8445-correct choice for a relay
-  candidate's base) so the bridging condition
-  (`out.local == relay_candidate.base`) is unambiguous. No protocol header
-  needed to change for this -- see that file's header comment for the full
-  reasoning.
-- A real relay-aware production adapter would need the same kind of
-  explicit bridging; `CandidateGatherer`'s relay candidates remain correct
-  for signaling purposes but were never intended (per `gather.hpp`'s own
-  file comment on the gatherer/agent decoupling) to make that bridging
-  automatic.
+- A gathered Relay candidate now has `base == address`, as required by
+  RFC 8445 §3. Host and relay pairs therefore remain distinct during
+  checklist pruning. A gatherer-to-agent regression verifies that both survive.
+- `IceOutboundDatagram::local` identifies the relay address for a relay pair.
+  An adapter must map that address to the appropriate TURN allocation and send
+  checks through `TurnClient::SendTo`/`SendDataChannel`, then translate
+  `DataFromPeer` back into ICE inbound datagrams. A plain `sendto()` adapter
+  cannot bind/send from a server-owned relay address.
+- The gatherer still uses its physical interface key to transport TURN messages;
+  changing the candidate base does not install automatic relay forwarding or
+  expose a production TURN allocation adapter.
+- The TURN-rescue scenario in `tests/ice_nat_sim_tests.cpp` demonstrates the
+  explicit `RelayPeer` bridge. Its manually constructed relay candidates now
+  have the same base semantics as gathered relay candidates. Full traversal
+  still depends on that adapter; the new gatherer-to-agent test covers retention,
+  not automatic forwarding.
 
 **Finding: an ICE check's RTO must stay comfortably below its actual round
 trip, or RFC 8445 §7.3.1.4's re-trigger can livelock it.**

@@ -75,7 +75,8 @@ constexpr auto kStep = std::chrono::milliseconds(20);
 // first -- see agent.hpp's maybe_conclude()), so a tight policy keeps every
 // scenario's virtual-time deadline small without weakening what's tested.
 RetxPolicy fast_retx() {
-    return RetxPolicy{.rto = std::chrono::milliseconds(30), .max_retrans = 3};
+    return RetxPolicy{
+        .rto = std::chrono::milliseconds(30), .max_retrans = 3, .final_wait_multiplier = 1.0};
 }
 
 // A relay round trip costs several hops' worth of "schedule now, deliver on
@@ -97,7 +98,8 @@ RetxPolicy fast_retx() {
 // comfortably larger than the relay path's round trip for a check to have
 // a chance to complete before its next possible reset.
 RetxPolicy relay_retx() {
-    return RetxPolicy{.rto = std::chrono::milliseconds(200), .max_retrans = 5};
+    return RetxPolicy{
+        .rto = std::chrono::milliseconds(200), .max_retrans = 5, .final_wait_multiplier = 1.0};
 }
 constexpr auto kRelayTa = std::chrono::milliseconds(1000);
 
@@ -973,7 +975,8 @@ TEST_SUITE("ICE over SimNetwork: full NAT-traversal scenario matrix (M12d)") {
         IceAgentConfig alice_cfg = controlling_cfg();
         alice_cfg.retx_policy = RetxPolicy{.rto = std::chrono::milliseconds(50),
                                            .max_retrans = 8,
-                                           .max_total_time = std::chrono::seconds(5)};
+                                           .max_total_time = std::chrono::seconds(5),
+                                           .final_wait_multiplier = 1.0};
         IceAgentConfig bob_cfg = controlled_cfg();
         bob_cfg.retx_policy = alice_cfg.retx_policy;
 

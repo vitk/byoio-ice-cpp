@@ -1,9 +1,9 @@
 // byoio::stun — retransmission policy and state for sans-IO request transactions.
 //
 // STUN requests sent over UDP are retransmitted with exponential backoff until a
-// response is received or the transaction gives up.  RFC 8489 §7.2.1: RTO = 500ms,
-// Rm = 16 retransmissions, each interval doubled.  The policy is parameterizable so
-// Binding, ICE connectivity checks, TURN Allocate, and other usages can each
+// response is received or the transaction gives up.  RFC 8489 §6.2.1: RTO = 500ms,
+// Rc = 7 total requests, Rm = 16 times RTO for the final response wait.  The policy is
+// parameterizable so Binding, ICE checks, TURN Allocate, and other usages can each
 // supply their own timing.
 //
 // RetxState is driven by the caller's clock: arm() at transaction start, on_timeout(now)
@@ -25,14 +25,16 @@ using Clock = std::chrono::steady_clock;
 using TimePoint = Clock::time_point;
 using Duration = Clock::duration;
 
-// Retransmission policy.  Defaults follow RFC 8489 §7.2.1.
+// Retransmission policy.  Defaults follow RFC 8489 §6.2.1.
 struct RetxPolicy {
     Duration rto{std::chrono::milliseconds(500)};
-    std::size_t max_retrans{16};
+    std::size_t max_retrans{6};  // Rc - 1; the initial request is sent by the caller.
     double backoff_factor{2.0};
-    // Optional wall cap on total elapsed time; if unset, give up after max_retrans
-    // retransmissions.  Set this to impose a hard deadline (e.g. ICE Tr).
+    // Optional wall cap on total elapsed time, in addition to the request limit.
+    // After max_retrans retransmissions, wait final_wait_multiplier times RTO.
+    // Set max_total_time to impose a hard deadline (e.g. ICE Tr).
     std::optional<Duration> max_total_time{};
+    double final_wait_multiplier{16.0};  // Rm; independent of exponential backoff.
 
     [[nodiscard]] constexpr Duration interval(std::size_t retrans_count) const noexcept {
         auto mul = 1.0;
@@ -60,7 +62,8 @@ public:
 
     void arm(TimePoint start) noexcept {
         start_ = start;
-        next_ = start + policy_.rto;
+        next_ = start + (policy_.max_retrans == 0 ? final_wait() : policy_.rto);
+        cap_deadline();
         count_ = 0;
         given_up_ = false;
     }
@@ -74,7 +77,8 @@ public:
             next_.reset();
             return false;
         }
-        next_ = *next_ + policy_.interval(count_);
+        next_ = now + (count_ == policy_.max_retrans ? final_wait() : policy_.interval(count_));
+        cap_deadline();
         return true;
     }
 
@@ -89,10 +93,15 @@ public:
 
 private:
     [[nodiscard]] bool limit_reached(TimePoint now) const noexcept {
-        if (policy_.max_total_time) {
-            return now - start_ >= *policy_.max_total_time;
-        }
-        return count_ > policy_.max_retrans;
+        return count_ > policy_.max_retrans ||
+               (policy_.max_total_time && now - start_ >= *policy_.max_total_time);
+    }
+    [[nodiscard]] Duration final_wait() const noexcept {
+        return std::chrono::duration_cast<Duration>(policy_.rto * policy_.final_wait_multiplier);
+    }
+    void cap_deadline() noexcept {
+        if (policy_.max_total_time && *next_ > start_ + *policy_.max_total_time)
+            next_ = start_ + *policy_.max_total_time;
     }
 
     RetxPolicy policy_;

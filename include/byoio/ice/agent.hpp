@@ -364,7 +364,6 @@ private:
         nominated_pair_.clear();
         nominating_.clear();
         pending_nomination_.clear();
-        nominated_component_.clear();
         started_ = false;
         paced_ = false;
         concluded_ = false;
@@ -465,8 +464,9 @@ private:
             }
             case CheckEvent::Kind::Error:
             case CheckEvent::Kind::Timeout: {
-                nominating_.erase(idx);
+                const bool nomination_failed = nominating_.erase(idx) != 0;
                 p.state = CandidatePairState::Failed;
+                if (nomination_failed) maybe_nominate(p.local.component);
                 break;
             }
         }
@@ -481,10 +481,14 @@ private:
 
     void maybe_nominate(std::uint16_t component) {
         if (role_ != IceRole::Controlling) return;
-        if (nominated_component_.count(component) != 0) return;
+        if (nominated_pair_.count(component) != 0) return;
+        // Pending nomination is separate from a successfully selected pair.
+        // Never dispatch two nominations for the same component concurrently.
+        for (const auto idx : nominating_) {
+            if (checklist_.pair(idx).local.component == component) return;
+        }
         auto idx = checklist_.best_valid_pair(component);
         if (!idx) return;
-        nominated_component_.insert(component);
         begin_check(*idx, /*use_candidate=*/true);
     }
 
@@ -594,7 +598,7 @@ private:
         cmd.tiebreaker = cfg_.tiebreaker;
         cmd.use_candidate = false;
 
-        CheckTxn txn{RetxPolicy{.max_retrans = 0}};
+        CheckTxn txn{RetxPolicy{.max_retrans = 0, .final_wait_multiplier = 1.0}};
         (void)txn.handle_write(cmd);
         consent_checks_[component] = std::move(txn);
         drain_consent_transaction(component);
@@ -764,7 +768,6 @@ private:
     std::unordered_set<std::size_t> nominating_;  // pairs with an in-flight nomination check
     std::unordered_set<std::size_t>
         pending_nomination_;  // controlled side: nominate once succeeded
-    std::unordered_set<std::uint16_t> nominated_component_;  // controlling side: don't re-nominate
     std::unordered_map<std::uint16_t, std::size_t> nominated_pair_;   // component -> pair index
     std::unordered_map<std::uint16_t, CheckTxn> consent_checks_;      // in-flight consent check
     std::unordered_map<std::uint16_t, TimePoint> consent_next_send_;  // next scheduled send
