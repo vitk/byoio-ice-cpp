@@ -314,7 +314,7 @@ TEST_SUITE("StunClientTransaction: SHA256 HMAC uses the MD5-derived key (no nego
     TEST_CASE("a response signed with HMAC-SHA256 over the MD5 ha1 is accepted") {
         RealClient::now() = TimePoint{};
         RealClient tc;
-        (void)tc.handle_write(make_cmd("alice", "secret", "example.org"));
+        (void)tc.handle_write(make_cmd("alice", "secret"));
         auto out = tc.poll_write();
         REQUIRE(out.has_value());
         const auto txn = txn_of(to_span(out->bytes));
@@ -344,7 +344,7 @@ TEST_SUITE("StunClientTransaction: SHA256 HMAC uses the MD5-derived key (no nego
     TEST_CASE("a response signed with HMAC-SHA256 over the wrong key is rejected") {
         RealClient::now() = TimePoint{};
         RealClient tc;
-        (void)tc.handle_write(make_cmd("alice", "secret", "example.org"));
+        (void)tc.handle_write(make_cmd("alice", "secret"));
         auto out = tc.poll_write();
         REQUIRE(out.has_value());
         const auto txn = txn_of(to_span(out->bytes));
@@ -543,5 +543,101 @@ TEST_CASE("default Binding transaction fails at the RFC UDP deadline") {
     auto event = h.poll_event();
     REQUIRE(event);
     CHECK(event->kind == StunClientEvent::Kind::Timeout);
+    CHECK_FALSE(h.tc.poll_write());
+}
+
+TEST_CASE("unchanged credentials on 401 stop retries; fresh 438 challenges are bounded") {
+    TestAccess::set_now(TimePoint{});
+    Harness h(make_cmd("alice", "secret"));
+    auto packet = h.drain_one();
+    h.deliver(
+        make_error(txn_of(to_span(packet.bytes)), 401, "Unauthenticated", "example.org", "nonce0"));
+    packet = h.drain_one();
+    SUBCASE("another 401 changing only nonce fails") {
+        h.deliver(make_error(txn_of(to_span(packet.bytes)), 401, "Unauthenticated", "example.org",
+                             "nonce1"));
+    }
+    SUBCASE("438 renewal is allowed but cannot reset retries forever") {
+        for (int i = 1; i <= 2; ++i) {
+            h.deliver(make_error(txn_of(to_span(packet.bytes)), 438, "Stale Nonce", "example.org",
+                                 "nonce" + std::to_string(i)));
+            packet = h.drain_one();
+        }
+        h.deliver(
+            make_error(txn_of(to_span(packet.bytes)), 438, "Stale Nonce", "example.org", "nonce3"));
+    }
+    CHECK_FALSE(h.tc.poll_write());
+    CHECK_FALSE(h.tc.poll_timeout());
+    auto error = h.poll_event();
+    REQUIRE(error);
+    CHECK(error->kind == StunClientEvent::Kind::Error);
+    CHECK(error->error.category == ErrorCategory::Auth);
+}
+
+TEST_CASE("a completed transaction ignores duplicate terminal responses and timers") {
+    TestAccess::set_now(TimePoint{});
+    Harness h(make_cmd("alice", "secret"));
+    auto request = h.drain_one();
+    h.deliver(make_error(txn_of(to_span(request.bytes)), 401, "Unauthenticated", "example.org",
+                         "nonce0"));
+    request = h.drain_one();
+    const auto error =
+        make_error(txn_of(to_span(request.bytes)), 401, "Unauthenticated", "example.org", "nonce1");
+    h.deliver(error);
+    REQUIRE(h.poll_event());
+    h.deliver(error);
+    REQUIRE(h.tc.handle_timeout(TimePoint{} + std::chrono::hours(1)));
+    CHECK_FALSE(h.poll_event());
+    CHECK_FALSE(h.tc.poll_write());
+    // An explicit new command starts a fresh operation and budget.
+    REQUIRE(h.tc.handle_write(make_cmd("alice", "secret")));
+    CHECK(h.tc.poll_write().has_value());
+}
+
+TEST_CASE("signed nonce challenges are verified while unsigned renewal remains supported") {
+    using RealClient = StunClientTransaction<byoio::crypto::OpenSSLCrypto>;
+    RealClient::now() = TimePoint{};
+    RealClient client;
+    REQUIRE(client.handle_write(make_cmd("alice", "secret")));
+    auto first = client.poll_write();
+    REQUIRE(first);
+    REQUIRE(client.handle_read({server, make_error(txn_of(to_span(first->bytes)), 401,
+                                                   "Unauthenticated", "example.org", "nonce0")}));
+    auto signed_request = client.poll_write();
+    REQUIRE(signed_request);
+    auto response = make_error(txn_of(to_span(signed_request->bytes)), 438, "Stale Nonce",
+                               "example.org", "nonce1");
+    byoio::crypto::OpenSSLCrypto crypto;
+    auto key = long_term_key_md5("alice", "example.org", "secret", crypto);
+    bool valid = true;
+    SUBCASE("valid integrity on a 438 permits renewal") {}
+    SUBCASE("bad integrity on a 438 is discarded") {
+        key[0] ^= std::byte{1};
+        valid = false;
+    }
+    REQUIRE(add_message_integrity(response, to_span(key), crypto));
+    REQUIRE(client.handle_read({server, response}));
+    CHECK(client.poll_write().has_value() == valid);
+    CHECK_FALSE(client.poll_event());
+    CHECK(client.poll_timeout().has_value());
+}
+
+TEST_CASE("438 may retry an opaque nonce value again but remains bounded") {
+    TestAccess::set_now(TimePoint{});
+    Harness h(make_cmd("alice", "secret"));
+    auto packet = h.drain_one();
+    h.deliver(make_error(txn_of(to_span(packet.bytes)), 401, "Unauthenticated", "example.org",
+                         "same-nonce"));
+    packet = h.drain_one();
+    for (int i = 0; i < 2; ++i) {
+        h.deliver(make_error(txn_of(to_span(packet.bytes)), 438, "Stale Nonce", "example.org",
+                             "same-nonce"));
+        packet = h.drain_one();
+    }
+    h.deliver(
+        make_error(txn_of(to_span(packet.bytes)), 438, "Stale Nonce", "example.org", "same-nonce"));
+    auto result = h.poll_event();
+    REQUIRE(result);
+    CHECK(result->error.category == ErrorCategory::Auth);
     CHECK_FALSE(h.tc.poll_write());
 }

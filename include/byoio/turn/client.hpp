@@ -351,6 +351,9 @@ private:
         // response to this specific request must be re-authenticated with
         // the same key before being trusted (RFC 8489 §9.2.5).
         bool signed_request = false;
+        std::size_t auth_rounds = 0;
+        std::string auth_realm;
+        Bytes request_key;  // Immutable key for this transaction, not global credential state.
         // For CreatePermission/ChannelBind/Send the peer/channel to correlate responses.
         TransportAddress peer;
         std::uint16_t channel = 0;
@@ -423,11 +426,15 @@ private:
         }
         Bytes encoded = byoio::turn::encode(m);
         if (!creds_.nonce.empty()) {
-            if (auto r = add_message_integrity(encoded, current_key(), crypto_provider_); !r)
+            p.request_key = current_key();
+            if (auto r = add_message_integrity(encoded, to_span(p.request_key), crypto_provider_);
+                !r)
                 return r.error();
         }
         p.encoded = encoded;
         p.signed_request = !creds_.nonce.empty();
+        p.auth_realm = p.signed_request ? creds_.realm : "";
+        if (!p.signed_request) p.request_key.clear();
         p.retx.arm(now());
         enqueue_outbound(encoded);
         return {};
@@ -596,8 +603,10 @@ private:
         // Unsigned 400 responses are discarded on both transports.
         // 401/438 challenge responses are exempt.
         if (p.signed_request) {
-            const bool exempt_challenge =
-                msg.cls == MsgClass::Error && is_challenge_code(peek_error_code(msg));
+            const bool exempt_challenge = msg.cls == MsgClass::Error &&
+                                          is_challenge_code(peek_error_code(msg)) &&
+                                          !has_attr(msg, kAttrMessageIntegrity) &&
+                                          !has_attr(msg, kAttrMessageIntegritySha256);
             if (!exempt_challenge) {
                 // RFC 8489 §9.2.5 (TURN always uses long-term credentials, RFC
                 // 8656 §5): accept either MESSAGE-INTEGRITY or
@@ -605,17 +614,17 @@ private:
                 // algorithm the request used. The HMAC function and the
                 // password-key-derivation algorithm are independent axes
                 // (§9.2.2): absent PASSWORD-ALGORITHM negotiation (not
-                // implemented here), the key is always current_key() (the MD5
+                // implemented here), the key is the saved request key (the MD5
                 // ha1), regardless of which integrity attribute the response
                 // uses to carry the MAC.
                 bool verified = false;
                 if (has_attr(msg, kAttrMessageIntegritySha256)) {
-                    auto v = verify_message_integrity_sha256(raw, to_span(current_key()),
+                    auto v = verify_message_integrity_sha256(raw, to_span(p.request_key),
                                                              crypto_provider_);
                     verified = v && v.value();
                 } else {
                     auto v =
-                        verify_message_integrity(raw, to_span(current_key()), crypto_provider_);
+                        verify_message_integrity(raw, to_span(p.request_key), crypto_provider_);
                     verified = v && v.value();
                 }
                 if (!verified) {
@@ -800,29 +809,41 @@ private:
 
     // 401 Unauthenticated: learn realm+nonce, recompute ha1, re-issue.
     result<void, Error> handle_401(Pending& p, const TurnMessage& msg) {
-        for (const auto& a : msg.attrs) {
-            if (a.type == kAttrRealm) {
-                if (const auto* sv = std::get_if<AttrValue>(&a.value)) {
-                    if (const auto* t = std::get_if<byoio::stun::TextAttr>(sv)) creds_.realm = t->s;
-                }
-            } else if (a.type == kAttrNonce) {
-                if (const auto* sv = std::get_if<AttrValue>(&a.value)) {
-                    if (const auto* t = std::get_if<byoio::stun::TextAttr>(sv)) creds_.nonce = t->s;
-                }
-            }
-        }
-        return reissue(p);
+        return handle_challenge(p, msg, 401);
     }
-
-    // 438 Stale Nonce: refresh nonce, re-issue.
     result<void, Error> handle_438(Pending& p, const TurnMessage& msg) {
+        return handle_challenge(p, msg, 438);
+    }
+    result<void, Error> handle_challenge(Pending& p, const TurnMessage& msg, std::uint16_t code) {
+        std::string realm, nonce;
         for (const auto& a : msg.attrs) {
-            if (a.type == kAttrNonce) {
-                if (const auto* sv = std::get_if<AttrValue>(&a.value)) {
-                    if (const auto* t = std::get_if<byoio::stun::TextAttr>(sv)) creds_.nonce = t->s;
+            if (const auto* value = std::get_if<AttrValue>(&a.value)) {
+                if (const auto* text = std::get_if<byoio::stun::TextAttr>(value)) {
+                    if (a.type == kAttrRealm) realm = text->s;
+                    if (a.type == kAttrNonce) nonce = text->s;
                 }
             }
         }
+        if (creds_.username.empty() || creds_.password.empty() ||
+            !byoio::stun::retry_authentication_challenge(code, p.auth_realm, realm, nonce,
+                                                         p.auth_rounds)) {
+            if (p.method == kMethodAllocate) state_ = State::Idle;
+            if (state_ == State::Deleting) state_ = State::Allocated;
+            auto event = TurnClientEvent{};
+            event.kind = p.method == kMethodCreatePermission
+                             ? TurnClientEvent::Kind::PermissionError
+                             : TurnClientEvent::Kind::Error;
+            event.peer = p.peer;
+            event.channel = p.channel;
+            event.error =
+                Error{ErrorCategory::Auth, code, "invalid or repeated authentication challenge"};
+            emit(std::move(event));
+            return {};
+        }
+        ++p.auth_rounds;
+        p.auth_realm = realm;
+        creds_.realm = std::move(realm);
+        creds_.nonce = std::move(nonce);
         return reissue(p);
     }
 
@@ -849,7 +870,8 @@ private:
         replace_text_attr(m, kAttrNonce, creds_.nonce);
         p.txn_id = new_id;
         Bytes encoded = byoio::turn::encode(m);
-        if (auto r = add_message_integrity(encoded, current_key(), crypto_provider_); !r)
+        p.request_key = current_key();
+        if (auto r = add_message_integrity(encoded, to_span(p.request_key), crypto_provider_); !r)
             return r.error();
         p.encoded = encoded;
         p.signed_request = true;  // reissue() always runs post-challenge, with a nonce in hand

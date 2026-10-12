@@ -22,6 +22,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -40,6 +41,7 @@
 #include "byoio/stun/codec.hpp"
 #include "byoio/stun/integrity.hpp"
 #include "byoio/stun/message.hpp"
+#include "byoio/stun/nonce.hpp"
 #include "byoio/stun/retx.hpp"
 
 namespace byoio::stun {
@@ -110,7 +112,10 @@ public:
     using time_type = TimePoint;
 
     StunServerAgent() = default;
-    explicit StunServerAgent(CredentialPolicy* creds) : creds_(creds) {}
+    explicit StunServerAgent(CredentialPolicy* creds, std::string realm = "example.org")
+        : creds_(creds), default_realm_(std::move(realm)) {
+        if (default_realm_.empty()) throw std::invalid_argument("empty authentication realm");
+    }
 
     result<void, Error> handle_read(ServerDatagram dg) {
         if (!is_stun(to_span(dg.data))) return {};
@@ -238,7 +243,8 @@ private:
         if (!username || !has_attr(req, kAttrRealm) || !has_attr(req, kAttrNonce)) {
             return send_error(req, src, 400, "Bad Request");
         }
-        auto key = creds_->long_term_key(*username, realm_of(req));
+        if (realm_of(req) != default_realm_) return send_error(req, src, 401, "Unauthenticated");
+        auto key = creds_->long_term_key(*username, default_realm_);
         if (!key) {
             return send_error(req, src, 401, "Unauthenticated");
         }
@@ -247,6 +253,9 @@ private:
         if (!verified || !verified.value()) {
             return send_error(req, src, 401, "Unauthenticated");
         }
+        const auto nonce = text_attr(req, kAttrNonce);
+        if (!nonce || !nonces_.valid(*nonce, src, now(), crypto_))
+            return send_error(req, src, 438, "Stale Nonce");
         return std::nullopt;
     }
 
@@ -261,7 +270,7 @@ private:
     }
 
     result<void, Error> send_response(const StunMessage& req, TransportAddress src,
-                                      const StunMessage& resp) {
+                                      const StunMessage& resp, bool sign = true) {
         Bytes enc = encode(resp);
         // RFC 8489 §9.2.4's final paragraph: a response MUST use
         // MESSAGE-INTEGRITY-SHA256 unless the request was processed as though
@@ -275,12 +284,12 @@ private:
         // something to mirror here).
         const bool has_integrity =
             has_attr(req, kAttrMessageIntegritySha256) || has_attr(req, kAttrMessageIntegrity);
-        if (has_integrity && creds_) {
+        if (sign && has_integrity && creds_ && realm_of(req) == default_realm_) {
             // Long-term: key = ha1 for the username+realm from the request.
             for (const auto& a : req.attrs) {
                 if (a.type == kAttrUsername) {
                     if (const auto* t = std::get_if<TextAttr>(&a.value)) {
-                        auto key = creds_->long_term_key(t->s, realm_of(req));
+                        auto key = creds_->long_term_key(t->s, default_realm_);
                         if (key) {
                             (void)add_message_integrity(enc, to_span(*key), crypto_);
                         }
@@ -302,10 +311,10 @@ private:
         resp.cls = MsgClass::Error;
         resp.txn_id = req.txn_id;
         resp.attrs.push_back({kAttrErrorCode, ErrorCode{code, std::string{reason}}});
-        if (code == 401) {
+        if (code == 401 || code == 438) {
             // Unauthenticated: challenge with REALM + NONCE.
-            resp.attrs.push_back({kAttrRealm, TextAttr{realm_of(req)}});
-            resp.attrs.push_back({kAttrNonce, TextAttr{nonce_}});
+            resp.attrs.push_back({kAttrRealm, TextAttr{default_realm_}});
+            resp.attrs.push_back({kAttrNonce, TextAttr{nonces_.issue(src, now(), crypto_)}});
         }
         if (code == 420) {
             // Unknown Attribute: list the unknown comprehension-required attrs.
@@ -317,7 +326,7 @@ private:
             }
             resp.attrs.push_back({kAttrUnknownAttributes, std::move(ua)});
         }
-        return send_response(req, src, resp);
+        return send_response(req, src, resp, code != 401);
     }
 
     // Extract the REALM from a request (or use the server's default).
@@ -378,7 +387,7 @@ private:
 
     CredentialPolicy* creds_ = nullptr;
     std::string default_realm_{"example.org"};
-    std::string nonce_{"nonce-abc"};
+    ServerNonces<CP> nonces_;
     // Keyed by (source, txn id), not txn id alone -- see send_response()/
     // handle_read() for why.
     std::map<std::pair<TransportAddress, TxnId>, CacheEntry> txn_cache_;
