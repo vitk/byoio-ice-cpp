@@ -134,8 +134,8 @@ Candidate make_candidate(CandidateType type, TransportAddress addr, TransportAdd
                          std::uint16_t component, std::string foundation) {
     Candidate c;
     c.type = type;
-    c.address = std::move(addr);
-    c.base = std::move(base);
+    c.address = addr;
+    c.base = base;
     c.component = component;
     c.foundation = std::move(foundation);
     c.priority = compute_priority(type, 65535, component);

@@ -40,6 +40,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <functional>
 #include <optional>
 #include <string>
@@ -318,7 +319,7 @@ std::optional<std::string> find_nice_agent() {
         const std::size_t colon = path.find(':', start);
         const std::string dir =
             colon == std::string::npos ? path.substr(start) : path.substr(start, colon - start);
-        const std::string candidate = dir.empty() ? "sdp-example" : dir + "/sdp-example";
+        std::string candidate = dir.empty() ? "sdp-example" : dir + "/sdp-example";
         if (::access(candidate.c_str(), X_OK) == 0) return candidate;
         if (colon == std::string::npos) break;
         start = colon + 1;
@@ -328,7 +329,7 @@ std::optional<std::string> find_nice_agent() {
 
 }  // namespace
 
-int main() {
+int main() try {
     auto agent_bin = find_nice_agent();
     if (!agent_bin) {
         return skip(
@@ -482,4 +483,6 @@ int main() {
 
     std::printf("ice-nice-interop PASS: converged with libnice's sdp-example\n");
     return 0;
+} catch (const std::exception& error) {
+    return fail(error.what());
 }

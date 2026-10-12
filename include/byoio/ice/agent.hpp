@@ -294,7 +294,7 @@ public:
     }
     std::optional<IceAgentEvent> poll_read() {
         if (events_.empty()) return std::nullopt;
-        auto e = std::move(events_.front());
+        auto e = events_.front();
         events_.pop_front();
         return e;
     }

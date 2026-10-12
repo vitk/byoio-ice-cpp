@@ -127,7 +127,7 @@ private:
         else if (e != SSL_ERROR_WANT_READ && e != SSL_ERROR_WANT_WRITE)
             state_ = State::Failed;
     }
-    static constexpr std::size_t capacity = 256 * 1024;
+    static constexpr std::size_t capacity = std::size_t{256} * 1024;
     SSL* ssl_ = nullptr;
     State state_ = State::Handshaking;
 };

@@ -17,6 +17,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <exception>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -59,7 +60,7 @@ Candidate gather_host_candidate(UdpSocket& sock, std::uint16_t component) {
 
 }  // namespace
 
-int main() {
+int main() try {
     const TransportAddress any4 = TransportAddress::ipv4({127, 0, 0, 1}, 0);
 
     UdpSocket alice_sock;
@@ -184,4 +185,6 @@ int main() {
 
     std::printf("ice-echo PASS: both agents completed ICE over loopback\n");
     return 0;
+} catch (const std::exception& error) {
+    return fail(error.what());
 }

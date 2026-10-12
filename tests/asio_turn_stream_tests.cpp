@@ -99,7 +99,7 @@ struct Stream {
     }
     void queue(Bytes bytes) { must(plain.push(std::move(bytes))); }
     void flush() {
-        if (ended && !(tls && tls->state() == TlsStream::State::Closed)) return;
+        if (ended && (!tls || tls->state() != TlsStream::State::Closed)) return;
         if (tls) {
             tls->handshake();
             for (int i = 0; i < 128 && !plain.front().empty(); ++i) {

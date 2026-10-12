@@ -71,7 +71,8 @@ private:
 // Retains unsent tails when a stream accepts only part of an outbound frame.
 class StreamWriteQueue {
 public:
-    explicit StreamWriteQueue(std::size_t capacity = 1024 * 1024) : capacity_(capacity) {}
+    explicit StreamWriteQueue(std::size_t capacity = std::size_t{1024} * 1024)
+        : capacity_(capacity) {}
     core::result<void, core::Error> push(core::Bytes bytes) {
         if (bytes.size() > capacity_ - size_)
             return core::Error{core::ErrorCategory::Buffer, 0, "stream queue full"};

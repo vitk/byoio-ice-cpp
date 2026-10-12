@@ -619,9 +619,9 @@ private:
                     verified = v && v.value();
                 }
                 if (!verified) {
-                    if (reliable_ && !(msg.cls == MsgClass::Error && peek_error_code(msg) == 400 &&
-                                       !has_attr(msg, kAttrMessageIntegrity) &&
-                                       !has_attr(msg, kAttrMessageIntegritySha256))) {
+                    if (reliable_ && (msg.cls != MsgClass::Error || peek_error_code(msg) != 400 ||
+                                      has_attr(msg, kAttrMessageIntegrity) ||
+                                      has_attr(msg, kAttrMessageIntegritySha256))) {
                         TurnClientEvent ev{};
                         ev.kind = TurnClientEvent::Kind::Error;
                         ev.peer = p.peer;

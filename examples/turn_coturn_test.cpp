@@ -28,6 +28,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -228,7 +229,7 @@ TurnClientCmd make_cmd(TurnClientCmd::Kind kind, TransportAddress peer = {},
 
 }  // namespace
 
-int main() {
+int main() try {
     const auto cfg = read_cfg();
     const TransportAddress server = resolve(cfg.host, cfg.port, Family::IPv4);
 
@@ -356,4 +357,6 @@ int main() {
     std::printf("turn-coturn-test PASS: full TURN lifecycle in %lld ms\n",
                 static_cast<long long>(elapsed.count()));
     return 0;
+} catch (const std::exception& error) {
+    return fail(error.what());
 }

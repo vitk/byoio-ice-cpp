@@ -169,9 +169,13 @@ TEST_CASE(
     CHECK(a.write(to_span(one)) == 1);
     CHECK(b->read().bytes == Bytes(2, std::byte{7}));
     SimStreamSocket moved(std::move(a));
+    // The socket API guarantees Closed state after move.
+    // NOLINTNEXTLINE(bugprone-use-after-move)
     CHECK(a.state() == StreamState::Closed);
     SimStreamSocket assigned(net);
     assigned = std::move(moved);
+    // The socket API guarantees Closed state after move.
+    // NOLINTNEXTLINE(bugprone-use-after-move)
     CHECK(moved.state() == StreamState::Closed);
     assigned.close();
     CHECK(b->read().kind == StreamRead::Kind::Eof);
@@ -244,4 +248,33 @@ TEST_CASE(
         return Error{ErrorCategory::Invalid, 1};
     }));
     CHECK_FALSE(callback.feed({}, [](ByteSpan) -> result<void, Error> { return {}; }));
+}
+TEST_CASE("listener cleanup handles pending connections after peer shutdown") {
+    SimStreamNetwork net;
+    SimStreamSocket listener(net), client(net);
+    listener.bind(addr);
+    listener.listen();
+    client.connect(addr);
+    SUBCASE("peer reset before accept") {
+        client.reset();
+    }
+    SUBCASE("peer half-close before accept") {
+        client.shutdown_write();
+    }
+    SUBCASE("peer close before accept") {
+        client.close();
+    }
+    const bool peer_closed = client.state() == StreamState::Closed;
+    listener.close();
+    listener.close();
+    CHECK(listener.state() == StreamState::Closed);
+    if (peer_closed) {
+        CHECK(client.state() == StreamState::Closed);
+    } else {
+        CHECK(client.read().kind == StreamRead::Kind::Reset);
+    }
+    // The listener's binding must be released even when its pending peer reset.
+    SimStreamSocket replacement(net);
+    replacement.bind(addr);
+    replacement.listen();
 }
