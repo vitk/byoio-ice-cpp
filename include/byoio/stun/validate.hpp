@@ -1,0 +1,121 @@
+// byoio::stun — the shared client-side response-validation pipeline
+// (RFC 8489 §6.3 response processing + §9.2.5 response re-authentication).
+//
+// StunClientTransaction, TurnClient and ice::CheckClientTransaction all
+// receive responses the same way: classify, decode, match the transaction,
+// then decide whether the response may conclude it. That decision logic
+// used to exist as three hand-maintained copies and had already drifted
+// (§9.2.5's distinct integrity-violation outcome existed only in TurnClient;
+// FINGERPRINT verification and the long-term unsigned-success discard each
+// existed in a different subset). Everything after the transaction-id match
+// lives here now; the callers decode with their own codec (STUN vs TURN
+// attribute variants) and precompute the challenge-error bit with their own
+// ERROR-CODE peek.
+#pragma once
+
+#include "byoio/core/bytes.hpp"
+#include "byoio/core/result.hpp"
+#include "byoio/stun/attr.hpp"
+#include "byoio/stun/integrity.hpp"
+#include "byoio/stun/message.hpp"
+
+namespace byoio::stun {
+
+// Outcome of validating one candidate response datagram.
+enum class ResponseVerdict {
+    Accept,             // trustworthy: conclude the transaction with it
+    Discard,            // silently drop; the transaction stays pending
+    IntegrityViolated,  // §9.2.5: a signed request got an unverifiable
+                        // response -- distinct from a dead server
+};
+
+// Inputs to the shared pipeline. Defaults describe an unsigned Binding
+// transaction.
+struct ResponseCheck {
+    std::uint16_t request_method = kMethodBinding;   // method we asked about
+    std::uint16_t response_method = kMethodBinding;  // method of this response
+    MsgClass response_cls = MsgClass::Success;
+    // cls==Error && ERROR-CODE is 401/438 (the caller peeks with its own
+    // attr types): unsigned challenge responses are exempt from §9.2.5
+    // re-authentication (RFC 8489 §9.2.4).
+    bool is_challenge_error = false;
+    // Our request carried FINGERPRINT: per §6.3 the response must carry a
+    // correct one or be silently discarded.
+    bool require_fingerprint = false;
+    // Our request carried MESSAGE-INTEGRITY(-SHA256): per §9.2.5 the
+    // response must verify with the same key.
+    bool signed_request = false;
+    // Long-term credentials in play: accept either integrity attribute
+    // (§9.2.5), and never trust an unsigned Success (before the 401 dance
+    // completes there is no key to verify one with).
+    bool long_term = false;
+};
+
+namespace detail {
+inline bool raw_has_attr(ByteSpan msg, std::uint16_t type) {
+    return byoio::stun::detail::find_attr_value_offset(msg, type).has_value();
+}
+}  // namespace detail
+
+// Run the shared pipeline over one raw response datagram. `request_key` is
+// the key the request was signed with (empty when unsigned); it is only
+// consulted when check.signed_request is set. Never returns an error for a
+// merely-malformed datagram -- those are plain Discards.
+template <class CP>
+[[nodiscard]] result<ResponseVerdict, Error> check_response(ByteSpan raw,
+                                                            const ResponseCheck& check,
+                                                            ByteSpan request_key,
+                                                            const CP& crypto) {
+    // RFC 8489 §6.3: only Success/Error responses can conclude a client
+    // transaction; a Request/Indication echoing our transaction id (forged,
+    // or a broken peer) must never cancel retransmission.
+    if (check.response_cls != MsgClass::Success && check.response_cls != MsgClass::Error) {
+        return ResponseVerdict::Discard;
+    }
+    // The response must answer the method we actually asked about, not
+    // whatever method the (possibly forged) datagram claims.
+    if (check.response_method != check.request_method) {
+        return ResponseVerdict::Discard;
+    }
+    // RFC 8489 §6.3: "If the FINGERPRINT extension is being used, the agent
+    // checks that the FINGERPRINT attribute is present and contains the
+    // correct value. If any errors are detected, the message is silently
+    // discarded."
+    if (check.require_fingerprint) {
+        auto fp = verify_fingerprint(raw, crypto);
+        if (!fp || !fp.value()) return ResponseVerdict::Discard;
+    }
+    if (check.signed_request) {
+        // RFC 8489 §9.2.4: 401/438 challenges may be unsigned.
+        const bool exempt_challenge = check.is_challenge_error &&
+                                      !detail::raw_has_attr(raw, kAttrMessageIntegrity) &&
+                                      !detail::raw_has_attr(raw, kAttrMessageIntegritySha256);
+        if (!exempt_challenge) {
+            // RFC 8489 §9.2.5: the response must be re-authenticated with
+            // the same key. Long-term (STUN/TURN) responses may carry either
+            // integrity attribute regardless of which the request used; the
+            // HMAC function and the password-derivation algorithm are
+            // independent axes (§9.2.2). Short-term (ICE) responses must
+            // use MESSAGE-INTEGRITY exactly.
+            bool verified = false;
+            if (check.long_term && detail::raw_has_attr(raw, kAttrMessageIntegritySha256)) {
+                auto v = verify_message_integrity_sha256(raw, request_key, crypto);
+                verified = v && v.value();
+            } else {
+                auto v = verify_message_integrity(raw, request_key, crypto);
+                verified = v && v.value();
+            }
+            if (!verified) return ResponseVerdict::IntegrityViolated;
+        }
+    } else if (check.long_term && check.response_cls == MsgClass::Success) {
+        // Long-term Success responses are only trustworthy once the request
+        // could be signed: before the 401 challenge there is no realm, hence
+        // no key, so a (possibly spoofed) unsigned Allocate/Binding success
+        // is discarded. StunClientTransaction enforced this; unifying it here
+        // extends the same protection to TurnClient's first Allocate.
+        return ResponseVerdict::Discard;
+    }
+    return ResponseVerdict::Accept;
+}
+
+}  // namespace byoio::stun

@@ -15,10 +15,22 @@
 #include "byoio/stun/integrity.hpp"
 #include "byoio/stun/message.hpp"
 #include "byoio/stun/retx.hpp"
+#include "byoio/stun/validate.hpp"
 #include "doctest.h"
 
 using namespace byoio::core;
 using namespace byoio::stun;
+
+namespace {
+
+// The checked encoders return result<Bytes, Error>; every test-built message
+// is known-small, so unwrap once here.
+template <class T>
+T unwrap(byoio::core::result<T, byoio::core::Error> r) {
+    REQUIRE(r.has_value());
+    return std::move(r.value());
+}
+}  // namespace
 using byoio::crypto::OpenSSLCrypto;
 
 namespace {
@@ -142,7 +154,7 @@ TEST_SUITE("RFC 5769 conformance vectors") {
         REQUIRE(vf);
         CHECK(*vf);
         // Semantic round-trip (padding may differ, so compare decoded form).
-        const auto re = encode(m);
+        const auto re = unwrap(encode(m));
         auto r2 = decode(to_span(re));
         REQUIRE(r2);
         CHECK(same_message(m, r2.value()));
@@ -169,7 +181,7 @@ TEST_SUITE("RFC 5769 conformance vectors") {
         const auto key = short_term_key("VOkJxbRl1RmTxUk/WvJxBt");
         CHECK(*verify_message_integrity(to_span(buf), to_span(key), crypto));
         CHECK(*verify_fingerprint(to_span(buf), crypto));
-        const auto re = encode(m);
+        const auto re = unwrap(encode(m));
         CHECK(same_message(m, *decode(to_span(re))));
     }
 
@@ -230,7 +242,7 @@ TEST_SUITE("RFC 5769 conformance vectors") {
             TextAttr{"\xe3\x83\x9e\xe3\x83\x88\xe3\x83\xaa\xe3\x83\x83\xe3\x82\xaf\xe3\x82\xb9"}});
         msg.attrs.push_back(Attr{kAttrNonce, TextAttr{"f//499k954d6OL34oL9FSTvy64sA"}});
         msg.attrs.push_back(Attr{kAttrRealm, TextAttr{"example.org"}});
-        Bytes out = encode(msg);
+        Bytes out = unwrap(encode(msg));
         const auto key = long_term_key_md5(
             "\xe3\x83\x9e\xe3\x83\x88\xe3\x83\xaa\xe3\x83\x83\xe3\x82\xaf\xe3\x82\xb9",
             "example.org", "TheMatrIX", crypto);
@@ -278,7 +290,7 @@ TEST_SUITE("RFC 8489 Appendix B.1 (erratum-corrected)") {
         msg.attrs.push_back(Attr{kAttrNonce, TextAttr{std::string{kNonceB1}}});
         msg.attrs.push_back(Attr{kAttrRealm, TextAttr{"example.org"}});
         msg.attrs.push_back(Attr{kAttrPasswordAlgorithm, PwdAlgorithm{kPwdAlgSha256}});
-        Bytes out = encode(msg);
+        Bytes out = unwrap(encode(msg));
         const auto key = long_term_key_sha256(kUsername, "example.org", "TheMatrIX", crypto);
         REQUIRE(add_message_integrity_sha256(out, to_span(key), crypto, 32));
         const auto expected = from_hex(kVec8489B1);
@@ -298,7 +310,7 @@ TEST_SUITE("MESSAGE-INTEGRITY-SHA256 and USERHASH (RFC 8489)") {
         msg.attrs.push_back(Attr{kAttrUserhash, Userhash{uh}});
         msg.attrs.push_back(Attr{kAttrRealm, TextAttr{"example.org"}});
         msg.attrs.push_back(Attr{kAttrNonce, TextAttr{"abc123nonce"}});
-        Bytes out = encode(msg);
+        Bytes out = unwrap(encode(msg));
         const auto key = long_term_key_sha256("alice", "example.org", "secret", crypto);
         REQUIRE(add_message_integrity_sha256(out, to_span(key), crypto, 32));
         // Verify decodes and integrity checks out.
@@ -317,7 +329,7 @@ Bytes minimal_stun() {
     StunMessage m;
     m.method = kMethodBinding;
     m.cls = MsgClass::Request;
-    return encode(m);
+    return unwrap(encode(m));
 }
 
 // Build a STUN Binding request carrying one attribute with a raw (possibly
@@ -472,7 +484,7 @@ TEST_SUITE("integrity boundary (RFC 8489 §9: ignore attrs after MESSAGE-INTEGRI
         const TransportAddress real = TransportAddress::ipv4({192, 0, 2, 1}, 1000);
         const TransportAddress injected = TransportAddress::ipv4({6, 6, 6, 6}, 6666);
         m.attrs.push_back({kAttrXorMappedAddress, XorMappedAddr{real}});
-        Bytes bytes = encode(m);
+        Bytes bytes = unwrap(encode(m));
         const auto key = short_term_key("secret");
         REQUIRE(add_message_integrity(bytes, to_span(key), crypto));
 
@@ -482,7 +494,7 @@ TEST_SUITE("integrity boundary (RFC 8489 §9: ignore attrs after MESSAGE-INTEGRI
         StunMessage suffix;
         suffix.txn_id = m.txn_id;
         suffix.attrs.push_back({kAttrXorMappedAddress, XorMappedAddr{injected}});
-        const auto tail = encode(suffix);
+        const auto tail = unwrap(encode(suffix));
         bytes.insert(bytes.end(), tail.begin() + 20, tail.end());
         REQUIRE(add_fingerprint(bytes, crypto));
 
@@ -505,7 +517,7 @@ TEST_SUITE("integrity boundary (RFC 8489 §9: ignore attrs after MESSAGE-INTEGRI
         StunMessage m;
         m.method = kMethodBinding;
         m.cls = MsgClass::Request;
-        Bytes bytes = encode(m);
+        Bytes bytes = unwrap(encode(m));
         const auto key = short_term_key("secret");
         REQUIRE(add_message_integrity(bytes, to_span(key), crypto));
         REQUIRE(add_message_integrity_sha256(bytes, to_span(key), crypto));
@@ -529,14 +541,14 @@ TEST_SUITE("integrity boundary (RFC 8489 §9: ignore attrs after MESSAGE-INTEGRI
         StunMessage m;
         m.method = kMethodBinding;
         m.cls = MsgClass::Request;
-        Bytes bytes = encode(m);
+        Bytes bytes = unwrap(encode(m));
         const auto key = short_term_key("secret");
         REQUIRE(add_message_integrity_sha256(bytes, to_span(key), crypto));
 
         StunMessage suffix;
         suffix.txn_id = m.txn_id;
         suffix.attrs.push_back({kAttrUsername, TextAttr{"injected"}});
-        const auto tail = encode(suffix);
+        const auto tail = unwrap(encode(suffix));
         bytes.insert(bytes.end(), tail.begin() + 20, tail.end());
         REQUIRE(add_fingerprint(bytes, crypto));
 
@@ -557,7 +569,7 @@ TEST_SUITE("integrity boundary (RFC 8489 §9: ignore attrs after MESSAGE-INTEGRI
         m.cls = MsgClass::Request;
         m.attrs.push_back({kAttrUsername, TextAttr{"alice"}});
         m.attrs.push_back({kAttrRealm, TextAttr{"example.org"}});
-        auto r = decode(to_span(encode(m)));
+        auto r = decode(to_span(unwrap(encode(m))));
         REQUIRE(r);
         CHECK(r.value().attrs.size() == 2);
     }
@@ -669,7 +681,7 @@ TEST_SUITE("attribute round-trips") {
         StunMessage m;
         m.method = kMethodBinding;
         m.attrs.push_back(Attr{kAttrErrorCode, ErrorCode{401, "Unauthorized"}});
-        const auto b = encode(m);
+        const auto b = unwrap(encode(m));
         auto r = decode(to_span(b));
         REQUIRE(r);
         const auto& e = std::get<ErrorCode>(r.value().attrs[0].value);
@@ -683,7 +695,7 @@ TEST_SUITE("attribute round-trips") {
             Attr{kAttrMappedAddress, MappedAddr{TransportAddress::ipv4({198, 51, 100, 7}, 3478)}});
         m.attrs.push_back(
             Attr{kAttrAlternateServer, MappedAddr{TransportAddress::ipv4({203, 0, 113, 1}, 3478)}});
-        const auto b = encode(m);
+        const auto b = unwrap(encode(m));
         auto r = decode(to_span(b));
         REQUIRE(r);
         CHECK(std::get<MappedAddr>(r.value().attrs[0].value).addr ==
@@ -700,7 +712,7 @@ TEST_SUITE("attribute round-trips") {
             PwdAlgorithms{{{kPwdAlgMd5, {}}, {kPwdAlgSha256, Bytes{std::byte{1}, std::byte{2}}}}}});
         m.attrs.push_back(
             Attr{0xC057, RawAttr{Bytes{std::byte{0xAA}, std::byte{0xBB}, std::byte{0xCC}}}});
-        const auto b = encode(m);
+        const auto b = unwrap(encode(m));
         auto r = decode(to_span(b));
         REQUIRE(r);
         const auto& ua = std::get<UnknownAttrs>(r.value().attrs[0].value);
@@ -743,7 +755,7 @@ TEST_SUITE("attribute round-trips") {
         m.attrs.push_back(
             Attr{kAttrPasswordAlgorithms,
                  PwdAlgorithms{{{1, Bytes{std::byte{0x01}, std::byte{0x02}, std::byte{0x03}}}}}});
-        const auto enc = encode(m);
+        const auto enc = unwrap(encode(m));
         REQUIRE(enc.size() >= 32);
         const auto* p = as_u8(enc.data()) + 20;
         CHECK(load_be16(p) == kAttrPasswordAlgorithms);
@@ -782,4 +794,158 @@ TEST_CASE("UDP deadline cap is scheduled even before first retransmit") {
     CHECK(*state.next_deadline() == TimePoint{} + std::chrono::milliseconds(10));
     CHECK_FALSE(state.on_timeout(*state.next_deadline()));
     CHECK(state.given_up());
+}
+
+TEST_SUITE("shared response validator (stun/validate.hpp)") {
+    namespace {
+    // Build a Binding success response, optionally integrity-protected with
+    // `key` and/or fingerprinted, all with the real crypto.
+    byoio::core::Bytes validator_response(
+        std::optional<byoio::core::Bytes> key, bool fingerprint,
+        byoio::stun::MsgClass cls = byoio::stun::MsgClass::Success,
+        std::uint16_t method = byoio::stun::kMethodBinding) {
+        OpenSSLCrypto crypto;
+        byoio::stun::StunMessage m;
+        m.method = method;
+        m.cls = cls;
+        m.attrs.push_back(Attr{byoio::stun::kAttrXorMappedAddress,
+                               XorMappedAddr{TransportAddress::ipv4({192, 0, 2, 1}, 1)}});
+        auto enc = unwrap(byoio::stun::encode(m));
+        if (key) REQUIRE(byoio::stun::add_message_integrity(enc, to_span(*key), crypto));
+        if (fingerprint) REQUIRE(byoio::stun::add_fingerprint(enc, crypto));
+        return enc;
+    }
+    byoio::core::Bytes validator_error(std::uint16_t code) {
+        byoio::stun::StunMessage m;
+        m.method = byoio::stun::kMethodBinding;
+        m.cls = byoio::stun::MsgClass::Error;
+        m.attrs.push_back(Attr{byoio::stun::kAttrErrorCode, ErrorCode{code, "x"}});
+        return unwrap(byoio::stun::encode(m));
+    }
+    }  // namespace
+
+    TEST_CASE("accepts a matching unsigned short-term success") {
+        OpenSSLCrypto crypto;
+        byoio::stun::ResponseCheck c;
+        auto v = byoio::stun::check_response(to_span(validator_response(std::nullopt, false)), c,
+                                             {}, crypto);
+        REQUIRE(v);
+        CHECK(v.value() == byoio::stun::ResponseVerdict::Accept);
+    }
+
+    TEST_CASE("discards a Request-class datagram and a wrong-method response") {
+        OpenSSLCrypto crypto;
+        byoio::stun::ResponseCheck c;
+        c.response_cls = byoio::stun::MsgClass::Request;
+        auto v = byoio::stun::check_response(to_span(validator_response(std::nullopt, false)), c,
+                                             {}, crypto);
+        REQUIRE(v);
+        CHECK(v.value() == byoio::stun::ResponseVerdict::Discard);
+
+        byoio::stun::ResponseCheck c2;
+        c2.response_method = 0x0008;  // not what we asked
+        auto v2 = byoio::stun::check_response(
+            to_span(
+                validator_response(std::nullopt, false, byoio::stun::MsgClass::Success, 0x0008)),
+            c2, {}, crypto);
+        REQUIRE(v2);
+        CHECK(v2.value() == byoio::stun::ResponseVerdict::Discard);
+    }
+
+    TEST_CASE("discards an absent or corrupt FINGERPRINT when the extension is used") {
+        OpenSSLCrypto crypto;
+        byoio::stun::ResponseCheck c;
+        c.require_fingerprint = true;
+        auto v = byoio::stun::check_response(to_span(validator_response(std::nullopt, false)), c,
+                                             {}, crypto);
+        REQUIRE(v);
+        CHECK(v.value() == byoio::stun::ResponseVerdict::Discard);
+
+        auto corrupt = validator_response(std::nullopt, true);
+        corrupt[corrupt.size() - 1] ^= std::byte{0xFF};
+        auto v2 = byoio::stun::check_response(to_span(corrupt), c, {}, crypto);
+        REQUIRE(v2);
+        CHECK(v2.value() == byoio::stun::ResponseVerdict::Discard);
+
+        auto ok = byoio::stun::check_response(to_span(validator_response(std::nullopt, true)), c,
+                                              {}, crypto);
+        REQUIRE(ok);
+        CHECK(ok.value() == byoio::stun::ResponseVerdict::Accept);
+    }
+
+    TEST_CASE("signed request: verified response accepts, bad/missing MAC violates") {
+        OpenSSLCrypto crypto;
+        const auto key = byoio::stun::short_term_key("secret");
+        byoio::stun::ResponseCheck c;
+        c.signed_request = true;
+        auto ok = byoio::stun::check_response(to_span(validator_response(key, false)), c,
+                                              to_span(key), crypto);
+        REQUIRE(ok);
+        CHECK(ok.value() == byoio::stun::ResponseVerdict::Accept);
+
+        // Wrong key signed the response.
+        const auto wrong = byoio::stun::short_term_key("attacker");
+        auto bad = byoio::stun::check_response(to_span(validator_response(wrong, false)), c,
+                                               to_span(key), crypto);
+        REQUIRE(bad);
+        CHECK(bad.value() == byoio::stun::ResponseVerdict::IntegrityViolated);
+
+        // No MAC at all.
+        auto none = byoio::stun::check_response(to_span(validator_response(std::nullopt, false)), c,
+                                                to_span(key), crypto);
+        REQUIRE(none);
+        CHECK(none.value() == byoio::stun::ResponseVerdict::IntegrityViolated);
+    }
+
+    TEST_CASE("unsigned 401/438 challenges stay exempt from re-authentication") {
+        OpenSSLCrypto crypto;
+        const auto key = byoio::stun::short_term_key("secret");
+        byoio::stun::ResponseCheck c;
+        c.signed_request = true;
+        c.is_challenge_error = true;
+        c.response_cls = byoio::stun::MsgClass::Error;
+        auto v =
+            byoio::stun::check_response(to_span(validator_error(401)), c, to_span(key), crypto);
+        REQUIRE(v);
+        CHECK(v.value() == byoio::stun::ResponseVerdict::Accept);
+    }
+
+    TEST_CASE("long-term: an unsigned Success is never trusted before the 401 dance") {
+        OpenSSLCrypto crypto;
+        byoio::stun::ResponseCheck c;
+        c.long_term = true;
+        c.signed_request = false;
+        auto v = byoio::stun::check_response(to_span(validator_response(std::nullopt, false)), c,
+                                             {}, crypto);
+        REQUIRE(v);
+        CHECK(v.value() == byoio::stun::ResponseVerdict::Discard);
+    }
+}
+
+TEST_SUITE("encoder 16-bit length limits") {
+    TEST_CASE("attribute values and bodies over 65535 bytes fail instead of truncating") {
+        StunMessage m;
+        m.method = kMethodBinding;
+        m.attrs.push_back(Attr{0xC057, RawAttr{Bytes(70000, std::byte{0x00})}});
+        auto r = encode(m);
+        REQUIRE(!r);
+        CHECK(r.error().message.value_or("").find("65535") != std::string::npos);
+
+        // Body overflow with two individually-valid attributes.
+        StunMessage m2;
+        m2.method = kMethodBinding;
+        m2.attrs.push_back(Attr{0xC057, RawAttr{Bytes(40000, std::byte{0x00})}});
+        m2.attrs.push_back(Attr{0xC058, RawAttr{Bytes(40000, std::byte{0x00})}});
+        auto r2 = encode(m2);
+        REQUIRE(!r2);
+        CHECK(r2.error().message.value_or("").find("body") != std::string::npos);
+
+        // A large-but-legal single attribute still encodes.
+        StunMessage m3;
+        m3.method = kMethodBinding;
+        m3.attrs.push_back(Attr{0xC057, RawAttr{Bytes(60000, std::byte{0x00})}});
+        auto r3 = encode(m3);
+        REQUIRE(r3);
+        CHECK(r3.value().size() == 20 + 4 + 60000);
+    }
 }

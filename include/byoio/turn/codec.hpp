@@ -70,28 +70,15 @@ inline result<TurnMessage, Error> decode(ByteSpan buf) {
 // TURN-specific attributes are encoded by encode_turn_attr_value.  Attribute order
 // is preserved; integrity/fingerprint values are written as stored (use the add_*
 // helpers in byoio/stun/integrity.hpp to compute them for new messages).
-inline Bytes encode(const TurnMessage& msg) {
-    Writer w;
-    w.write_be16(encode_type(msg.method, msg.cls));
-    w.write_be16(0);  // length placeholder
-    w.write_be32(kMagicCookie);
-    w.write_bytes(ByteSpan{msg.txn_id.data(), msg.txn_id.size()});
-
-    for (const auto& a : msg.attrs) {
-        Writer vw;
-        (void)encode_turn_attr_value(vw, a.type, a.value, msg.txn_id);
-        const auto& vbytes = vw.bytes();
-        w.write_be16(a.type);
-        w.write_be16(static_cast<std::uint16_t>(vbytes.size()));
-        w.write_bytes(ByteSpan{vbytes.data(), vbytes.size()});
-        const std::size_t pad = (4u - (vbytes.size() % 4u)) % 4u;
-        if (pad) w.write_zeros(pad);
-    }
-
-    Bytes out = std::move(w).buffer();
-    const std::uint16_t len = static_cast<std::uint16_t>(out.size() - kStunHeaderLen);
-    byoio::core::store_be16(byoio::core::as_u8(out.data()) + 2, len);
-    return out;
+// Uses byoio::stun's shared frame writer, which fails (rather than silently
+// truncating a 16-bit length field) when an attribute value or the message
+// body exceeds 65535 bytes.
+inline result<Bytes, Error> encode(const TurnMessage& msg) {
+    return byoio::stun::detail::encode_frame(
+        msg.method, msg.cls, msg.txn_id, msg.attrs,
+        [](Writer& w, std::uint16_t type, const TurnAttrValue& v, const TxnId& txn) {
+            return encode_turn_attr_value(w, type, v, txn);
+        });
 }
 
 // ---- ChannelData message (not STUN-formatted; RFC 8656 §12.4) ----
@@ -143,7 +130,12 @@ inline result<ChannelData, Error> decode_channel_data(ByteSpan buf) {
     return cd;
 }
 
-inline Bytes encode_channel_data(const ChannelData& cd) {
+// Fails when the data exceeds 65535 bytes (the Length field is 16-bit and
+// would otherwise silently wrap into a corrupt frame).
+inline result<Bytes, Error> encode_channel_data(const ChannelData& cd) {
+    if (cd.data.size() > 0xFFFFu) {
+        return Error{ErrorCategory::Buffer, 0, "ChannelData exceeds 65535 bytes"};
+    }
     Writer w;
     w.write_be16(cd.channel);
     w.write_be16(static_cast<std::uint16_t>(cd.data.size()));

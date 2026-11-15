@@ -77,7 +77,9 @@ template <class CP>
         m.attrs.push_back(Attr{kAttrIceControlled, IceControlled{tiebreaker}});
     }
     if (use_candidate) m.attrs.push_back(Attr{kAttrUseCandidate, UseCandidate{}});
-    Bytes encoded = encode(m);
+    auto encoded_r = encode(m);
+    if (!encoded_r) return encoded_r.error();
+    Bytes encoded = std::move(encoded_r.value());
     if (auto r = add_message_integrity(encoded, to_span(short_term_key(peer.pwd)), crypto); !r) {
         return r.error();
     }
@@ -171,7 +173,9 @@ template <class CP>
     m.cls = MsgClass::Success;
     m.txn_id = txn_id;
     m.attrs.push_back(Attr{kAttrXorMappedAddress, XorMappedAddr{mapped}});
-    Bytes encoded = encode(m);
+    auto encoded_r = encode(m);
+    if (!encoded_r) return encoded_r.error();
+    Bytes encoded = std::move(encoded_r.value());
     if (auto r = add_message_integrity(encoded, to_span(short_term_key(local_pwd)), crypto); !r) {
         return r.error();
     }
@@ -192,7 +196,9 @@ template <class CP>
     m.cls = MsgClass::Error;
     m.txn_id = txn_id;
     m.attrs.push_back(Attr{kAttrErrorCode, ErrorCode{kErrRoleConflict, "Role Conflict"}});
-    Bytes encoded = encode(m);
+    auto encoded_r = encode(m);
+    if (!encoded_r) return encoded_r.error();
+    Bytes encoded = std::move(encoded_r.value());
     if (auto r = add_message_integrity(encoded, to_span(short_term_key(local_pwd)), crypto); !r) {
         return r.error();
     }

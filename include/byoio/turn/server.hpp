@@ -240,8 +240,7 @@ public:
     result<void, Error> handle_timeout(TimePoint now) {
         expire_cache(now);
         expire_allocations(now);
-        expire_pending_allocates(now);
-        return {};
+        return expire_pending_allocates(now);
     }
 
     std::optional<TurnServerOutbound> poll_write() {
@@ -835,8 +834,8 @@ private:
         resp.attrs.push_back({kAttrXorRelayedAddress, TurnAttrValue{XorRelayedAddress{relayed}}});
         resp.attrs.push_back(make_xor_mapped(client));
         resp.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{pa.lifetime}}});
-        finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp,
-                        pa.request_key);
+        return finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp,
+                               pa.request_key);
         return {};
     }
 
@@ -852,8 +851,8 @@ private:
         resp.cls = MsgClass::Error;
         resp.txn_id = pa.txn_id;
         resp.attrs.push_back(make_error_code(kErrInsufficientCapacity, "Insufficient Capacity"));
-        finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp,
-                        pa.request_key);
+        return finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp,
+                               pa.request_key);
         return {};
     }
 
@@ -866,8 +865,10 @@ private:
                     if (binding.peer == peer) {
                         ChannelData cd;
                         cd.channel = ch;
-                        cd.data = data;
-                        outbound_.push_back({client, encode_channel_data(cd)});
+                        cd.data = std::move(data);
+                        auto enc = encode_channel_data(cd);
+                        if (!enc) return enc.error();
+                        outbound_.push_back({client, std::move(enc.value())});
                         return {};
                     }
                 }
@@ -879,7 +880,9 @@ private:
                     ind.txn_id = new_txn();
                     ind.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{peer}}});
                     ind.attrs.push_back({kAttrData, TurnAttrValue{Data{data}}});
-                    outbound_.push_back({client, byoio::turn::encode(ind)});
+                    auto enc = byoio::turn::encode(ind);
+                    if (!enc) return enc.error();
+                    outbound_.push_back({client, std::move(enc.value())});
                 }
                 return {};
             }
@@ -902,7 +905,9 @@ private:
                 ind.txn_id = new_txn();
                 ind.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{peer}}});
                 ind.attrs.push_back({kAttrIcmp, TurnAttrValue{icmp}});
-                outbound_.push_back({client, byoio::turn::encode(ind)});
+                auto enc = byoio::turn::encode(ind);
+                if (!enc) return enc.error();
+                outbound_.push_back({client, std::move(enc.value())});
                 return {};
             }
         }
@@ -932,7 +937,7 @@ private:
     // with 508 after pending_allocate_ttl_: without this the entry would
     // 437-lock the client's 5-tuple, silently swallow retransmissions and
     // count against the allocation quota forever.
-    void expire_pending_allocates(TimePoint now) {
+    result<void, Error> expire_pending_allocates(TimePoint now) {
         for (auto it = pending_allocates_.begin(); it != pending_allocates_.end();) {
             if (now < it->second.created_at + pending_allocate_ttl_) {
                 ++it;
@@ -948,9 +953,10 @@ private:
             resp.txn_id = pa.txn_id;
             resp.attrs.push_back(
                 make_error_code(kErrInsufficientCapacity, "Insufficient Capacity"));
-            finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp,
-                            pa.request_key);
+            return finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp,
+                                   pa.request_key);
         }
+        return {};
     }
 
     void expire_allocations(TimePoint now) {
@@ -984,19 +990,22 @@ private:
 
     // ---- response building ----
 
-    void send_response(const TurnMessage& req, TransportAddress src, const TurnMessage& resp,
-                       bool sign = true) {
-        finish_response(src, req.txn_id, sign && req_had_integrity(req),
-                        text_attr(req, kAttrUsername), text_attr(req, kAttrRealm), resp,
-                        std::nullopt, req_had_fingerprint(req));
+    result<void, Error> send_response(const TurnMessage& req, TransportAddress src,
+                                      const TurnMessage& resp, bool sign = true) {
+        return finish_response(src, req.txn_id, sign && req_had_integrity(req),
+                               text_attr(req, kAttrUsername), text_attr(req, kAttrRealm), resp,
+                               std::nullopt, req_had_fingerprint(req));
     }
 
-    void finish_response(TransportAddress to, const TxnId& txn, bool had_integrity,
-                         const std::optional<std::string>& username,
-                         const std::optional<std::string>& realm, const TurnMessage& resp,
-                         const std::optional<Bytes>& request_key = std::nullopt,
-                         bool had_fingerprint = false) {
-        Bytes enc = byoio::turn::encode(resp);
+    result<void, Error> finish_response(TransportAddress to, const TxnId& txn, bool had_integrity,
+                                        const std::optional<std::string>& username,
+                                        const std::optional<std::string>& realm,
+                                        const TurnMessage& resp,
+                                        const std::optional<Bytes>& request_key = std::nullopt,
+                                        bool had_fingerprint = false) {
+        auto enc_r = byoio::turn::encode(resp);
+        if (!enc_r) return enc_r.error();
+        Bytes enc = std::move(enc_r.value());
         // RFC 8489 §9.2.4's final paragraph (inherited via RFC 8656 §5): a
         // response MUST use MESSAGE-INTEGRITY-SHA256 unless the request was
         // processed as though PASSWORD-ALGORITHM was MD5 (neither
@@ -1030,6 +1039,7 @@ private:
             cache_response({to, txn}, {enc, now() + cache_ttl_});
         }
         outbound_.push_back({to, std::move(enc)});
+        return {};
     }
 
     result<void, Error> send_error(const TurnMessage& req, TransportAddress src, std::uint16_t code,

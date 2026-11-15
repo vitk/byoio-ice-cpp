@@ -25,6 +25,17 @@ using namespace byoio::turn;
 
 namespace {
 
+// The checked encoders return result<Bytes, Error>; every test-built message
+// is known-small, so unwrap once here.
+template <class T>
+T unwrap(byoio::core::result<T, byoio::core::Error> r) {
+    REQUIRE(r.has_value());
+    return std::move(r.value());
+}
+}  // namespace
+
+namespace {
+
 int hexval(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -136,7 +147,7 @@ Bytes make_alloc_success(TxnId txn, TransportAddress relayed, TransportAddress s
     m.attrs.push_back({kAttrXorRelayedAddress, TurnAttrValue{XorRelayedAddress{relayed}}});
     m.attrs.push_back(shared_attr(kAttrXorMappedAddress, AttrValue{XorMappedAddr{srflx}}));
     m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{lifetime}}});
-    return byoio::turn::encode(m);
+    return unwrap(byoio::turn::encode(m));
 }
 
 // Build a canned error response with the given transaction id and error code.
@@ -153,7 +164,7 @@ Bytes make_error(TxnId txn, std::uint16_t method, std::uint16_t code, std::strin
     if (!nonce.empty()) {
         m.attrs.push_back(shared_attr(kAttrNonce, AttrValue{TextAttr{nonce}}));
     }
-    return byoio::turn::encode(m);
+    return unwrap(byoio::turn::encode(m));
 }
 
 // Build a canned CreatePermission success response (no attrs).
@@ -162,7 +173,7 @@ Bytes make_createperm_success(TxnId txn) {
     m.method = kMethodCreatePermission;
     m.cls = MsgClass::Success;
     m.txn_id = txn;
-    return byoio::turn::encode(m);
+    return unwrap(byoio::turn::encode(m));
 }
 
 // Build a canned ChannelBind success response.
@@ -171,7 +182,7 @@ Bytes make_channelbind_success(TxnId txn) {
     m.method = kMethodChannelBind;
     m.cls = MsgClass::Success;
     m.txn_id = txn;
-    return byoio::turn::encode(m);
+    return unwrap(byoio::turn::encode(m));
 }
 
 // Build a canned Data indication.
@@ -182,7 +193,7 @@ Bytes make_data_indication(TxnId txn, TransportAddress peer, Bytes data) {
     m.txn_id = txn;
     m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{peer}}});
     m.attrs.push_back({kAttrData, TurnAttrValue{Data{data}}});
-    return byoio::turn::encode(m);
+    return unwrap(byoio::turn::encode(m));
 }
 
 // Build canned ChannelData bytes.
@@ -190,7 +201,7 @@ Bytes make_channel_data(std::uint16_t channel, Bytes data) {
     ChannelData cd;
     cd.channel = channel;
     cd.data = std::move(data);
-    return byoio::turn::encode_channel_data(cd);
+    return unwrap(byoio::turn::encode_channel_data(cd));
 }
 
 // Extract the transaction id from a STUN-formatted request (for correlating responses).
@@ -219,6 +230,27 @@ Bytes sign_sha256(Bytes enc) {
     return enc;
 }
 
+// Complete the full 401 dance + signed Allocate success: the client ends up
+// Allocated and every subsequent request it sends is signed, so canned
+// responses to those must be sign()-wrapped (RFC 8489 §9.2.5 discards an
+// unsigned response to a signed request -- and an unsigned Success even to
+// the first, unsigned request).
+TxnId allocate_ok(Harness& h, std::uint32_t lifetime = 600,
+                  TransportAddress relayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000),
+                  TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853)) {
+    h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+    const auto out = h.drain_one();
+    const auto txn = txn_of(to_span(out.bytes));
+    h.deliver(make_error(txn, kMethodAllocate, 401, "Unauthenticated", "example.org", "nonce123"));
+    const auto out2 = h.drain_one();
+    const auto txn2 = txn_of(to_span(out2.bytes));
+    h.deliver(sign(make_alloc_success(txn2, relayed, srflx, lifetime)));
+    const auto ev = h.poll_event();
+    REQUIRE(ev.has_value());
+    REQUIRE(ev->kind == TurnClientEvent::Kind::Allocated);
+    return txn2;
+}
+
 // Does the TURN message carry an attribute of this type?
 bool has_attr(const TurnMessage& m, std::uint16_t type) {
     for (const auto& a : m.attrs)
@@ -242,13 +274,17 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
     TEST_CASE("Allocate success emits Allocated with relayed/srflx/lifetime") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;
-        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
-        const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
-
+        // Long-term flow: unsigned Allocate -> 401 challenge -> signed
+        // re-issue -> signed success (an unsigned success is discarded per
+        // RFC 8489 §9.2.5).
         TransportAddress relayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
         TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
-        h.deliver(make_alloc_success(txn, relayed, srflx, 600));
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        const auto out = h.drain_one();
+        h.deliver(make_error(txn_of(to_span(out.bytes)), kMethodAllocate, 401, "Unauthenticated",
+                             "example.org", "nonce123"));
+        const auto out2 = h.drain_one();
+        h.deliver(sign(make_alloc_success(txn_of(to_span(out2.bytes)), relayed, srflx, 600)));
 
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
@@ -326,7 +362,7 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         m.attrs.push_back(shared_attr(kAttrErrorCode, AttrValue{ErrorCode{300, "Try Alternate"}}));
         m.attrs.push_back(
             shared_attr(byoio::stun::kAttrAlternateServer, AttrValue{MappedAddr{alt}}));
-        h.deliver(byoio::turn::encode(m));
+        h.deliver(unwrap(byoio::turn::encode(m)));
 
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
@@ -360,13 +396,40 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         // A 403 (e.g. coturn rejecting a loopback peer, or an authz denial) is
         // not 401/438/300, so it falls through to the generic Error branch.  The
         // REASON-PHRASE from the ERROR-CODE attribute must be carried through.
-        h.deliver(make_error(txn, kMethodAllocate, 403, "Forbidden IP"));
+        h.deliver(sign(make_error(txn, kMethodAllocate, 403, "Forbidden IP")));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
         CHECK(ev->kind == TurnClientEvent::Kind::Error);
         CHECK(ev->error.code == 403);
         CHECK(ev->error.message.value_or("") == "Forbidden IP");
         CHECK(!h.tc.allocated());
+    }
+
+    // RFC 8489 §9.2.5 (via the shared validator): with long-term
+    // credentials in play, an unsigned Success is never trusted -- the
+    // pre-401 Allocate has no key to verify one with. The hand-rolled
+    // pipeline used to accept it (a spoofable relayed-address oracle).
+    TEST_CASE("an unsigned Allocate success is discarded before the 401 dance") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        const auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+        h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
+                                     TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600));
+        CHECK(!h.poll_event().has_value());
+        CHECK(!h.tc.allocated());
+
+        // The dance still completes normally afterwards.
+        h.deliver(
+            make_error(txn, kMethodAllocate, 401, "Unauthenticated", "example.org", "nonce123"));
+        const auto out2 = h.drain_one();
+        h.deliver(sign(make_alloc_success(txn_of(to_span(out2.bytes)),
+                                          TransportAddress::ipv4({198, 51, 100, 50}, 50000),
+                                          TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600)));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::Allocated);
     }
 
     // Regression: a terminal Allocate error used to leave state_ ==
@@ -378,7 +441,7 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         h.send(make_cmd(TurnClientCmd::Kind::Allocate));
         const auto out = h.drain_one();
         const auto txn = txn_of(to_span(out.bytes));
-        h.deliver(make_error(txn, kMethodAllocate, 403, "Forbidden IP"));
+        h.deliver(sign(make_error(txn, kMethodAllocate, 403, "Forbidden IP")));
         (void)h.poll_event();  // Error
 
         // The retry must be accepted and produce a fresh Allocate request.
@@ -395,24 +458,19 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
     TEST_CASE("Refresh success updates lifetime and emits AllocationRefreshed") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;
-        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
-        const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
-        h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
-                                     TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600));
-        (void)h.poll_event();  // Allocated
+        allocate_ok(h, 600);
 
         h.send(make_cmd(TurnClientCmd::Kind::Refresh));
         const auto out2 = h.drain_one();
         const auto txn2 = txn_of(to_span(out2.bytes));
-        h.deliver([&] {
+        h.deliver(sign([&] {
             TurnMessage m;
             m.method = kMethodRefresh;
             m.cls = MsgClass::Success;
             m.txn_id = txn2;
             m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{1800}}});
-            return byoio::turn::encode(m);
-        }());
+            return unwrap(byoio::turn::encode(m));
+        }()));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
         CHECK(ev->kind == TurnClientEvent::Kind::AllocationRefreshed);
@@ -422,24 +480,19 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
     TEST_CASE("Delete (Refresh LIFETIME=0) emits AllocationClosed") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;
-        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
-        const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
-        h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
-                                     TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600));
-        (void)h.poll_event();  // Allocated
+        allocate_ok(h, 600);
 
         h.send(make_cmd(TurnClientCmd::Kind::Delete));
         const auto out2 = h.drain_one();
         const auto txn2 = txn_of(to_span(out2.bytes));
-        h.deliver([&] {
+        h.deliver(sign([&] {
             TurnMessage m;
             m.method = kMethodRefresh;
             m.cls = MsgClass::Success;
             m.txn_id = txn2;
             m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{0}}});
-            return byoio::turn::encode(m);
-        }());
+            return unwrap(byoio::turn::encode(m));
+        }()));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
         CHECK(ev->kind == TurnClientEvent::Kind::AllocationClosed);
@@ -455,17 +508,12 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
     TEST_CASE("Delete answered by 437 emits AllocationClosed, not a wedge") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;
-        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
-        const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
-        h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
-                                     TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600));
-        (void)h.poll_event();  // Allocated
+        allocate_ok(h, 600);
 
         h.send(make_cmd(TurnClientCmd::Kind::Delete));
         const auto out2 = h.drain_one();
         const auto txn2 = txn_of(to_span(out2.bytes));
-        h.deliver(make_error(txn2, kMethodRefresh, 437, "Allocation Mismatch"));
+        h.deliver(sign(make_error(txn2, kMethodRefresh, 437, "Allocation Mismatch")));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
         CHECK(ev->kind == TurnClientEvent::Kind::AllocationClosed);
@@ -477,17 +525,12 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
     TEST_CASE("437 on a non-delete Refresh closes the allocation") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;
-        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
-        const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
-        h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
-                                     TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600));
-        (void)h.poll_event();  // Allocated
+        allocate_ok(h, 600);
 
         h.send(make_cmd(TurnClientCmd::Kind::Refresh));
         const auto out2 = h.drain_one();
         const auto txn2 = txn_of(to_span(out2.bytes));
-        h.deliver(make_error(txn2, kMethodRefresh, 437, "Allocation Mismatch"));
+        h.deliver(sign(make_error(txn2, kMethodRefresh, 437, "Allocation Mismatch")));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
         CHECK(ev->kind == TurnClientEvent::Kind::Error);
@@ -511,18 +554,13 @@ TEST_SUITE("TurnClient sans-IO: permissions and channels") {
     TEST_CASE("CreatePermission success emits PermissionOk and arms refresh") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;
-        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
-        const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
-        h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
-                                     TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600));
-        (void)h.poll_event();  // Allocated
+        allocate_ok(h, 600);
 
         TransportAddress peer = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
         h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
         const auto out2 = h.drain_one();
         const auto txn2 = txn_of(to_span(out2.bytes));
-        h.deliver(make_createperm_success(txn2));
+        h.deliver(sign(make_createperm_success(txn2)));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
         CHECK(ev->kind == TurnClientEvent::Kind::PermissionOk);
@@ -532,18 +570,15 @@ TEST_SUITE("TurnClient sans-IO: permissions and channels") {
     TEST_CASE("CreatePermission 440 emits PermissionError") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;
-        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
-        const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
-        h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
-                                     TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600));
+        allocate_ok(h, 600);
         (void)h.poll_event();
 
         TransportAddress peer = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
         h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
         const auto out2 = h.drain_one();
         const auto txn2 = txn_of(to_span(out2.bytes));
-        h.deliver(make_error(txn2, kMethodCreatePermission, 440, "Address Family not Supported"));
+        h.deliver(
+            sign(make_error(txn2, kMethodCreatePermission, 440, "Address Family not Supported")));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
         CHECK(ev->kind == TurnClientEvent::Kind::PermissionError);
@@ -556,18 +591,14 @@ TEST_SUITE("TurnClient sans-IO: permissions and channels") {
     TEST_CASE("ChannelBind success emits ChannelBound and installs permission") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;
-        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
-        const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
-        h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
-                                     TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600));
+        allocate_ok(h, 600);
         (void)h.poll_event();
 
         TransportAddress peer = TransportAddress::ipv4({203, 0, 113, 50}, 5000);
         h.send(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, 0x4100));
         const auto out2 = h.drain_one();
         const auto txn2 = txn_of(to_span(out2.bytes));
-        h.deliver(make_channelbind_success(txn2));
+        h.deliver(sign(make_channelbind_success(txn2)));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
         CHECK(ev->kind == TurnClientEvent::Kind::ChannelBound);
@@ -580,11 +611,7 @@ TEST_SUITE("TurnClient sans-IO: data send and receive") {
     TEST_CASE("Send indication emits outbound bytes and no result") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;
-        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
-        const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
-        h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
-                                     TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600));
+        allocate_ok(h, 600);
         (void)h.poll_event();
 
         TransportAddress peer = TransportAddress::ipv4({203, 0, 113, 9}, 9000);
@@ -602,18 +629,14 @@ TEST_SUITE("TurnClient sans-IO: data send and receive") {
     TEST_CASE("ChannelData send emits ChannelData-formatted bytes") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;
-        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
-        const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
-        h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
-                                     TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600));
+        allocate_ok(h, 600);
         (void)h.poll_event();
 
         TransportAddress peer = TransportAddress::ipv4({203, 0, 113, 50}, 5000);
         h.send(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, 0x4100));
         const auto out2 = h.drain_one();
         const auto txn2 = txn_of(to_span(out2.bytes));
-        h.deliver(make_channelbind_success(txn2));
+        h.deliver(sign(make_channelbind_success(txn2)));
         (void)h.poll_event();  // ChannelBound
 
         h.send(make_cmd(TurnClientCmd::Kind::SendDataChannel, peer, 0x4100, from_hex("cafebabe")));
@@ -628,11 +651,7 @@ TEST_SUITE("TurnClient sans-IO: data send and receive") {
     TEST_CASE("Data indication from server emits DataFromPeer") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;
-        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
-        const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
-        h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
-                                     TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600));
+        allocate_ok(h, 600);
         (void)h.poll_event();
 
         // Server sends a Data indication (peer data arrived at the relayed address).
@@ -648,18 +667,14 @@ TEST_SUITE("TurnClient sans-IO: data send and receive") {
     TEST_CASE("ChannelData from server maps channel to peer and emits DataFromPeer") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;
-        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
-        const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
-        h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
-                                     TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600));
+        allocate_ok(h, 600);
         (void)h.poll_event();
 
         TransportAddress peer = TransportAddress::ipv4({203, 0, 113, 50}, 5000);
         h.send(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, 0x4100));
         const auto out2 = h.drain_one();
         const auto txn2 = txn_of(to_span(out2.bytes));
-        h.deliver(make_channelbind_success(txn2));
+        h.deliver(sign(make_channelbind_success(txn2)));
         (void)h.poll_event();
 
         h.deliver(make_channel_data(0x4100, from_hex("01020304")));
@@ -674,11 +689,7 @@ TEST_SUITE("TurnClient sans-IO: data send and receive") {
     TEST_CASE("ChannelData on unbound channel is silently discarded") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;
-        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
-        const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
-        h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
-                                     TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600));
+        allocate_ok(h, 600);
         (void)h.poll_event();
 
         h.deliver(make_channel_data(0x4FFF, from_hex("zz")));
@@ -702,18 +713,14 @@ TEST_SUITE("TurnClient sans-IO: retransmission and timers") {
     TEST_CASE("Permission refresh timer fires at 240s") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;
-        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
-        const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
-        h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
-                                     TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600));
+        allocate_ok(h, 600);
         (void)h.poll_event();
 
         TransportAddress peer = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
         h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
         const auto out2 = h.drain_one();
         const auto txn2 = txn_of(to_span(out2.bytes));
-        h.deliver(make_createperm_success(txn2));
+        h.deliver(sign(make_createperm_success(txn2)));
         (void)h.poll_event();
 
         // Advance 240s: permission refresh should fire.
@@ -727,11 +734,7 @@ TEST_SUITE("TurnClient sans-IO: retransmission and timers") {
     TEST_CASE("Allocation refresh timer fires at lifetime-60s") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;
-        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
-        const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
-        h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
-                                     TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600));
+        allocate_ok(h, 600);
         (void)h.poll_event();
 
         // Advance 540s (600-60): allocation refresh should fire.
@@ -745,11 +748,7 @@ TEST_SUITE("TurnClient sans-IO: retransmission and timers") {
     TEST_CASE("Allocation expiry emits AllocationClosed") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;
-        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
-        const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
-        h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
-                                     TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600));
+        allocate_ok(h, 600);
         (void)h.poll_event();
 
         h.advance(std::chrono::seconds(600));
@@ -794,20 +793,15 @@ TEST_SUITE("TurnClient sans-IO: 438 Stale Nonce and lifecycle edges") {
     TEST_CASE("Channel refresh timer fires at 540s") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;
-        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
-        const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
         // Grant a long allocation lifetime (3600s) so the allocation-refresh
         // timer (3540s) does not collide with the channel-refresh timer (540s).
-        h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
-                                     TransportAddress::ipv4({192, 0, 2, 1}, 32853), 3600));
-        (void)h.poll_event();
+        allocate_ok(h, 3600);
 
         TransportAddress peer = TransportAddress::ipv4({203, 0, 113, 50}, 5000);
         h.send(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, 0x4100));
         const auto out2 = h.drain_one();
         const auto txn2 = txn_of(to_span(out2.bytes));
-        h.deliver(make_channelbind_success(txn2));
+        h.deliver(sign(make_channelbind_success(txn2)));
         (void)h.poll_event();
 
         // Advance 540s (channel lifetime 600 - 60): channel refresh should fire.
@@ -890,12 +884,15 @@ TEST_SUITE("TurnClient sans-IO: 438 Stale Nonce and lifecycle edges") {
         Harness h;
         h.send(make_cmd(TurnClientCmd::Kind::Allocate));
         const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        h.deliver(make_error(txn_of(to_span(out.bytes)), kMethodAllocate, 401, "Unauthenticated",
+                             "example.org", "nonce123"));
+        const auto out2 = h.drain_one();
         // Grant 30s: refresh = 30 - min(60, 15) = 15s. The old fixed -60s
         // clamped to a zero delay, firing a Refresh transaction on every
         // timer tick (a refresh storm against short-lifetime servers).
-        h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
-                                     TransportAddress::ipv4({192, 0, 2, 1}, 32853), 30));
+        h.deliver(sign(make_alloc_success(txn_of(to_span(out2.bytes)),
+                                          TransportAddress::ipv4({198, 51, 100, 50}, 50000),
+                                          TransportAddress::ipv4({192, 0, 2, 1}, 32853), 30)));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
         CHECK(ev->kind == TurnClientEvent::Kind::Allocated);
@@ -956,14 +953,17 @@ TEST_SUITE("TurnClient sans-IO: response validation") {
         forged.method = kMethodAllocate;
         forged.cls = MsgClass::Request;
         forged.txn_id = txn;
-        h.deliver(byoio::turn::encode(forged));
+        h.deliver(unwrap(byoio::turn::encode(forged)));
 
         CHECK(!h.poll_event().has_value());
         CHECK(!h.tc.allocated());
 
-        TransportAddress relayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
-        TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
-        h.deliver(make_alloc_success(txn, relayed, srflx, 600));
+        h.deliver(
+            make_error(txn, kMethodAllocate, 401, "Unauthenticated", "example.org", "nonce123"));
+        const auto out2 = h.drain_one();
+        const auto txn2 = txn_of(to_span(out2.bytes));
+        h.deliver(sign(make_alloc_success(txn2, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
+                                          TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600)));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
         CHECK(ev->kind == TurnClientEvent::Kind::Allocated);
@@ -1003,13 +1003,16 @@ TEST_SUITE("TurnClient sans-IO: response validation") {
         const auto txn = txn_of(to_span(out.bytes));
 
         // A CreatePermission-success shape claiming our Allocate's txn id.
-        h.deliver(make_createperm_success(txn));
+        h.deliver(sign(make_createperm_success(txn)));
         CHECK(!h.poll_event().has_value());
         CHECK(!h.tc.allocated());
 
-        TransportAddress relayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
-        TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
-        h.deliver(make_alloc_success(txn, relayed, srflx, 600));
+        h.deliver(
+            make_error(txn, kMethodAllocate, 401, "Unauthenticated", "example.org", "nonce123"));
+        const auto out2 = h.drain_one();
+        const auto txn2 = txn_of(to_span(out2.bytes));
+        h.deliver(sign(make_alloc_success(txn2, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
+                                          TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600)));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
         CHECK(ev->kind == TurnClientEvent::Kind::Allocated);
@@ -1245,17 +1248,12 @@ TEST_CASE("one TURN challenge cannot change another transaction's verification k
 namespace {
 void allocate_for_expiry(Harness& h) {
     TurnClientTestAccess::set_now(TimePoint{});
-    h.send(make_cmd(TurnClientCmd::Kind::Allocate));
-    const auto request = h.drain_one();
-    h.deliver(make_alloc_success(txn_of(to_span(request.bytes)),
-                                 TransportAddress::ipv4({198, 51, 100, 50}, 50000),
-                                 TransportAddress::ipv4({192, 0, 2, 1}, 32853), 2400));
-    (void)h.poll_event();
+    allocate_ok(h, 2400);
 }
 void bind_for_expiry(Harness& h, TransportAddress peer, std::uint16_t channel) {
     h.send(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, channel));
     const auto request = h.drain_one();
-    h.deliver(make_channelbind_success(txn_of(to_span(request.bytes))));
+    h.deliver(sign(make_channelbind_success(txn_of(to_span(request.bytes)))));
     (void)h.poll_event();
 }
 }  // namespace
@@ -1266,12 +1264,12 @@ TEST_CASE("TURN permission expires once when automatic renewal fails") {
     const auto peer = TransportAddress::ipv4({203, 0, 113, 1}, 9000);
     h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
     const auto request = h.drain_one();
-    h.deliver(make_createperm_success(txn_of(to_span(request.bytes))));
+    h.deliver(sign(make_createperm_success(txn_of(to_span(request.bytes)))));
     (void)h.poll_event();
     h.advance(std::chrono::seconds(240));
     const auto renewal = h.drain_one();
-    h.deliver(
-        make_error(txn_of(to_span(renewal.bytes)), kMethodCreatePermission, 403, "Forbidden"));
+    h.deliver(sign(
+        make_error(txn_of(to_span(renewal.bytes)), kMethodCreatePermission, 403, "Forbidden")));
     (void)h.poll_event();
     REQUIRE(h.tc.poll_timeout().has_value());
     CHECK(*h.tc.poll_timeout() == TimePoint{} + std::chrono::seconds(300));

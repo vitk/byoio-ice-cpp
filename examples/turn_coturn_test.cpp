@@ -30,6 +30,7 @@
 #include <cstring>
 #include <exception>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 
@@ -43,6 +44,17 @@ using namespace byoio::core;
 using namespace byoio::stun;
 using namespace byoio::turn;
 using namespace byoio::transport;
+
+namespace {
+
+// The checked encoders return result<Bytes, Error>; every message built
+// here is known-small, so unwrap once (fail loudly on the impossible).
+template <class T>
+T unwrap(byoio::core::result<T, byoio::core::Error> r) {
+    if (!r) throw std::runtime_error(r.error().message.value_or("encode failed"));
+    return std::move(r.value());
+}
+}  // namespace
 
 namespace {
 
@@ -92,7 +104,7 @@ bool coturn_alive(const TransportAddress& addr) {
     StunMessage m;
     m.method = kMethodBinding;
     m.cls = MsgClass::Request;
-    Bytes req = encode(m);
+    Bytes req = unwrap(encode(m));
     sock.sendto(addr, to_span(req));
     if (!sock.wait_readable(std::chrono::seconds(2))) return false;
     return sock.recvfrom(2048).has_value();

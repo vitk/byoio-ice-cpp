@@ -271,7 +271,9 @@ private:
 
     result<void, Error> send_response(const StunMessage& req, TransportAddress src,
                                       const StunMessage& resp, bool sign = true) {
-        Bytes enc = encode(resp);
+        auto enc_r = encode(resp);
+        if (!enc_r) return enc_r.error();
+        Bytes enc = std::move(enc_r.value());
         // RFC 8489 §9.2.4's final paragraph: a response MUST use
         // MESSAGE-INTEGRITY-SHA256 unless the request was processed as though
         // PASSWORD-ALGORITHM was MD5 (because it contained neither

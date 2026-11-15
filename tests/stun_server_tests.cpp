@@ -25,6 +25,17 @@ using namespace byoio::stun;
 
 namespace {
 
+// The checked encoders return result<Bytes, Error>; every test-built message
+// is known-small, so unwrap once here.
+template <class T>
+T unwrap(byoio::core::result<T, byoio::core::Error> r) {
+    REQUIRE(r.has_value());
+    return std::move(r.value());
+}
+}  // namespace
+
+namespace {
+
 int hexval(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -89,7 +100,7 @@ Bytes make_binding_request(TxnId txn) {
     m.method = kMethodBinding;
     m.cls = MsgClass::Request;
     m.txn_id = txn;
-    return encode(m);
+    return unwrap(encode(m));
 }
 
 // Build a canned Binding request with an unknown comprehension-required attr.
@@ -101,7 +112,7 @@ Bytes make_binding_request_unknown_attr(TxnId txn, std::uint16_t attr_type) {
     Bytes val{std::byte{0x01}};
     RawAttr ra{std::move(val)};
     m.attrs.push_back({attr_type, std::move(ra)});
-    return encode(m);
+    return unwrap(encode(m));
 }
 
 // Decode an outbound response to verify its shape.
@@ -157,7 +168,7 @@ Bytes make_authed_binding_request(TxnId txn, std::string_view username, std::str
     m.attrs.push_back({kAttrUsername, TextAttr{std::string{username}}});
     m.attrs.push_back({kAttrRealm, TextAttr{std::string{realm}}});
     m.attrs.push_back({kAttrNonce, TextAttr{std::string{nonce}}});
-    Bytes enc = encode(m);
+    Bytes enc = unwrap(encode(m));
     byoio::crypto::OpenSSLCrypto crypto;
     auto key = long_term_key_md5(username, realm, password, crypto);
     (void)add_message_integrity(enc, to_span(key), crypto);
@@ -204,7 +215,7 @@ Bytes make_sha256_authed_binding_request(TxnId txn, std::string_view username,
     m.attrs.push_back({kAttrUsername, TextAttr{std::string{username}}});
     m.attrs.push_back({kAttrRealm, TextAttr{std::string{realm}}});
     m.attrs.push_back({kAttrNonce, TextAttr{std::string{nonce}}});
-    Bytes enc = encode(m);
+    Bytes enc = unwrap(encode(m));
     byoio::crypto::OpenSSLCrypto crypto;
     auto key = long_term_key_sha256(username, realm, password, crypto);
     (void)add_message_integrity_sha256(enc, to_span(key), crypto);
@@ -224,7 +235,7 @@ Bytes make_dual_integrity_binding_request(TxnId txn, std::string_view username,
     m.attrs.push_back({kAttrUsername, TextAttr{std::string{username}}});
     m.attrs.push_back({kAttrRealm, TextAttr{std::string{realm}}});
     m.attrs.push_back({kAttrNonce, TextAttr{std::string{nonce}}});
-    Bytes enc = encode(m);
+    Bytes enc = unwrap(encode(m));
     byoio::crypto::OpenSSLCrypto crypto;
     const auto key_md5 = long_term_key_md5(username, realm, password, crypto);
     (void)add_message_integrity(enc, to_span(key_md5), crypto);
@@ -318,7 +329,7 @@ TEST_SUITE("StunServerAgent: Binding") {
         m.method = 0x005;
         m.cls = MsgClass::Request;
         m.txn_id = txn;
-        h.deliver(client, encode(m));
+        h.deliver(client, unwrap(encode(m)));
 
         const auto out = h.drain_one();
         const auto resp = decode_response(to_span(out->bytes));
@@ -591,7 +602,7 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
         m.txn_id = txn;
         m.attrs.push_back({kAttrUsername, TextAttr{"alice"}});
         // Deliberately no REALM/NONCE.
-        Bytes enc = encode(m);
+        Bytes enc = unwrap(encode(m));
         byoio::crypto::OpenSSLCrypto crypto;
         auto key = long_term_key_md5("alice", "example.org", "secret", crypto);
         (void)add_message_integrity(enc, to_span(key), crypto);
@@ -740,7 +751,7 @@ TEST_CASE("long-term Binding performs a real anonymous challenge then authentica
     unprotected.cls = MsgClass::Success;
     unprotected.txn_id = decoded.value().txn_id;
     unprotected.attrs.push_back({kAttrXorMappedAddress, XorMappedAddr{client}});
-    REQUIRE(transaction.handle_read({endpoint, encode(unprotected)}));
+    REQUIRE(transaction.handle_read({endpoint, unwrap(encode(unprotected))}));
     CHECK_FALSE(transaction.poll_read());
     REQUIRE(binding.handle_read({client, probe->bytes}));
     auto challenge = binding.poll_write();

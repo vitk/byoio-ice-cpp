@@ -22,6 +22,17 @@ using namespace byoio::ice;
 
 namespace {
 
+// The checked encoders return result<Bytes, Error>; every test-built message
+// is known-small, so unwrap once here.
+template <class T>
+T unwrap(byoio::core::result<T, byoio::core::Error> r) {
+    REQUIRE(r.has_value());
+    return std::move(r.value());
+}
+}  // namespace
+
+namespace {
+
 using Agent = IceAgent<OpenSSLCrypto>;
 
 Candidate host_candidate(TransportAddress addr, std::uint16_t component) {
@@ -700,7 +711,7 @@ TEST_SUITE("IceAgent robustness to malformed/unexpected datagrams") {
         m.cls = MsgClass::Error;
         m.txn_id = decoded.value().txn_id;
         m.attrs.push_back(Attr{kAttrErrorCode, ErrorCode{400, "Bad Request"}});
-        Bytes encoded = encode(m);
+        Bytes encoded = unwrap(encode(m));
         OpenSSLCrypto crypto;
         // Alice signed her outgoing check with Bob's declared password
         // (cfg.remote.pwd); she must verify this response with that same key.
@@ -846,7 +857,7 @@ TEST_CASE("a role switch to Controlling on inbound glare nominates already-valid
     ok.cls = MsgClass::Success;
     ok.txn_id = decoded.value().txn_id;
     ok.attrs.push_back(Attr{kAttrXorMappedAddress, XorMappedAddr{alice_addr}});
-    Bytes ok_bytes = encode(ok);
+    Bytes ok_bytes = unwrap(encode(ok));
     REQUIRE(add_message_integrity(ok_bytes, to_span(short_term_key("bob-password")), crypto));
     REQUIRE(add_fingerprint(ok_bytes, crypto));
     REQUIRE(alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, ok_bytes}));

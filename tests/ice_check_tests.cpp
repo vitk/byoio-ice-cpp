@@ -16,6 +16,17 @@ using namespace byoio::stun;
 using namespace byoio::ice;
 
 namespace {
+
+// The checked encoders return result<Bytes, Error>; every test-built message
+// is known-small, so unwrap once here.
+template <class T>
+T unwrap(byoio::core::result<T, byoio::core::Error> r) {
+    REQUIRE(r.has_value());
+    return std::move(r.value());
+}
+}  // namespace
+
+namespace {
 TxnId make_txn(std::uint8_t seed) {
     TxnId t{};
     for (auto& b : t) b = std::byte{seed};
@@ -33,7 +44,7 @@ TEST_SUITE("ICE STUN attributes (RFC 8445 §7.1) encode/decode round-trip") {
         m.attrs.push_back(Attr{kAttrUseCandidate, UseCandidate{}});
         m.attrs.push_back(Attr{kAttrIceControlling, IceControlling{0x0123456789ABCDEFull}});
 
-        Bytes encoded = encode(m);
+        Bytes encoded = unwrap(encode(m));
         auto decoded = decode(to_span(encoded));
         REQUIRE(decoded);
         const auto& attrs = decoded.value().attrs;
@@ -49,7 +60,7 @@ TEST_SUITE("ICE STUN attributes (RFC 8445 §7.1) encode/decode round-trip") {
         m.cls = MsgClass::Request;
         m.txn_id = make_txn(0x22);
         m.attrs.push_back(Attr{kAttrIceControlled, IceControlled{0xFFFFFFFFFFFFFFFFull}});
-        auto decoded = decode(to_span(encode(m)));
+        auto decoded = decode(to_span(unwrap(encode(m))));
         REQUIRE(decoded);
         CHECK(std::get<IceControlled>(decoded.value().attrs[0].value).tiebreaker ==
               0xFFFFFFFFFFFFFFFFull);

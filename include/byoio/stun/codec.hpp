@@ -163,31 +163,64 @@ inline result<StunMessage, Error> decode(ByteSpan buf) {
     return msg;
 }
 
-// Serialize a StunMessage.  Integrity/fingerprint attributes are written with
-// their stored values (use the add_* helpers to compute them for new messages).
-inline Bytes encode(const StunMessage& msg) {
+namespace detail {
+// Shared STUN frame writer for stun::encode() and turn::encode() (the two
+// differed only in their attribute-value encoder; the duplicated length
+// handling had already drifted). Renders the 20-byte header plus attribute
+// frames, validating every 16-bit length field instead of silently
+// truncating oversized messages into corrupt-but-sendable datagrams.
+// `encode_value(Writer&, type, value, txn) -> result<void, Error>` renders
+// one attribute's value.
+template <typename Attr, typename EncodeValue>
+result<Bytes, Error> encode_frame(std::uint16_t method, MsgClass cls, const TxnId& txn,
+                                  const std::vector<Attr>& attrs, EncodeValue encode_value) {
+    using byoio::core::Error;
+    using byoio::core::ErrorCategory;
     Writer w;
-    w.write_be16(encode_type(msg.method, msg.cls));
+    w.write_be16(encode_type(method, cls));
     w.write_be16(0);  // length placeholder
     w.write_be32(kMagicCookie);
-    w.write_bytes(ByteSpan{msg.txn_id.data(), msg.txn_id.size()});
+    w.write_bytes(ByteSpan{txn.data(), txn.size()});
 
-    for (const auto& a : msg.attrs) {
+    for (const auto& a : attrs) {
         Writer vw;
-        (void)encode_attr_value(vw, a.type, a.value, msg.txn_id);
+        auto vr = encode_value(vw, a.type, a.value, txn);
+        if (!vr) return vr.error();
         const auto& vbytes = vw.bytes();
+        if (vbytes.size() > 0xFFFFu) {
+            return Error{ErrorCategory::Buffer, 0, "attribute value exceeds 65535 bytes"};
+        }
+        // The message length field counts everything past the header,
+        // including each attribute's 4-byte padding.
+        const std::size_t padded = (vbytes.size() + 3u) & ~std::size_t{3u};
+        if (w.size() + 4 + padded > 0xFFFFu) {
+            return Error{ErrorCategory::Buffer, 0, "message body exceeds 65535 bytes"};
+        }
         w.write_be16(a.type);
         w.write_be16(static_cast<std::uint16_t>(vbytes.size()));
         w.write_bytes(ByteSpan{vbytes.data(), vbytes.size()});
         // Pad attribute to 4-byte boundary.
-        const std::size_t pad = (4u - (vbytes.size() % 4u)) % 4u;
+        const std::size_t pad = padded - vbytes.size();
         if (pad) w.write_zeros(pad);
     }
 
     Bytes out = std::move(w).buffer();
-    const std::uint16_t len = static_cast<std::uint16_t>(out.size() - kStunHeaderLen);
+    const auto len = static_cast<std::uint16_t>(out.size() - kStunHeaderLen);
     byoio::core::store_be16(byoio::core::as_u8(out.data()) + 2, len);
     return out;
+}
+}  // namespace detail
+
+// Serialize a StunMessage. Integrity/fingerprint attributes are written with
+// their stored values (use the add_* helpers to compute them for new
+// messages). Fails (rather than silently truncating a 16-bit length field)
+// when an attribute value or the message body exceeds 65535 bytes.
+inline result<Bytes, Error> encode(const StunMessage& msg) {
+    return detail::encode_frame(
+        msg.method, msg.cls, msg.txn_id, msg.attrs,
+        [](Writer& w, std::uint16_t type, const AttrValue& v, const TxnId& txn) {
+            return encode_attr_value(w, type, v, txn);
+        });
 }
 
 }  // namespace byoio::stun

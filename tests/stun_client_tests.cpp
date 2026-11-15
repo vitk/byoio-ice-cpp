@@ -24,6 +24,17 @@ using namespace byoio::stun;
 
 namespace {
 
+// The checked encoders return result<Bytes, Error>; every test-built message
+// is known-small, so unwrap once here.
+template <class T>
+T unwrap(byoio::core::result<T, byoio::core::Error> r) {
+    REQUIRE(r.has_value());
+    return std::move(r.value());
+}
+}  // namespace
+
+namespace {
+
 // Deterministic crypto stub.
 class StubCrypto {
 public:
@@ -84,7 +95,7 @@ Bytes make_binding_success(TxnId txn, TransportAddress srflx) {
     m.cls = MsgClass::Success;
     m.txn_id = txn;
     m.attrs.push_back({kAttrXorMappedAddress, XorMappedAddr{srflx}});
-    return encode(m);
+    return unwrap(encode(m));
 }
 
 // Build a canned error response.
@@ -97,7 +108,7 @@ Bytes make_error(TxnId txn, std::uint16_t code, std::string reason, std::string 
     m.attrs.push_back({kAttrErrorCode, ErrorCode{code, std::move(reason)}});
     if (!realm.empty()) m.attrs.push_back({kAttrRealm, TextAttr{std::move(realm)}});
     if (!nonce.empty()) m.attrs.push_back({kAttrNonce, TextAttr{std::move(nonce)}});
-    return encode(m);
+    return unwrap(encode(m));
 }
 
 // Build a canned 300 Try Alternate response.
@@ -108,7 +119,7 @@ Bytes make_alternate(TxnId txn, TransportAddress alt) {
     m.txn_id = txn;
     m.attrs.push_back({kAttrErrorCode, ErrorCode{300, "Try Alternate"}});
     m.attrs.push_back({kAttrAlternateServer, MappedAddr{alt}});
-    return encode(m);
+    return unwrap(encode(m));
 }
 
 // Extract the transaction id from an encoded request.
@@ -254,6 +265,31 @@ TEST_SUITE("StunClientTransaction: Binding flow") {
         REQUIRE(ev.has_value());
         CHECK(ev->kind == StunClientEvent::Kind::Timeout);
         CHECK(h.tc.done());
+    }
+
+    // RFC 8489 §9.2.5: "If all the responses received are discarded, then
+    // instead of signaling a timeout ... the layer MUST signal that the
+    // integrity protection was violated." Regression: this outcome existed
+    // only in TurnClient before the shared validator.
+    TEST_CASE("a transaction whose every response fails integrity reports the violation") {
+        TestAccess::set_now(TimePoint{});
+        RetxPolicy rp{};
+        rp.max_total_time = std::chrono::seconds(10);
+        Harness h{make_cmd("alice", "secret"), rp};  // short-term: signed request
+        const auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+        // A success response signed with the wrong password.
+        auto forged = make_binding_success(txn, TransportAddress::ipv4({192, 0, 2, 1}, 32853));
+        byoio::crypto::OpenSSLCrypto crypto;
+        REQUIRE(add_message_integrity(forged, to_span(short_term_key("attacker")), crypto));
+        h.deliver(std::move(forged));
+        CHECK(!h.poll_event().has_value());  // discarded, retransmission continues
+        h.advance(std::chrono::seconds(11));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == StunClientEvent::Kind::Timeout);
+        CHECK(ev->error.category == byoio::core::ErrorCategory::Auth);
+        CHECK(ev->error.message.value_or("").find("integrity") != std::string::npos);
     }
 }
 
@@ -502,7 +538,7 @@ TEST_SUITE("StunClientTransaction: response validation") {
         forged.method = kMethodBinding;
         forged.cls = MsgClass::Request;
         forged.txn_id = txn;
-        h.deliver(encode(forged));
+        h.deliver(unwrap(encode(forged)));
 
         CHECK(!h.poll_event().has_value());
         CHECK(!h.tc.done());
@@ -528,7 +564,7 @@ TEST_SUITE("StunClientTransaction: response validation") {
         wrong_method.method = kMethodAllocate;
         wrong_method.cls = MsgClass::Success;
         wrong_method.txn_id = txn;
-        h.deliver(encode(wrong_method));
+        h.deliver(unwrap(encode(wrong_method)));
 
         CHECK(!h.poll_event().has_value());
         CHECK(!h.tc.done());
@@ -553,7 +589,7 @@ TEST_SUITE("StunClientTransaction: response validation") {
         wrong_method.cls = MsgClass::Error;
         wrong_method.txn_id = txn;
         wrong_method.attrs.push_back({kAttrErrorCode, ErrorCode{500, "Server Error"}});
-        h.deliver(encode(wrong_method));
+        h.deliver(unwrap(encode(wrong_method)));
 
         CHECK(!h.poll_event().has_value());
         CHECK(!h.tc.done());

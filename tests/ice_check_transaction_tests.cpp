@@ -21,6 +21,17 @@ using namespace byoio::ice;
 
 namespace {
 
+// The checked encoders return result<Bytes, Error>; every test-built message
+// is known-small, so unwrap once here.
+template <class T>
+T unwrap(byoio::core::result<T, byoio::core::Error> r) {
+    REQUIRE(r.has_value());
+    return std::move(r.value());
+}
+}  // namespace
+
+namespace {
+
 TransportAddress remote = TransportAddress::ipv4({198, 51, 100, 7}, 12345);
 TransportAddress other = TransportAddress::ipv4({198, 51, 100, 8}, 12345);
 
@@ -170,7 +181,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         m.cls = MsgClass::Error;
         m.txn_id = txn_of(to_span(out.bytes));
         m.attrs.push_back(Attr{kAttrErrorCode, ErrorCode{400, "Bad Request"}});
-        Bytes encoded = encode(m);
+        Bytes encoded = unwrap(encode(m));
         OpenSSLCrypto crypto;
         REQUIRE(add_message_integrity(encoded, to_span(short_term_key("bobpwd")), crypto));
         REQUIRE(add_fingerprint(encoded, crypto));
@@ -267,7 +278,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         m.method = kMethodBinding;
         m.cls = MsgClass::Indication;
         m.txn_id = txn_of(to_span(out.bytes));
-        Bytes encoded = encode(m);
+        Bytes encoded = unwrap(encode(m));
         h.deliver(remote, encoded);
 
         // RFC 8489 §6.3: only Success/Error responses can conclude a
@@ -303,13 +314,13 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         m.txn_id = txn;
         m.attrs.push_back(Attr{kAttrXorMappedAddress,
                                XorMappedAddr{TransportAddress::ipv4({203, 0, 113, 9}, 54321)}});
-        h.deliver(remote, encode(m));
+        h.deliver(remote, unwrap(encode(m)));
         CHECK_FALSE(h.poll_event().has_value());
         CHECK_FALSE(h.tx.done());
 
         // Signed with the wrong password: still rejected.
         OpenSSLCrypto crypto;
-        Bytes wrongly_signed = encode(m);
+        Bytes wrongly_signed = unwrap(encode(m));
         REQUIRE(
             add_message_integrity(wrongly_signed, to_span(short_term_key("not-bobpwd")), crypto));
         REQUIRE(add_fingerprint(wrongly_signed, crypto));
@@ -326,6 +337,42 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         REQUIRE(ev.has_value());
         CHECK(ev->kind == CheckEvent::Kind::Success);
         CHECK(h.tx.done());
+    }
+
+    // RFC 8489 §9.2.5 (via the shared validator): when every response fails
+    // integrity verification, the terminal Timeout reports the violation
+    // instead of a plain timeout.
+    TEST_CASE("a transaction whose every response fails integrity reports the violation") {
+        const RetxPolicy fast{.rto = std::chrono::milliseconds(10),
+                              .max_retrans = 1,
+                              .backoff_factor = 1.0,
+                              .final_wait_multiplier = 1.0};
+        Harness h{Txn(fast)};
+        CheckTxnTestAccess::set_now(TimePoint{});
+        h.send(make_cmd());
+        auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+        StunMessage m;
+        m.method = kMethodBinding;
+        m.cls = MsgClass::Success;
+        m.txn_id = txn;
+        m.attrs.push_back(Attr{kAttrXorMappedAddress,
+                               XorMappedAddr{TransportAddress::ipv4({203, 0, 113, 9}, 54321)}});
+        auto forged = unwrap(encode(m));
+        OpenSSLCrypto crypto;
+        REQUIRE(add_message_integrity(forged, to_span(short_term_key("not-the-peer-pwd")), crypto));
+        REQUIRE(add_fingerprint(forged, crypto));
+        h.deliver(remote, std::move(forged));
+        CHECK_FALSE(h.poll_event().has_value());
+        // Drive through the fast policy's retransmit + give-up ticks.
+        h.advance(std::chrono::milliseconds(10));
+        h.drain_outbound();
+        h.advance(std::chrono::milliseconds(10));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == CheckEvent::Kind::Timeout);
+        CHECK(ev->error.category == byoio::core::ErrorCategory::Auth);
+        CHECK(ev->error.message.value_or("").find("integrity") != std::string::npos);
     }
 
     TEST_CASE("close() cancels retransmission and marks the transaction done") {

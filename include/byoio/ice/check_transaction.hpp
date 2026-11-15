@@ -44,6 +44,7 @@
 #include "byoio/stun/message.hpp"
 #include "byoio/stun/retx.hpp"
 #include "byoio/stun/txn_id.hpp"
+#include "byoio/stun/validate.hpp"
 
 namespace byoio::ice {
 
@@ -127,23 +128,26 @@ public:
         // RFC 8445 §7.3/§7.3.1: every connectivity-check response MUST carry
         // MESSAGE-INTEGRITY (and FINGERPRINT); unlike STUN/TURN's long-term
         // auth bootstrap there is no unauthenticated first contact here, since
-        // both sides' credentials are already known from signaling. A
-        // Request/Indication echoing our transaction id, or a response
-        // failing to verify against the peer's password, is discarded and
-        // never cancels retransmission.
-        if (msg.cls != byoio::stun::MsgClass::Success && msg.cls != byoio::stun::MsgClass::Error) {
+        // both sides' credentials are already known from signaling. The rest
+        // is the shared pipeline (stun/validate.hpp).
+        byoio::stun::ResponseCheck check;
+        check.request_method = byoio::stun::kMethodBinding;
+        check.response_method = msg.method;
+        check.response_cls = msg.cls;
+        check.is_challenge_error = false;  // ICE has no challenge flow
+        check.require_fingerprint = true;  // §7.2.4: every check uses FINGERPRINT
+        check.signed_request = true;       // short-term credentials, always signed
+        check.long_term = false;           // short-term: MESSAGE-INTEGRITY exactly
+        auto verdict = byoio::stun::check_response(
+            to_span(dg.data), check, to_span(byoio::stun::short_term_key(cmd_.peer.pwd)), crypto_);
+        if (!verdict) return {};  // defensive: malformed counts as a discard
+        if (verdict.value() == byoio::stun::ResponseVerdict::Discard) return {};
+        if (verdict.value() == byoio::stun::ResponseVerdict::IntegrityViolated) {
+            // RFC 8489 §9.2.5 (inherited): retransmission continues; if every
+            // response is discarded the timeout reports the violation.
+            saw_integrity_violation_ = true;
             return {};
         }
-        if (msg.method != byoio::stun::kMethodBinding) return {};
-        // RFC 8445 §7.2.4: "The FINGERPRINT mechanism MUST be used for
-        // connectivity checks" -- every request this transaction sends
-        // carries one (build_check_request appends it), so a response without
-        // a valid FINGERPRINT is silently discarded.
-        auto fp = byoio::stun::verify_fingerprint(to_span(dg.data), crypto_);
-        if (!fp || !fp.value()) return {};
-        auto v = byoio::stun::verify_message_integrity(
-            to_span(dg.data), to_span(byoio::stun::short_term_key(cmd_.peer.pwd)), crypto_);
-        if (!v || !v.value()) return {};  // discard: leave the transaction pending
         retx_.cancel();
         done_ = true;
         if (msg.cls == byoio::stun::MsgClass::Success) return handle_success(msg);
@@ -159,8 +163,14 @@ public:
         }
         if (retx_.given_up()) {
             done_ = true;
-            emit(CheckEvent{
-                CheckEvent::Kind::Timeout, {}, 0, Error{ErrorCategory::Transaction, 0, "timeout"}});
+            // RFC 8489 §9.2.5: report the integrity violation instead of a
+            // plain timeout when every received response was discarded.
+            emit(CheckEvent{CheckEvent::Kind::Timeout,
+                            {},
+                            0,
+                            saw_integrity_violation_
+                                ? Error{ErrorCategory::Auth, 0, "response integrity violated"}
+                                : Error{ErrorCategory::Transaction, 0, "timeout"}});
         }
         return {};
     }
@@ -259,6 +269,9 @@ private:
     std::deque<CheckOutbound> outbound_;
     std::deque<CheckEvent> results_;
     bool done_ = false;
+    // RFC 8489 §9.2.5: set when a response failed integrity verification;
+    // the terminal timeout reports the violation instead of a plain timeout.
+    bool saw_integrity_violation_ = false;
     CP crypto_{};
 };
 

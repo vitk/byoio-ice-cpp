@@ -39,6 +39,7 @@
 #include "byoio/stun/message.hpp"
 #include "byoio/stun/retx.hpp"
 #include "byoio/stun/txn_id.hpp"
+#include "byoio/stun/validate.hpp"
 
 namespace byoio::stun {
 
@@ -115,65 +116,28 @@ public:
         if (!r) return {};
         const auto& msg = r.value();
         if (msg.txn_id != txn_id_) return {};  // not our transaction
-        // RFC 8489 §6.3: only Success/Error responses can conclude a client
-        // transaction; a Request/Indication echoing our transaction id (e.g.
-        // forged, or a mischievous/broken peer) must never cancel
-        // retransmission or finalize us.
-        if (msg.cls != MsgClass::Success && msg.cls != MsgClass::Error) return {};
-        // The response method must match the request's (always Binding, since
-        // send_request() never issues anything else): a Success/Error response
-        // for a different method that happens to echo our transaction id (e.g.
-        // a TURN Allocate success reusing a colliding txn id) must not be
-        // mistaken for the outcome of this Binding transaction.
-        if (msg.method != kMethodBinding) return {};
-        // RFC 8489 §6.3: "If the FINGERPRINT extension is being used, the
-        // agent checks that the FINGERPRINT attribute is present and contains
-        // the correct value. If any errors are detected, the message is
-        // silently discarded." Being used = our request carried it.
-        if (cmd_.fingerprint) {
-            auto fp = verify_fingerprint(to_span(dg.data), crypto_);
-            if (!fp || !fp.value()) return {};
-        }
-        // RFC 8489 §9.1.4 / §9.2.5: once a request carried credentials, the
-        // response (success or error) must be re-authenticated with the same
-        // key before being trusted; on mismatch/absence it is discarded as if
-        // never received (retransmission continues). The 401/438 challenge
-        // responses may be unsigned (RFC 8489 §9.2.4). If integrity is
-        // supplied after a signed request, it must verify.
-        if ((cmd_.long_term || !cmd_.realm.empty()) && cmd_.nonce.empty() &&
-            msg.cls == MsgClass::Success)
+        // Everything past the transaction-id match is the shared pipeline
+        // (RFC 8489 §6.3 + §9.2.5) -- see stun/validate.hpp for why this
+        // lives in one place.
+        ResponseCheck check;
+        check.request_method = kMethodBinding;  // send_request() never issues more
+        check.response_method = msg.method;
+        check.response_cls = msg.cls;
+        check.is_challenge_error =
+            msg.cls == MsgClass::Error && is_challenge_code(peek_error_code(msg));
+        check.require_fingerprint = cmd_.fingerprint;
+        check.signed_request = !request_key_.empty();
+        check.long_term = cmd_.long_term || !cmd_.realm.empty();
+        auto verdict = check_response(to_span(dg.data), check, to_span(request_key_), crypto_);
+        if (!verdict) return {};  // defensive: malformed counts as a discard
+        if (verdict.value() == ResponseVerdict::Discard) return {};
+        if (verdict.value() == ResponseVerdict::IntegrityViolated) {
+            // RFC 8489 §9.2.5: the response is discarded as if never received
+            // (retransmission continues), but if every response is discarded
+            // the eventual timeout must report the violation instead of a
+            // plain timeout.
+            saw_integrity_violation_ = true;
             return {};
-        if (!request_key_.empty()) {
-            const bool exempt_challenge = msg.cls == MsgClass::Error &&
-                                          is_challenge_code(peek_error_code(msg)) &&
-                                          !has_attr(msg, kAttrMessageIntegrity) &&
-                                          !has_attr(msg, kAttrMessageIntegritySha256);
-            if (!exempt_challenge) {
-                bool verified = false;
-                if (!cmd_.realm.empty() && has_attr(msg, kAttrMessageIntegritySha256)) {
-                    // RFC 8489 §9.2.5 (long-term): the response may carry either
-                    // MESSAGE-INTEGRITY or MESSAGE-INTEGRITY-SHA256 regardless of
-                    // which the request used. The HMAC function (SHA1 vs SHA256)
-                    // and the password-key-derivation algorithm are independent
-                    // axes (§9.2.2): absent PASSWORD-ALGORITHM negotiation (not
-                    // implemented here), the key stays request_key_ -- the MD5
-                    // ha1 already used to sign the request -- regardless of
-                    // which integrity attribute authenticates the response.
-                    auto v = verify_message_integrity_sha256(to_span(dg.data),
-                                                             to_span(request_key_), crypto_);
-                    verified = v && v.value();
-                } else {
-                    // RFC 8489 §9.1.4 (short-term): the response's algorithm MUST
-                    // match what the request used. We only ever send
-                    // MESSAGE-INTEGRITY for short-term requests, so looking only
-                    // for it here and discarding anything else (e.g. a response
-                    // that switched to MESSAGE-INTEGRITY-SHA256) is correct.
-                    auto v =
-                        verify_message_integrity(to_span(dg.data), to_span(request_key_), crypto_);
-                    verified = v && v.value();
-                }
-                if (!verified) return {};  // discard: leave the transaction pending
-            }
         }
         retx_.cancel();
         done_ = true;
@@ -205,11 +169,18 @@ public:
         }
         if (retx_.given_up()) {
             done_ = true;
-            results_.push_back({.kind = StunClientEvent::Kind::Timeout,
-                                .srflx = {},
-                                .alternate = {},
-                                .error_code = 0,
-                                .error = Error{ErrorCategory::Transaction, 0, "timeout"}});
+            // RFC 8489 §9.2.5: "If all the responses received are discarded,
+            // then instead of signaling a timeout after ending the
+            // transaction, the layer MUST signal that the integrity
+            // protection was violated."
+            results_.push_back(
+                {.kind = StunClientEvent::Kind::Timeout,
+                 .srflx = {},
+                 .alternate = {},
+                 .error_code = 0,
+                 .error = saw_integrity_violation_
+                              ? Error{ErrorCategory::Auth, 0, "response integrity violated"}
+                              : Error{ErrorCategory::Transaction, 0, "timeout"}});
         }
         return {};
     }
@@ -315,7 +286,9 @@ private:
                 key = long_term_key_md5(*cmd_.username, cmd_.realm, *cmd_.password, crypto_);
             }
         }
-        Bytes enc = encode(m);
+        auto enc_r = encode(m);
+        if (!enc_r) return enc_r.error();
+        Bytes enc = std::move(enc_r.value());
         if (!key.empty()) {
             if (auto r = add_message_integrity(enc, to_span(key), crypto_); !r) return r.error();
         }
@@ -408,6 +381,10 @@ private:
     std::deque<Outbound> outbound_;
     std::deque<StunClientEvent> results_;
     bool done_ = false;
+    // RFC 8489 §9.2.5: set when a response failed integrity verification
+    // (all responses discarded); the terminal timeout reports the violation
+    // instead of a plain timeout.
+    bool saw_integrity_violation_ = false;
     CP crypto_{};
 };
 

@@ -22,6 +22,17 @@ using namespace byoio::core;
 using namespace byoio::ice;
 
 namespace {
+
+// The checked encoders return result<Bytes, Error>; every test-built message
+// is known-small, so unwrap once here.
+template <class T>
+T unwrap(byoio::core::result<T, byoio::core::Error> r) {
+    REQUIRE(r.has_value());
+    return std::move(r.value());
+}
+}  // namespace
+
+namespace {
 TransportAddress v4(std::uint8_t a, std::uint8_t b, std::uint8_t c, std::uint8_t d,
                     std::uint16_t port) {
     return TransportAddress::ipv4({a, b, c, d}, port);
@@ -39,7 +50,7 @@ Bytes make_binding_success(byoio::stun::TxnId txn, TransportAddress srflx) {
     m.cls = byoio::stun::MsgClass::Success;
     m.txn_id = txn;
     m.attrs.push_back({byoio::stun::kAttrXorMappedAddress, byoio::stun::XorMappedAddr{srflx}});
-    return byoio::stun::encode(m);
+    return unwrap(byoio::stun::encode(m));
 }
 
 Bytes make_binding_error(byoio::stun::TxnId txn, std::uint16_t code, std::string reason) {
@@ -49,7 +60,7 @@ Bytes make_binding_error(byoio::stun::TxnId txn, std::uint16_t code, std::string
     m.txn_id = txn;
     m.attrs.push_back(
         {byoio::stun::kAttrErrorCode, byoio::stun::ErrorCode{code, std::move(reason)}});
-    return byoio::stun::encode(m);
+    return unwrap(byoio::stun::encode(m));
 }
 
 byoio::stun::TxnId stun_txn_of(ByteSpan bytes) {
@@ -79,7 +90,7 @@ Bytes make_alloc_success(byoio::stun::TxnId txn, TransportAddress relayed, Trans
                                   byoio::stun::AttrValue{byoio::stun::XorMappedAddr{srflx}}));
     m.attrs.push_back(
         {byoio::turn::kAttrLifetime, byoio::turn::TurnAttrValue{byoio::turn::Lifetime{lifetime}}});
-    return byoio::turn::encode(m);
+    return unwrap(byoio::turn::encode(m));
 }
 
 Bytes make_alloc_error(byoio::stun::TxnId txn, std::uint16_t code, std::string reason) {
@@ -90,7 +101,7 @@ Bytes make_alloc_error(byoio::stun::TxnId txn, std::uint16_t code, std::string r
     m.attrs.push_back(
         shared_attr(byoio::stun::kAttrErrorCode,
                     byoio::stun::AttrValue{byoio::stun::ErrorCode{code, std::move(reason)}}));
-    return byoio::turn::encode(m);
+    return unwrap(byoio::turn::encode(m));
 }
 
 byoio::stun::TxnId turn_txn_of(ByteSpan bytes) {
@@ -436,8 +447,32 @@ TEST_SUITE("CandidateGatherer relay candidates (M11b)") {
 
         const auto relayed = v4(203, 0, 113, 9, 50000);
         const auto srflx = v4(203, 0, 113, 10, 51000);
-        CHECK(g.handle_read(GatherInboundDatagram{iface, turn_server,
-                                                  make_alloc_success(txn, relayed, srflx, 600)}));
+        // Long-term dance: unsigned Allocate -> 401 challenge -> signed
+        // re-issue -> signed success (an unsigned success is discarded per
+        // RFC 8489 §9.2.5).
+        byoio::crypto::OpenSSLCrypto crypto;
+        {
+            byoio::turn::TurnMessage challenge;
+            challenge.method = byoio::turn::kMethodAllocate;
+            challenge.cls = byoio::stun::MsgClass::Error;
+            challenge.txn_id = txn;
+            challenge.attrs.push_back(shared_attr(
+                byoio::stun::kAttrErrorCode,
+                byoio::stun::AttrValue{byoio::stun::ErrorCode{401, "Unauthenticated"}}));
+            challenge.attrs.push_back(
+                shared_attr(byoio::stun::kAttrRealm,
+                            byoio::stun::AttrValue{byoio::stun::TextAttr{"example.org"}}));
+            challenge.attrs.push_back(shared_attr(
+                byoio::stun::kAttrNonce, byoio::stun::AttrValue{byoio::stun::TextAttr{"nonce-1"}}));
+            CHECK(g.handle_read(
+                GatherInboundDatagram{iface, turn_server, unwrap(byoio::turn::encode(challenge))}));
+        }
+        auto reissued = g.poll_write();
+        REQUIRE(reissued.has_value());
+        auto ok = make_alloc_success(turn_txn_of(to_span(reissued->bytes)), relayed, srflx, 600);
+        const auto key = byoio::stun::long_term_key_md5("alice", "example.org", "secret", crypto);
+        REQUIRE(byoio::stun::add_message_integrity(ok, to_span(key), crypto));
+        CHECK(g.handle_read(GatherInboundDatagram{iface, turn_server, std::move(ok)}));
 
         auto ev = g.poll_read();
         REQUIRE(ev.has_value());

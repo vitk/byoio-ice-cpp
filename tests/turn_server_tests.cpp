@@ -26,6 +26,17 @@ using namespace byoio::turn;
 
 namespace {
 
+// The checked encoders return result<Bytes, Error>; every test-built message
+// is known-small, so unwrap once here.
+template <class T>
+T unwrap(byoio::core::result<T, byoio::core::Error> r) {
+    REQUIRE(r.has_value());
+    return std::move(r.value());
+}
+}  // namespace
+
+namespace {
+
 int hexval(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -91,7 +102,7 @@ Bytes make_allocate(TxnId txn, std::uint8_t proto = kProtoUdp,
         m.attrs.push_back(
             {kAttrRequestedAddressFamily, TurnAttrValue{RequestedAddressFamily{*family}}});
     }
-    return byoio::turn::encode(m);
+    return unwrap(byoio::turn::encode(m));
 }
 
 template <class Agent>
@@ -115,7 +126,7 @@ Bytes make_refresh(TxnId txn, std::uint32_t lifetime) {
     m.cls = MsgClass::Request;
     m.txn_id = txn;
     m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{lifetime}}});
-    return byoio::turn::encode(m);
+    return unwrap(byoio::turn::encode(m));
 }
 
 Bytes make_create_permission(TxnId txn, TransportAddress p) {
@@ -124,7 +135,7 @@ Bytes make_create_permission(TxnId txn, TransportAddress p) {
     m.cls = MsgClass::Request;
     m.txn_id = txn;
     m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{p}}});
-    return byoio::turn::encode(m);
+    return unwrap(byoio::turn::encode(m));
 }
 
 // RFC 8656 §10.2: one request, several XOR-PEER-ADDRESS attributes.
@@ -136,7 +147,7 @@ Bytes make_create_permission_multi(TxnId txn, std::vector<TransportAddress> peer
     for (const auto& p : peers) {
         m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{p}}});
     }
-    return byoio::turn::encode(m);
+    return unwrap(byoio::turn::encode(m));
 }
 
 Bytes make_channel_bind(TxnId txn, std::uint16_t channel, TransportAddress p) {
@@ -146,7 +157,7 @@ Bytes make_channel_bind(TxnId txn, std::uint16_t channel, TransportAddress p) {
     m.txn_id = txn;
     m.attrs.push_back({kAttrChannelNumber, TurnAttrValue{ChannelNumber{channel}}});
     m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{p}}});
-    return byoio::turn::encode(m);
+    return unwrap(byoio::turn::encode(m));
 }
 
 Bytes make_send_indication(TxnId txn, TransportAddress p, Bytes data) {
@@ -156,14 +167,14 @@ Bytes make_send_indication(TxnId txn, TransportAddress p, Bytes data) {
     m.txn_id = txn;
     m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{p}}});
     m.attrs.push_back({kAttrData, TurnAttrValue{Data{data}}});
-    return byoio::turn::encode(m);
+    return unwrap(byoio::turn::encode(m));
 }
 
 Bytes make_channel_data_msg(std::uint16_t channel, Bytes data) {
     ChannelData cd;
     cd.channel = channel;
     cd.data = std::move(data);
-    return byoio::turn::encode_channel_data(cd);
+    return unwrap(byoio::turn::encode_channel_data(cd));
 }
 
 // A CreatePermission request with no XOR-PEER-ADDRESS (malformed).
@@ -172,7 +183,7 @@ Bytes make_create_permission_no_peer(TxnId txn) {
     m.method = kMethodCreatePermission;
     m.cls = MsgClass::Request;
     m.txn_id = txn;
-    return byoio::turn::encode(m);
+    return unwrap(byoio::turn::encode(m));
 }
 
 // A request with an unrecognized method (hits the dispatch default -> 400).
@@ -181,7 +192,7 @@ Bytes make_unknown_method_request(TxnId txn) {
     m.method = 0x0001;  // Binding — valid STUN, not handled by the TURN server
     m.cls = MsgClass::Request;
     m.txn_id = txn;
-    return byoio::turn::encode(m);
+    return unwrap(byoio::turn::encode(m));
 }
 
 // A Data indication from the client (method=Data, cls=Indication).  The server
@@ -191,7 +202,7 @@ Bytes make_data_indication_from_client(TxnId txn) {
     m.method = kMethodData;
     m.cls = MsgClass::Indication;
     m.txn_id = txn;
-    return byoio::turn::encode(m);
+    return unwrap(byoio::turn::encode(m));
 }
 
 // A Send indication with no XOR-PEER-ADDRESS.
@@ -201,7 +212,7 @@ Bytes make_send_no_peer(TxnId txn, Bytes data) {
     m.cls = MsgClass::Indication;
     m.txn_id = txn;
     m.attrs.push_back({kAttrData, TurnAttrValue{Data{data}}});
-    return byoio::turn::encode(m);
+    return unwrap(byoio::turn::encode(m));
 }
 
 // A Send indication with a peer but missing DATA.
@@ -211,7 +222,7 @@ Bytes make_send_empty_data(TxnId txn, TransportAddress p) {
     m.cls = MsgClass::Indication;
     m.txn_id = txn;
     m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{p}}});
-    return byoio::turn::encode(m);
+    return unwrap(byoio::turn::encode(m));
 }
 
 // An integrity-protected Allocate (long-term creds).  `key` is the ha1 the
@@ -227,7 +238,7 @@ Bytes make_authed_allocate(TxnId txn, std::string username, std::string realm, s
     m.attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{std::move(username)}}));
     m.attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{std::move(realm)}}));
     m.attrs.push_back(shared_attr(kAttrNonce, AttrValue{TextAttr{std::move(nonce)}}));
-    Bytes enc = byoio::turn::encode(m);
+    Bytes enc = unwrap(byoio::turn::encode(m));
     (void)add_message_integrity(enc, key, crypto);
     return enc;
 }
@@ -1145,7 +1156,7 @@ TEST_SUITE("TurnServerAgent: SHA1/SHA256 sibling consistency") {
         m.attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{"example.org"}}));
         m.attrs.push_back(
             shared_attr(kAttrNonce, AttrValue{TextAttr{issued_nonce(agent, client)}}));
-        Bytes enc = byoio::turn::encode(m);
+        Bytes enc = unwrap(byoio::turn::encode(m));
         REQUIRE(add_message_integrity_sha256(enc, to_span(key), crypto));
 
         (void)agent.handle_read({client, enc});
@@ -1202,7 +1213,7 @@ TEST_SUITE("TurnServerAgent: SHA1/SHA256 sibling consistency") {
         m.attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{"example.org"}}));
         m.attrs.push_back(
             shared_attr(kAttrNonce, AttrValue{TextAttr{issued_nonce(agent, client)}}));
-        Bytes enc = byoio::turn::encode(m);
+        Bytes enc = unwrap(byoio::turn::encode(m));
         REQUIRE(add_message_integrity(enc, to_span(key_md5), crypto));  // genuinely valid SHA1
         const Bytes wrong_key(32, std::byte{0xAA});
         REQUIRE(add_message_integrity_sha256(enc, to_span(wrong_key), crypto));  // invalid SHA256
@@ -1354,7 +1365,7 @@ TEST_CASE("allocation owner remains fixed when another valid user reuses the cli
             shared_attr(kAttrRealm, AttrValue{TextAttr{"example.org"}}));
         message.value().attrs.push_back(
             shared_attr(kAttrNonce, AttrValue{TextAttr{issued_nonce(server, client)}}));
-        auto bytes = byoio::turn::encode(message.value());
+        auto bytes = unwrap(byoio::turn::encode(message.value()));
         const auto key = creds.long_term_key(user, "example.org");
         REQUIRE(key);
         REQUIRE(add_message_integrity(bytes, to_span(*key), crypto));
@@ -1396,7 +1407,7 @@ TEST_CASE("allocation owner remains fixed when another valid user reuses the cli
     REQUIRE(decoded);
     decoded.value().txn_id[0] = std::byte{2};
     REQUIRE(server.handle_read(
-        {client, signed_request(byoio::turn::encode(decoded.value()), "alice")}));
+        {client, signed_request(unwrap(byoio::turn::encode(decoded.value())), "alice")}));
     auto accepted = server.poll_write();
     REQUIRE(accepted);
     CHECK(decode_resp(to_span(accepted->bytes)).cls == MsgClass::Success);
@@ -1485,7 +1496,7 @@ TEST_CASE("TURN nonce validation rejects an authenticated request from a new sou
     message.value().attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{"alice"}}));
     message.value().attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{"example.org"}}));
     message.value().attrs.push_back(shared_attr(kAttrNonce, AttrValue{TextAttr{nonce}}));
-    auto request = byoio::turn::encode(message.value());
+    auto request = unwrap(byoio::turn::encode(message.value()));
     auto key = policy.long_term_key("alice", "example.org");
     REQUIRE(key);
     REQUIRE(add_message_integrity(request, to_span(*key), byoio::crypto::OpenSSLCrypto{}));
@@ -1513,7 +1524,7 @@ TEST_CASE("TURN authenticates only the configured realm and challenges without i
     message.value().attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{"alice"}}));
     message.value().attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{"attacker.realm"}}));
     message.value().attrs.push_back(shared_attr(kAttrNonce, AttrValue{TextAttr{nonce}}));
-    auto request = byoio::turn::encode(message.value());
+    auto request = unwrap(byoio::turn::encode(message.value()));
     auto key = policy.long_term_key("alice", "attacker.realm");
     REQUIRE(key);
     REQUIRE(add_message_integrity(request, to_span(*key), byoio::crypto::OpenSSLCrypto{}));
@@ -1552,7 +1563,7 @@ TEST_CASE("a deferred TURN response retains the key that authenticated its reque
     message.value().attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{"alice"}}));
     message.value().attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{"example.org"}}));
     message.value().attrs.push_back(shared_attr(kAttrNonce, AttrValue{TextAttr{nonce}}));
-    auto request = byoio::turn::encode(message.value());
+    auto request = unwrap(byoio::turn::encode(message.value()));
     auto old_key = policy.long_term_key("alice", "example.org");
     REQUIRE(old_key);
     byoio::crypto::OpenSSLCrypto crypto;
@@ -1578,7 +1589,7 @@ TEST_CASE("TURN lifetime bounds apply to Allocate and Refresh") {
         Harness h;
         auto req = byoio::turn::decode(to_span(make_allocate(random_txn_id()))).value();
         req.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{requested}}});
-        h.deliver(client, byoio::turn::encode(req));
+        h.deliver(client, unwrap(byoio::turn::encode(req)));
         REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket));
         h.relay_bound(client, relayed);
         CHECK(lifetime_of(decode_resp(to_span(h.drain_one().bytes))) ==
@@ -1639,7 +1650,7 @@ TEST_CASE("TURN Allocate rejects missing transport and conflicting optional attr
         req.attrs.push_back({kAttrEvenPort, TurnAttrValue{EvenPort{false}}});
         expected = 508;
     }
-    h.deliver(client, byoio::turn::encode(req));
+    h.deliver(client, unwrap(byoio::turn::encode(req)));
     CHECK(error_code_of(decode_resp(to_span(h.drain_one().bytes))) == expected);
     CHECK(h.actions.empty());
 }
@@ -1650,7 +1661,7 @@ TEST_CASE("TURN Refresh rejects mismatched requested family without refreshing")
     auto req = byoio::turn::decode(to_span(make_refresh(random_txn_id(), 0))).value();
     req.attrs.push_back(
         {kAttrRequestedAddressFamily, TurnAttrValue{RequestedAddressFamily{kFamilyIpv6}}});
-    h.deliver(client, byoio::turn::encode(req));
+    h.deliver(client, unwrap(byoio::turn::encode(req)));
     CHECK(error_code_of(decode_resp(to_span(h.drain_one().bytes))) == 443);
     CHECK(h.actions.empty());
     h.deliver(client, make_refresh(random_txn_id(), 600));
@@ -1715,7 +1726,7 @@ TEST_CASE("TURN Allocate optional attribute combinations are validated before pr
             req.attrs.push_back(
                 {kAttrAdditionalAddressFamily, TurnAttrValue{AdditionalAddressFamily{
                                                    (flags & 32u) ? kFamilyIpv4 : kFamilyIpv6}}});
-        h.deliver(client, byoio::turn::encode(req));
+        h.deliver(client, unwrap(byoio::turn::encode(req)));
         const unsigned expected = flags == 1 || flags == 8 ? 508 : 400;
         CHECK(error_code_of(decode_resp(to_span(h.drain_one().bytes))) == expected);
         CHECK(h.actions.empty());

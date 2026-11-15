@@ -20,6 +20,17 @@ using namespace byoio::turn;
 
 namespace {
 
+// The checked encoders return result<Bytes, Error>; every test-built message
+// is known-small, so unwrap once here.
+template <class T>
+T unwrap(byoio::core::result<T, byoio::core::Error> r) {
+    REQUIRE(r.has_value());
+    return std::move(r.value());
+}
+}  // namespace
+
+namespace {
+
 int hexval(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -71,7 +82,7 @@ bool same_turn(const TurnMessage& a, const TurnMessage& b) {
 
 // Encode a message, decode it, and assert the round-trip matches `m`.
 void round_trip(const TurnMessage& m) {
-    const auto bytes = byoio::turn::encode(m);
+    const auto bytes = unwrap(byoio::turn::encode(m));
     auto r = byoio::turn::decode(to_span(bytes));
     REQUIRE(r);
     CHECK(same_turn(m, r.value()));
@@ -96,7 +107,7 @@ TEST_SUITE("TURN attribute round-trips") {
             m.txn_id = kTxn;
             m.attrs.push_back(turn_attr(kAttrChannelNumber, ChannelNumber{ch}));
             round_trip(m);
-            const auto r = byoio::turn::decode(to_span(byoio::turn::encode(m)));
+            const auto r = byoio::turn::decode(to_span(unwrap(byoio::turn::encode(m))));
             CHECK(std::get<ChannelNumber>(r.value().attrs[0].value).channel == ch);
         }
     }
@@ -160,7 +171,7 @@ TEST_SUITE("TURN attribute round-trips") {
             turn_attr(kAttrRequestedAddressFamily, RequestedAddressFamily{kFamilyIpv4}));
         m.attrs.push_back(
             turn_attr(kAttrAdditionalAddressFamily, AdditionalAddressFamily{kFamilyIpv6}));
-        const auto r = byoio::turn::decode(to_span(byoio::turn::encode(m)));
+        const auto r = byoio::turn::decode(to_span(unwrap(byoio::turn::encode(m))));
         REQUIRE(r);
         CHECK(same_turn(m, r.value()));
         CHECK(std::get<RequestedAddressFamily>(r.value().attrs[0].value).family == kFamilyIpv4);
@@ -172,7 +183,7 @@ TEST_SUITE("TURN attribute round-trips") {
             m.method = kMethodAllocate;
             m.txn_id = kTxn;
             m.attrs.push_back(turn_attr(kAttrEvenPort, EvenPort{r}));
-            const auto rd = byoio::turn::decode(to_span(byoio::turn::encode(m)));
+            const auto rd = byoio::turn::decode(to_span(unwrap(byoio::turn::encode(m))));
             REQUIRE(rd);
             CHECK(same_turn(m, rd.value()));
             CHECK(std::get<EvenPort>(rd.value().attrs[0].value).reserve == r);
@@ -183,7 +194,7 @@ TEST_SUITE("TURN attribute round-trips") {
         m.method = kMethodAllocate;
         m.txn_id = kTxn;
         m.attrs.push_back(turn_attr(kAttrRequestedTransport, RequestedTransport{kProtoUdp}));
-        const auto r = byoio::turn::decode(to_span(byoio::turn::encode(m)));
+        const auto r = byoio::turn::decode(to_span(unwrap(byoio::turn::encode(m))));
         REQUIRE(r);
         CHECK(std::get<RequestedTransport>(r.value().attrs[0].value).protocol == kProtoUdp);
     }
@@ -193,7 +204,7 @@ TEST_SUITE("TURN attribute round-trips") {
         m.cls = MsgClass::Indication;
         m.txn_id = kTxn;
         m.attrs.push_back(turn_attr(kAttrDontFragment, DontFragment{}));
-        const auto r = byoio::turn::decode(to_span(byoio::turn::encode(m)));
+        const auto r = byoio::turn::decode(to_span(unwrap(byoio::turn::encode(m))));
         REQUIRE(r);
         CHECK(r.value().attrs[0].type == kAttrDontFragment);
         CHECK(std::holds_alternative<DontFragment>(r.value().attrs[0].value));
@@ -205,7 +216,7 @@ TEST_SUITE("TURN attribute round-trips") {
         m.txn_id = kTxn;
         m.attrs.push_back(
             turn_attr(kAttrReservationToken, ReservationToken{0x0123456789ABCDEFULL}));
-        const auto r = byoio::turn::decode(to_span(byoio::turn::encode(m)));
+        const auto r = byoio::turn::decode(to_span(unwrap(byoio::turn::encode(m))));
         REQUIRE(r);
         CHECK(std::get<ReservationToken>(r.value().attrs[0].value).token == 0x0123456789ABCDEFULL);
     }
@@ -214,7 +225,7 @@ TEST_SUITE("TURN attribute round-trips") {
         m.method = kMethodConnect;
         m.txn_id = kTxn;
         m.attrs.push_back(turn_attr(kAttrConnectionId, ConnectionId{0xCAFEBABE}));
-        const auto r = byoio::turn::decode(to_span(byoio::turn::encode(m)));
+        const auto r = byoio::turn::decode(to_span(unwrap(byoio::turn::encode(m))));
         REQUIRE(r);
         CHECK(std::get<ConnectionId>(r.value().attrs[0].value).id == 0xCAFEBABE);
     }
@@ -226,7 +237,7 @@ TEST_SUITE("TURN attribute round-trips") {
         m.attrs.push_back(turn_attr(kAttrAddressErrorCode,
                                     AddressErrorCode{kFamilyIpv4, kErrAddressFamilyNotSupported,
                                                      "Address Family not Supported"}));
-        const auto r = byoio::turn::decode(to_span(byoio::turn::encode(m)));
+        const auto r = byoio::turn::decode(to_span(unwrap(byoio::turn::encode(m))));
         REQUIRE(r);
         const auto& a = std::get<AddressErrorCode>(r.value().attrs[0].value);
         CHECK(a.family == kFamilyIpv4);
@@ -239,7 +250,7 @@ TEST_SUITE("TURN attribute round-trips") {
         m.cls = MsgClass::Indication;
         m.txn_id = kTxn;
         m.attrs.push_back(turn_attr(kAttrIcmp, Icmp{3, 4, from_hex("000005dc")}));  // MTU=1500
-        const auto r = byoio::turn::decode(to_span(byoio::turn::encode(m)));
+        const auto r = byoio::turn::decode(to_span(unwrap(byoio::turn::encode(m))));
         REQUIRE(r);
         const auto& a = std::get<Icmp>(r.value().attrs[0].value);
         CHECK(a.type == 3);
@@ -318,7 +329,7 @@ TEST_SUITE("TURN message round-trips") {
         m.attrs.push_back(shared_text(kAttrUsername, "alice"));
         m.attrs.push_back(shared_text(kAttrRealm, "example.org"));
         m.attrs.push_back(shared_text(kAttrNonce, "obMatJos2AAACf//499k954d6OL34oL9FSTvy64sA"));
-        const auto r = byoio::turn::decode(to_span(byoio::turn::encode(m)));
+        const auto r = byoio::turn::decode(to_span(unwrap(byoio::turn::encode(m))));
         REQUIRE(r);
         CHECK(same_turn(m, r.value()));
         const auto& a0 = r.value().attrs[0];
@@ -337,7 +348,7 @@ TEST_SUITE("TURN and STUN codec layering") {
         m.txn_id = kTxn;
         m.attrs.push_back(turn_attr(kAttrChannelNumber, ChannelNumber{0x4100}));
         m.attrs.push_back(turn_attr(kAttrLifetime, Lifetime{3600}));
-        const auto bytes = byoio::turn::encode(m);
+        const auto bytes = unwrap(byoio::turn::encode(m));
         auto sr = byoio::stun::decode(to_span(bytes));
         REQUIRE(sr);
         CHECK(sr.value().method == kMethodAllocate);
@@ -360,7 +371,7 @@ TEST_SUITE("ChannelData message") {
             ChannelData cd;
             cd.channel = 0x4321;
             cd.data.assign(len, std::byte{0xAB});
-            const auto bytes = encode_channel_data(cd);
+            const auto bytes = unwrap(encode_channel_data(cd));
             CHECK(bytes.size() == 4u + ((len + 3u) & ~std::size_t{3u}));
             CHECK(is_channel_data(to_span(bytes)));
             const auto r = decode_channel_data(to_span(bytes));
@@ -373,11 +384,11 @@ TEST_SUITE("ChannelData message") {
         ChannelData cd;
         cd.channel = 0x4077;
         cd.data = from_hex("01020304");  // 4 bytes -> no padding
-        CHECK(to_hex(to_span(encode_channel_data(cd))) == "4077000401020304");
+        CHECK(to_hex(to_span(unwrap(encode_channel_data(cd)))) == "4077000401020304");
         ChannelData cd2;
         cd2.channel = 0x40FF;
         cd2.data = from_hex("010203");  // 3 bytes -> 1 byte padding
-        CHECK(to_hex(to_span(encode_channel_data(cd2))) == "40ff000301020300");
+        CHECK(to_hex(to_span(unwrap(encode_channel_data(cd2)))) == "40ff000301020300");
     }
     TEST_CASE("error paths") {
         CHECK(!decode_channel_data(ByteSpan{}).has_value());
@@ -480,5 +491,32 @@ TEST_SUITE("TURN attribute decode size guards") {
     TEST_CASE("XOR-RELAYED-ADDRESS too short -> error") {
         CHECK(!byoio::turn::decode(to_span(turn_msg_with_attr(kAttrXorRelayedAddress, tz(2))))
                    .has_value());
+    }
+}
+
+TEST_SUITE("TURN encoder 16-bit length limits") {
+    TEST_CASE("a DATA attribute over 65535 bytes fails instead of truncating") {
+        TurnMessage m;
+        m.method = byoio::stun::kMethodSend;
+        m.cls = MsgClass::Indication;
+        m.attrs.push_back({byoio::turn::kAttrData, byoio::turn::TurnAttrValue{byoio::turn::Data{
+                                                       Bytes(70000, std::byte{0})}}});
+        auto r = byoio::turn::encode(m);
+        REQUIRE(!r);
+    }
+
+    TEST_CASE("ChannelData at and over the 16-bit length boundary") {
+        ChannelData ok;
+        ok.channel = 0x4000;
+        ok.data = Bytes(65535, std::byte{0});
+        auto r = unwrap(byoio::turn::encode_channel_data(ok));
+        CHECK(r.size() == 4 + 65535 + 1);  // padded to a 4-byte boundary
+
+        ChannelData over;
+        over.channel = 0x4000;
+        over.data = Bytes(65536, std::byte{0});
+        auto bad = byoio::turn::encode_channel_data(over);
+        REQUIRE(!bad);
+        CHECK(bad.error().message.value_or("").find("65535") != std::string::npos);
     }
 }

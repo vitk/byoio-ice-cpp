@@ -23,6 +23,9 @@ unit/integration tests; gaps are noted explicitly.
 | Retransmission policy (RTO 500ms, Rc=7 requests, Rm=16 final-wait multiplier, timeout at 39.5s) | §6.2.1 | covered | M2 |
 | StunClientTransaction: success/error/401-reauth/300-alternate/timeout | §6 | covered | M2 |
 | Client verifies FINGERPRINT on responses when the request used the extension (absent/corrupt → silently discarded) | §6.3/§7 | covered | — |
+| Shared response-validation pipeline (`stun/validate.hpp`) used by StunClientTransaction, TurnClient and CheckClientTransaction: class/method checks, FINGERPRINT, §9.2.5 re-authentication with the unsigned-401/438 exemption, and the long-term unsigned-Success discard | §6.3/§9.2.5 | covered | — |
+| "If all the responses received are discarded … MUST signal that the integrity protection was violated": all three clients report an Auth-category violation at the transaction's terminal timeout (reliable TURN fails immediately, as before) | §9.2.5 | covered | — |
+| Encoders reject attribute values / message bodies over 65535 bytes and ChannelData over 65535 bytes (`result` error instead of a silently wrapped 16-bit length field); STUN and TURN share one frame writer | §5/§14 | covered | — |
 | StunServerAgent: Binding, 40s txn-id cache (retransmission idempotency; size-capped, unauthenticated error responses uncached per §6.3.1's state-holding warning) | §6.3.1 | covered | M2 |
 | Server 420 on unknown comprehension-required attrs; 400 unknown method | §6.3.1 | covered | M2 |
 | `stun:`/`stuns:` URI parsing (RFC 7064), default ports 3478/5349 | §8 | covered | M2.5 |

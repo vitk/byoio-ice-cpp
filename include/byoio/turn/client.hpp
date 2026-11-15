@@ -41,6 +41,7 @@
 #include "byoio/stun/message.hpp"
 #include "byoio/stun/retx.hpp"
 #include "byoio/stun/txn_id.hpp"
+#include "byoio/stun/validate.hpp"
 #include "byoio/turn/attr.hpp"
 #include "byoio/turn/codec.hpp"
 
@@ -360,6 +361,9 @@ private:
         // response to this specific request must be re-authenticated with
         // the same key before being trusted (RFC 8489 §9.2.5).
         bool signed_request = false;
+        // RFC 8489 §9.2.5: a response arrived but failed integrity
+        // verification (retransmission continued); reported at give-up.
+        bool saw_integrity_violation = false;
         std::size_t auth_rounds = 0;
         std::string auth_realm;
         Bytes request_key;  // Immutable key for this transaction, not global credential state.
@@ -438,7 +442,9 @@ private:
             replace_text_attr(m, kAttrRealm, creds_.realm);
             replace_text_attr(m, kAttrNonce, creds_.nonce);
         }
-        Bytes encoded = byoio::turn::encode(m);
+        auto encoded_r = byoio::turn::encode(m);
+        if (!encoded_r) return encoded_r.error();
+        Bytes encoded = std::move(encoded_r.value());
         if (!creds_.nonce.empty()) {
             p.request_key = current_key();
             if (auto r = add_message_integrity(encoded, to_span(p.request_key), crypto_provider_);
@@ -561,7 +567,9 @@ private:
         m.txn_id = byoio::stun::random_txn_id();
         m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{cmd.peer}}});
         m.attrs.push_back({kAttrData, TurnAttrValue{Data{cmd.data}}});
-        Bytes encoded = byoio::turn::encode(m);
+        auto encoded_r = byoio::turn::encode(m);
+        if (!encoded_r) return encoded_r.error();
+        Bytes encoded = std::move(encoded_r.value());
         // RFC 8656 §11.1: Send indications carry no integrity attributes.
         enqueue_outbound(encoded);
         return {};
@@ -578,7 +586,9 @@ private:
         ChannelData cd;
         cd.channel = cmd.channel;
         cd.data = cmd.data;
-        Bytes encoded = byoio::turn::encode_channel_data(cd);
+        auto encoded_r = byoio::turn::encode_channel_data(cd);
+        if (!encoded_r) return encoded_r.error();
+        Bytes encoded = std::move(encoded_r.value());
         enqueue_outbound(encoded);
         return {};
     }
@@ -607,59 +617,42 @@ private:
     }
 
     result<void, Error> handle_response(Pending& p, const TurnMessage& msg, ByteSpan raw) {
-        // RFC 8489 §6.3: only Success/Error responses can conclude a
-        // transaction; ignore a Request/Indication echoing our txn id rather
-        // than silently erasing the still-pending request.
-        if (msg.cls != MsgClass::Success && msg.cls != MsgClass::Error) return {};
-        // The response must answer the method we actually asked about, not
-        // whatever method the (possibly forged) datagram claims.
-        if (msg.method != p.method) return {};
-        // RFC 8489 §9.2.5: once this specific request carried MESSAGE-INTEGRITY,
-        // its response must be re-authenticated with the same key before being
-        // trusted; on mismatch/absence it is discarded as if never received
-        // (UDP retransmission continues; reliable mode fails immediately).
-        // Unsigned 400 responses are discarded on both transports.
-        // 401/438 challenge responses are exempt.
-        if (p.signed_request) {
-            const bool exempt_challenge = msg.cls == MsgClass::Error &&
-                                          is_challenge_code(peek_error_code(msg)) &&
-                                          !has_attr(msg, kAttrMessageIntegrity) &&
-                                          !has_attr(msg, kAttrMessageIntegritySha256);
-            if (!exempt_challenge) {
-                // RFC 8489 §9.2.5 (TURN always uses long-term credentials, RFC
-                // 8656 §5): accept either MESSAGE-INTEGRITY or
-                // MESSAGE-INTEGRITY-SHA256 in the response, regardless of which
-                // algorithm the request used. The HMAC function and the
-                // password-key-derivation algorithm are independent axes
-                // (§9.2.2): absent PASSWORD-ALGORITHM negotiation (not
-                // implemented here), the key is the saved request key (the MD5
-                // ha1), regardless of which integrity attribute the response
-                // uses to carry the MAC.
-                bool verified = false;
-                if (has_attr(msg, kAttrMessageIntegritySha256)) {
-                    auto v = verify_message_integrity_sha256(raw, to_span(p.request_key),
-                                                             crypto_provider_);
-                    verified = v && v.value();
-                } else {
-                    auto v =
-                        verify_message_integrity(raw, to_span(p.request_key), crypto_provider_);
-                    verified = v && v.value();
-                }
-                if (!verified) {
-                    if (reliable_ && (msg.cls != MsgClass::Error || peek_error_code(msg) != 400 ||
-                                      has_attr(msg, kAttrMessageIntegrity) ||
-                                      has_attr(msg, kAttrMessageIntegritySha256))) {
-                        TurnClientEvent ev{};
-                        ev.kind = TurnClientEvent::Kind::Error;
-                        ev.peer = p.peer;
-                        ev.channel = p.channel;
-                        ev.error = Error{ErrorCategory::Auth, 0, "response integrity violated"};
-                        emit(std::move(ev));
-                        pending_.erase(msg.txn_id);
-                    }
-                    return {};
-                }
+        // Everything except the transaction-id lookup (done by the caller)
+        // is the shared response pipeline (RFC 8489 §6.3 + §9.2.5) -- see
+        // stun/validate.hpp. Note this now also discards an unsigned
+        // *Success* to the pre-401 unsigned Allocate, which the hand-rolled
+        // version accepted (a spoofable relayed-address oracle).
+        byoio::stun::ResponseCheck check;
+        check.request_method = p.method;
+        check.response_method = msg.method;
+        check.response_cls = msg.cls;
+        check.is_challenge_error =
+            msg.cls == MsgClass::Error && is_challenge_code(peek_error_code(msg));
+        check.require_fingerprint = false;  // TurnClient never sends FINGERPRINT
+        check.signed_request = p.signed_request;
+        check.long_term = true;  // TURN always uses long-term credentials (RFC 8656 §5)
+        auto verdict =
+            byoio::stun::check_response(raw, check, to_span(p.request_key), crypto_provider_);
+        if (!verdict) return {};  // defensive: malformed counts as a discard
+        if (verdict.value() == byoio::stun::ResponseVerdict::Discard) return {};
+        if (verdict.value() == byoio::stun::ResponseVerdict::IntegrityViolated) {
+            // §9.2.5: the response is discarded as if never received. UDP
+            // retransmission continues and reports the violation at give-up;
+            // reliable mode fails the transaction immediately (except for an
+            // unsigned 400, which is just a transport-level rejection).
+            p.saw_integrity_violation = true;
+            if (reliable_ && (msg.cls != MsgClass::Error || peek_error_code(msg) != 400 ||
+                              has_attr(msg, kAttrMessageIntegrity) ||
+                              has_attr(msg, kAttrMessageIntegritySha256))) {
+                TurnClientEvent ev{};
+                ev.kind = TurnClientEvent::Kind::Error;
+                ev.peer = p.peer;
+                ev.channel = p.channel;
+                ev.error = Error{ErrorCategory::Auth, 0, "response integrity violated"};
+                emit(std::move(ev));
+                pending_.erase(msg.txn_id);
             }
+            return {};
         }
         // Handle first, erase after: handle_401/438 reissue needs `p`
         // (which lives in the map), so erasing up-front would dangle it.
@@ -925,7 +918,9 @@ private:
         replace_text_attr(m, kAttrRealm, creds_.realm);
         replace_text_attr(m, kAttrNonce, creds_.nonce);
         p.txn_id = new_id;
-        Bytes encoded = byoio::turn::encode(m);
+        auto encoded_r = byoio::turn::encode(m);
+        if (!encoded_r) return encoded_r.error();
+        Bytes encoded = std::move(encoded_r.value());
         p.request_key = current_key();
         if (auto r = add_message_integrity(encoded, to_span(p.request_key), crypto_provider_); !r)
             return r.error();
@@ -1093,14 +1088,20 @@ private:
     void drop_given_up() {
         for (auto it = pending_.begin(); it != pending_.end();) {
             if (it->second.retx.given_up()) {
-                emit(TurnClientEvent{TurnClientEvent::Kind::Error,
-                                     {},
-                                     {},
-                                     0,
-                                     it->second.peer,
-                                     it->second.channel,
-                                     {},
-                                     Error{ErrorCategory::Transaction, 0, "request timeout"}});
+                // RFC 8489 §9.2.5: a transaction whose every response failed
+                // integrity verification reports the violation rather than a
+                // plain timeout.
+                emit(TurnClientEvent{
+                    TurnClientEvent::Kind::Error,
+                    {},
+                    {},
+                    0,
+                    it->second.peer,
+                    it->second.channel,
+                    {},
+                    it->second.saw_integrity_violation
+                        ? Error{ErrorCategory::Auth, 0, "response integrity violated"}
+                        : Error{ErrorCategory::Transaction, 0, "request timeout"}});
                 it = pending_.erase(it);
             } else {
                 ++it;
