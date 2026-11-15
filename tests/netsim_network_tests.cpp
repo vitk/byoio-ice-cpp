@@ -387,3 +387,65 @@ TEST_SUITE("SimNetwork: bind/rebind address-table correctness") {
         CHECK_THROWS_AS(a.sendto(addr_peer, to_span(msg("too-early"))), std::bad_optional_access);
     }
 }
+
+TEST_SUITE("SimNetwork topology and allocation hardening") {
+    TEST_CASE("an address pool is exhausted, not wrapped") {
+        SimNetwork net;
+        const SegmentId lan = net.add_segment("lan", Ipv4{{10, 0, 0, 0}});
+        std::vector<SimSocket> sockets;
+        sockets.reserve(255);
+        for (unsigned i = 0; i < 254; ++i) {
+            sockets.emplace_back(net, lan);
+            (void)sockets.back().bind();
+        }
+        // .1 through .254 are used; one more must throw (the old uint8
+        // counter wrapped to the .0 network address and then duplicates).
+        SimSocket extra{net, lan};
+        bool threw = false;
+        try {
+            (void)extra.bind();
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        CHECK(threw);
+    }
+
+    TEST_CASE("self-parent and segment cycles are rejected at construction") {
+        SimNetwork net;
+        const SegmentId a = net.add_segment("a", Ipv4{{10, 1, 0, 0}});
+        const SegmentId b = net.add_segment("b", Ipv4{{10, 2, 0, 0}});
+        bool threw = false;
+        try {
+            net.connect(a, a);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        CHECK(threw);
+        net.connect(a, b);  // a's uplink goes to b: legal
+        threw = false;
+        try {
+            net.connect(b, a);  // would close the loop b -> a -> b
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        CHECK(threw);
+        threw = false;
+        try {
+            net.attach_nat(b, a, NatPresets::full_cone());  // same cycle via NAT
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        CHECK(threw);
+    }
+
+    TEST_CASE("bind() with a wildcard host keeps the requested port") {
+        SimNetwork net;
+        const SegmentId lan = net.add_segment("lan", Ipv4{{192, 0, 2, 0}});
+        SimSocket a{net, lan};
+        const auto wildcard = a.bind(TransportAddress::ipv4({0, 0, 0, 0}, 9999));
+        // A real bind(INADDR_ANY, 9999) serves port 9999; the old code
+        // silently dropped both the host and the port.
+        CHECK(wildcard.port == 9999);
+        CHECK(std::get<Ipv4>(wildcard.ip) != Ipv4{{0, 0, 0, 0}});  // host auto-allocated
+    }
+}

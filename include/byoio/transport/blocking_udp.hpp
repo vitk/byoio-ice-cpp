@@ -90,6 +90,7 @@ inline socklen_t to_sockaddr(const TransportAddress& a, sockaddr_storage& ss) {
     sin6.sin6_port = htons(a.port);
     const auto& ip = std::get<Ipv6>(a.ip);
     std::memcpy(&sin6.sin6_addr, ip.octets.data(), sizeof(sin6.sin6_addr));
+    sin6.sin6_scope_id = ip.scope_id;
     return sizeof(sin6);
 }
 
@@ -104,10 +105,16 @@ inline TransportAddress from_sockaddr(const sockaddr_storage& ss) {
         a.port = ntohs(sin.sin_port);
         return a;
     }
+    if (ss.ss_family != AF_INET6) {
+        // Anything else (AF_UNSPEC from a zeroed storage, AF_PACKET, ...)
+        // would silently decode as garbage IPv6.
+        throw std::invalid_argument("from_sockaddr: unsupported family");
+    }
     const auto& sin6 = reinterpret_cast<const sockaddr_in6&>(ss);
     a.family = Family::IPv6;
     Ipv6 ip;
     std::memcpy(ip.octets.data(), &sin6.sin6_addr, sizeof(sin6.sin6_addr));
+    ip.scope_id = sin6.sin6_scope_id;
     a.ip = ip;
     a.port = ntohs(sin6.sin6_port);
     return a;

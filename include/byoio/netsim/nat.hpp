@@ -188,12 +188,15 @@ public:
     // this NAT's external addresses, with apparent source `from`. Must only
     // be called once peek_internal() has already confirmed a live mapping
     // exists at `external` -- returns false (reject) if it doesn't.
-    [[nodiscard]] bool permits(const TransportAddress& external,
-                               const TransportAddress& from) const {
+    [[nodiscard]] bool permits(const TransportAddress& external, const TransportAddress& from,
+                               TimePoint now) const {
         auto bit = by_external_.find(external);
         if (bit == by_external_.end()) return false;
         auto mit = mappings_.find(bit->second);
-        if (mit == mappings_.end()) return false;
+        // An expired mapping authorizes nothing -- the same rule
+        // peek_internal() applies; without it a caller invoking permits()
+        // first could be admitted by a dead mapping's filter table.
+        if (mit == mappings_.end() || expired(mit->second, now)) return false;
         const auto& permitted = mit->second.permitted;
         switch (cfg_.filtering) {
             case FilteringBehavior::EndpointIndependent:

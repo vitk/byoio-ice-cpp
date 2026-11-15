@@ -56,7 +56,7 @@ unit/integration tests; gaps are noted explicitly.
 | Error codes 401/437/440/441/442/443/486/508 | §19 | covered | M4 |
 | Allocate required transport/attribute combinations; ChannelBind conflicts; Refresh address-family validation | §7.2/§8.2/§12.2 | covered | — |
 | Allocate/Refresh lifetime floor and maximum; zero Refresh deletes allocation | §7.2/§8.2 | covered | — |
-| Allocation quota; 437 Allocation Mismatch (5-tuple reuse) | §3.2.3 | covered | M4 |
+| Allocation quota (per username, per §7.2 step 10's SHOULD; unauthenticated allocations share one bucket); 437 Allocation Mismatch (5-tuple reuse) | §3.2.3/§7.2 | covered | M4 |
 | Allocation username continuity; another authenticated user receives 441 without modifying allocation state | §5 | covered | M4 |
 | Peer→client relay: ChannelData when bound, else Data indication | §11/§12 | covered | M4 |
 | ICMP error relay (Data indication + ICMP attr) | §11/§18.13 | covered | M4 |

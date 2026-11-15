@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <future>
+#include <stdexcept>
 #include <thread>
 #include <utility>
 
@@ -30,6 +31,35 @@ int fail(const char* msg) {
 }  // namespace
 
 int main() {
+    // Self-check: the sockaddr conversions preserve the IPv6 scope id --
+    // without it, a link-local address learned from recvfrom() round-trips
+    // to an unservable scope 0 -- and reject unknown families instead of
+    // silently decoding them as garbage IPv6.
+    {
+        TransportAddress ll;
+        ll.family = Family::IPv6;
+        Ipv6 ip;
+        ip.octets[0] = 0xfe;
+        ip.octets[1] = 0x80;
+        ip.scope_id = 3;
+        ll.ip = ip;
+        ll.port = 5555;
+        sockaddr_storage ss{};
+        (void)to_sockaddr(ll, ss);
+        const auto back = from_sockaddr(ss);
+        if (!(back == ll) || std::get<Ipv6>(back.ip).scope_id != 3) {
+            return fail("sockaddr IPv6 scope-id round-trip");
+        }
+        sockaddr_storage zero{};  // AF_UNSPEC
+        bool threw = false;
+        try {
+            (void)from_sockaddr(zero);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        if (!threw) return fail("from_sockaddr accepts unsupported families");
+    }
+
     std::promise<TransportAddress> bound;
     auto bound_fut = bound.get_future();
     std::atomic_bool stop{false};

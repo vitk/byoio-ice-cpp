@@ -356,6 +356,20 @@ private:
     }
     static constexpr std::size_t cache_capacity_ = 1024;
 
+    // Live allocations + pending allocates attributed to one username (the
+    // per-user bucket of the §7.2 quota; nullopt = anonymous).
+    [[nodiscard]] std::size_t username_allocations(
+        const std::optional<std::string>& username) const {
+        std::size_t n = 0;
+        for (const auto& [addr, alloc] : allocations_) {
+            if (alloc.username == username) ++n;
+        }
+        for (const auto& [addr, pa] : pending_allocates_) {
+            if (pa.username == username) ++n;
+        }
+        return n;
+    }
+
     std::map<std::pair<TransportAddress, TxnId>, CacheEntry> txn_cache_;
     std::deque<ServerAction> actions_;
     std::deque<TurnServerOutbound> outbound_;
@@ -614,15 +628,21 @@ private:
             return send_error(req, src, kErrAddressFamilyNotSupported,
                               "Address Family Not Supported");
         }
-        // 486 Allocation Quota Reached.
-        if (allocations_.size() + pending_allocates_.size() >= allocation_quota_) {
+        // 486 Allocation Quota Reached. RFC 8656 §7.2 step 10: the server
+        // "SHOULD define this allocation quota ... based on the username used
+        // to authenticate the request and not on the client's transport
+        // address" -- one heavy (or hostile) user must not exhaust the quota
+        // for everyone else. Unauthenticated allocations (no credential
+        // policy configured) share a single anonymous bucket.
+        const auto quota_username = text_attr(req, kAttrUsername);
+        if (username_allocations(quota_username) >= allocation_quota_) {
             return send_error(req, src, kErrAllocationQuotaReached, "Allocation Quota Reached");
         }
         // Defer: ask the adapter for a relay socket on the requested family.
         PendingAllocate pa;
         pa.txn_id = req.txn_id;
         pa.had_integrity = req_had_integrity(req);
-        pa.username = text_attr(req, kAttrUsername);
+        pa.username = quota_username;
         pa.realm = text_attr(req, kAttrRealm);
         pa.family = family;
         pa.request_key = std::move(request_key);

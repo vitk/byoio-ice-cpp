@@ -485,6 +485,74 @@ TEST_SUITE("TurnServerAgent: Allocate") {
         CHECK(error_code_of(resp) == 486);
     }
 
+    // RFC 8656 §7.2 step 10: the allocation quota SHOULD be per username,
+    // not global -- one heavy user must not 486-block everyone else.
+    TEST_CASE("Allocate 486 quota is per username, not global") {
+        using RealServer = TurnServerAgent<byoio::crypto::OpenSSLCrypto>;
+        class PerUser : public CredentialPolicy {
+        public:
+            std::optional<Bytes> long_term_key(std::string_view user,
+                                               std::string_view realm) const override {
+                if (user != "alice" && user != "bob") return std::nullopt;
+                return long_term_key_md5(user, realm,
+                                         user == "alice" ? "alice-password" : "bob-password",
+                                         byoio::crypto::OpenSSLCrypto{});
+            }
+        } creds;
+        byoio::crypto::OpenSSLCrypto crypto;
+        RealServer::now() = TimePoint{};
+        RealServer server{&creds};
+        server.set_allocation_quota(1);
+
+        auto signed_allocate = [&](TransportAddress who, const std::string& user) {
+            auto message = byoio::turn::decode(to_span(make_allocate(random_txn_id())));
+            REQUIRE(message);
+            message.value().attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{user}}));
+            message.value().attrs.push_back(
+                shared_attr(kAttrRealm, AttrValue{TextAttr{"example.org"}}));
+            message.value().attrs.push_back(
+                shared_attr(kAttrNonce, AttrValue{TextAttr{issued_nonce(server, who)}}));
+            auto bytes = unwrap(byoio::turn::encode(message.value()));
+            const auto key = creds.long_term_key(user, "example.org");
+            REQUIRE(key);
+            REQUIRE(add_message_integrity(bytes, to_span(*key), crypto));
+            return bytes;
+        };
+        auto allocate = [&](TransportAddress who, const std::string& user,
+                            TransportAddress relayed_addr) {
+            REQUIRE(server.handle_read({who, signed_allocate(who, user)}));
+            auto action = server.poll_read();
+            if (!action) {
+                return error_code_of(decode_resp(to_span(server.poll_write()->bytes)));
+            }
+            REQUIRE(action->kind == ServerAction::Kind::AllocateRelaySocket);
+            TurnServerEvent bound{};
+            bound.kind = TurnServerEvent::Kind::RelaySocketBound;
+            bound.client = who;
+            bound.relayed = relayed_addr;
+            REQUIRE(server.handle_event(bound));
+            auto out = server.poll_write();
+            REQUIRE(out);
+            const auto resp = decode_resp(to_span(out->bytes));
+            return resp.cls == MsgClass::Success ? std::optional<std::uint16_t>{}
+                                                 : error_code_of(resp);
+        };
+
+        // Quota 1: alice's allocation succeeds...
+        const auto alice_code = allocate(client, "alice", relayed);
+        CHECK_FALSE(alice_code.has_value());
+        // ...and does NOT lock out bob (a global quota 486'd him here).
+        const auto bob_relayed = TransportAddress::ipv4({198, 51, 100, 51}, 50001);
+        const auto bob_code = allocate(client2, "bob", bob_relayed);
+        CHECK_FALSE(bob_code.has_value());
+        // But alice's own second allocation hits her per-user quota.
+        const auto client3 = TransportAddress::ipv4({192, 0, 2, 3}, 32855);
+        const auto alice2_code =
+            allocate(client3, "alice", TransportAddress::ipv4({198, 51, 100, 52}, 50002));
+        REQUIRE(alice2_code.has_value());
+        CHECK(*alice2_code == 486);
+    }
+
     TEST_CASE("Allocate 508 Insufficient Capacity on relay bind error") {
         TestAccess::set_now(TimePoint{});
         Harness h;

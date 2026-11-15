@@ -72,7 +72,7 @@ TEST_SUITE("NatBox: filtering behavior (RFC 4787 §5)") {
         NatBox nat{NatPresets::full_cone(), Ipv4{{203, 0, 113, 1}}};
         const auto made_up = v4(203, 0, 113, 1, 55555);
         CHECK(!nat.peek_internal(made_up, TimePoint{}).has_value());
-        CHECK(!nat.permits(made_up, v4(198, 51, 100, 1, 1)));
+        CHECK(!nat.permits(made_up, v4(198, 51, 100, 1, 1), TimePoint{}));
     }
 
     TEST_CASE("Endpoint-Independent filtering permits any sender once a mapping exists") {
@@ -81,7 +81,7 @@ TEST_SUITE("NatBox: filtering behavior (RFC 4787 §5)") {
                                                      v4(198, 51, 100, 1, 3478), TimePoint{});
         REQUIRE(nat.peek_internal(external, TimePoint{}).has_value());
         // A sender the internal host never contacted is still permitted.
-        CHECK(nat.permits(external, v4(1, 2, 3, 4, 9999)));
+        CHECK(nat.permits(external, v4(1, 2, 3, 4, 9999), TimePoint{}));
     }
 
     TEST_CASE("Address-Dependent filtering requires a matching IP, any port") {
@@ -89,8 +89,9 @@ TEST_SUITE("NatBox: filtering behavior (RFC 4787 §5)") {
         NatBox nat{cfg, Ipv4{{203, 0, 113, 1}}};
         const auto external = nat.translate_outbound(v4(192, 168, 1, 5, 1000),
                                                      v4(198, 51, 100, 1, 3478), TimePoint{});
-        CHECK(nat.permits(external, v4(198, 51, 100, 1, 1)));      // same IP, different port: OK
-        CHECK(!nat.permits(external, v4(198, 51, 100, 2, 3478)));  // different IP: rejected
+        CHECK(nat.permits(external, v4(198, 51, 100, 1, 1), TimePoint{}));  // same IP, any port: OK
+        CHECK(!nat.permits(external, v4(198, 51, 100, 2, 3478),
+                           TimePoint{}));  // different IP: rejected
     }
 
     TEST_CASE("Address-and-Port-Dependent filtering requires an exact match") {
@@ -98,9 +99,9 @@ TEST_SUITE("NatBox: filtering behavior (RFC 4787 §5)") {
         NatBox nat{cfg, Ipv4{{203, 0, 113, 1}}};
         const auto external = nat.translate_outbound(v4(192, 168, 1, 5, 1000),
                                                      v4(198, 51, 100, 1, 3478), TimePoint{});
-        CHECK(nat.permits(external, v4(198, 51, 100, 1, 3478)));  // exact match: OK
-        CHECK(!nat.permits(external,
-                           v4(198, 51, 100, 1, 9999)));  // same IP, different port: rejected
+        CHECK(nat.permits(external, v4(198, 51, 100, 1, 3478), TimePoint{}));  // exact match: OK
+        CHECK(!nat.permits(external, v4(198, 51, 100, 1, 9999),
+                           TimePoint{}));  // same IP, different port: rejected
     }
 
     TEST_CASE(
@@ -125,7 +126,7 @@ TEST_SUITE("NatBox: filtering behavior (RFC 4787 §5)") {
         // targeting (peek_internal succeeds) -- it's simply never seen
         // alice_external_toward_bob as a destination, so filtering rejects.
         REQUIRE(bob_nat.peek_internal(bob_external, TimePoint{}).has_value());
-        CHECK(!bob_nat.permits(bob_external, alice_external_toward_bob));
+        CHECK(!bob_nat.permits(bob_external, alice_external_toward_bob, TimePoint{}));
     }
 }
 
@@ -562,4 +563,18 @@ TEST_CASE("nested NAT hairpin policy survives plain ancestors and recursive desc
             }
         }
     }
+}
+
+TEST_CASE("permits() refuses an expired mapping like peek_internal()") {
+    // Regression: permits() ignored binding timeout, so a caller invoking it
+    // without a fresh peek_internal() could be admitted by a dead mapping.
+    NatBoxConfig cfg = NatPresets::full_cone();
+    cfg.binding_timeout = std::chrono::seconds(30);
+    NatBox nat{cfg, Ipv4{{203, 0, 113, 1}}};
+    const auto external =
+        nat.translate_outbound(v4(192, 168, 1, 5, 1000), v4(198, 51, 100, 1, 3478), TimePoint{});
+    CHECK(nat.permits(external, v4(1, 2, 3, 4, 9999), TimePoint{}));
+    const auto after = TimePoint{} + std::chrono::seconds(31);
+    CHECK(!nat.peek_internal(external, after).has_value());
+    CHECK(!nat.permits(external, v4(1, 2, 3, 4, 9999), after));
 }

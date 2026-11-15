@@ -31,6 +31,11 @@ struct Ipv4 {
 
 struct Ipv6 {
     std::array<std::uint8_t, 16> octets{};
+    // IPv6 zone index for link-local addresses (sin6_scope_id). Purely
+    // local: never encoded on the wire (MAPPED-/XOR-MAPPED-ADDRESS carry
+    // addresses only), but without it a link-local address learned from
+    // recvfrom() cannot be sent back to (scope 0 is unroutable on Linux).
+    std::uint32_t scope_id = 0;
     bool operator==(const Ipv6&) const = default;
     std::strong_ordering operator<=>(const Ipv6&) const = default;
 };

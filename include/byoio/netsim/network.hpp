@@ -65,6 +65,13 @@ public:
     // Hands out the next unused host address on this segment (port 0; the
     // caller/SimSocket assigns a port separately via allocate_port()).
     [[nodiscard]] Ipv4 allocate_host() {
+        // Stop before the broadcast address and never re-issue a host id:
+        // a /24 gives .1-.254, then the pool is exhausted. The old uint8
+        // counter wrapped at 256, handing out .0/.255 and then duplicates --
+        // including to attach_nat() for NAT WAN addresses.
+        if (static_cast<unsigned>(base_.octets[3]) + next_host_ > 254u) {
+            throw std::invalid_argument("SimNetwork: segment /24 address pool exhausted");
+        }
         Ipv4 ip = base_;
         ip.octets[3] = static_cast<std::uint8_t>(ip.octets[3] + next_host_++);
         return ip;
@@ -112,9 +119,24 @@ public:
     // Wires `child`'s uplink to `parent` with the given (bidirectional)
     // impairment and no address translation at all (see README.md).
     void connect(SegmentId child, SegmentId parent, LinkConfig link = {}) {
+        check_acyclic(child, parent);
         segments_[child].parent = parent;
         segments_[child].link_to_parent = link;
         segments_[child].nat.reset();
+    }
+
+    // A self-parent or a parent cycle makes send()'s upward walk loop
+    // forever and search_downward() recurse unboundedly; reject the topology
+    // at construction instead of hanging the simulation.
+    void check_acyclic(SegmentId child, SegmentId parent) const {
+        if (child == parent) {
+            throw std::invalid_argument("SimNetwork: segment cannot be its own parent");
+        }
+        for (std::optional<SegmentId> cur = parent; cur; cur = segments_[*cur].parent) {
+            if (*cur == child) {
+                throw std::invalid_argument("SimNetwork: connect would create a segment cycle");
+            }
+        }
     }
 
     // Wires `child`'s uplink to `parent` through a NAT box: `cfg` governs its
@@ -122,6 +144,7 @@ public:
     // allocated from `parent`'s own address pool (a NAT's WAN address is,
     // after all, just one address within its uplink's address space).
     void attach_nat(SegmentId child, SegmentId parent, NatBoxConfig cfg, LinkConfig link = {}) {
+        check_acyclic(child, parent);
         const Ipv4 external_ip = segments_[parent].pool.allocate_host();
         segments_[child].parent = parent;
         segments_[child].link_to_parent = link;
@@ -160,6 +183,11 @@ public:
             // Fixed host, ephemeral port.
             addr = *requested;
             addr.port = seg.pool.allocate_port();
+        } else if (requested && requested->port != 0) {
+            // Wildcard host, specific port (real bind(INADDR_ANY, port)):
+            // auto-allocate the host, keep the requested port. The old code
+            // fell through to full auto-allocation, silently dropping both.
+            addr = TransportAddress::ipv4(seg.pool.allocate_host().octets, requested->port);
         } else {
             addr =
                 TransportAddress::ipv4(seg.pool.allocate_host().octets, seg.pool.allocate_port());
@@ -223,7 +251,7 @@ public:
                     NatBox* box =
                         segments_[step.segment].nat ? &*segments_[step.segment].nat : nullptr;
                     if (box == nullptr) continue;
-                    if (!box->permits(step.external, apparent_src)) return;  // dropped here
+                    if (!box->permits(step.external, apparent_src, now_)) return;  // dropped here
                     box->note_inbound_accepted(step.external, now_);
                 }
                 deliver(dest_ep, apparent_src, data, impairment);
