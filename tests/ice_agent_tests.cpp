@@ -705,6 +705,7 @@ TEST_SUITE("IceAgent robustness to malformed/unexpected datagrams") {
         // Alice signed her outgoing check with Bob's declared password
         // (cfg.remote.pwd); she must verify this response with that same key.
         REQUIRE(add_message_integrity(encoded, to_span(short_term_key("bpwd")), crypto));
+        REQUIRE(add_fingerprint(encoded, crypto));
         (void)alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, encoded});
 
         // The finished transaction is only swept (and conclusion
@@ -847,6 +848,7 @@ TEST_CASE("a role switch to Controlling on inbound glare nominates already-valid
     ok.attrs.push_back(Attr{kAttrXorMappedAddress, XorMappedAddr{alice_addr}});
     Bytes ok_bytes = encode(ok);
     REQUIRE(add_message_integrity(ok_bytes, to_span(short_term_key("bob-password")), crypto));
+    REQUIRE(add_fingerprint(ok_bytes, crypto));
     REQUIRE(alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, ok_bytes}));
     bool any_use_candidate = false;
     while (auto o = alice.poll_write()) {
@@ -881,6 +883,26 @@ TEST_CASE("a role switch to Controlling on inbound glare nominates already-valid
         }
     }
     CHECK(nomination_sent);
+}
+
+// Regression: a second start() used to re-run checklist_.initialize(),
+// re-sorting and re-indexing pairs_ while nominating_/nominated_pair_/
+// pending_nomination_/checked_pairs_ still held indices into the old
+// ordering -- Checklist::pair() (pairs_.at) would then throw
+// std::out_of_range or act on the wrong pair.
+TEST_CASE("a second start is rejected instead of re-initializing the checklist") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26020);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26021);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    Agent alice{cfg};
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    const auto again = alice.handle_write(start_ice_checks());
+    REQUIRE(!again.has_value());
+    CHECK(again.error().message.value_or("").find("already started") != std::string::npos);
 }
 
 TEST_CASE("ICE checklist cap retains highest priority initial and trickled pairs") {

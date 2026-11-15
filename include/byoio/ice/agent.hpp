@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <deque>
 #include <optional>
+#include <random>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -188,9 +189,22 @@ public:
 
     explicit IceAgent(IceAgentConfig cfg) : cfg_(std::move(cfg)) {
         cfg_.max_candidate_pairs = std::max(std::size_t{1}, cfg_.max_candidate_pairs);
+        // RFC 8445 §16.1: the tiebreaker is "a random number in [0, 2^63-1]"
+        // chosen when the agent starts. A default of exactly 0 makes two
+        // default-configured agents tie deterministically in a role glare
+        // (both-Controlled -> both switch -> both 487 -> oscillation), so an
+        // unset tiebreaker is seeded randomly here; an explicit value wins
+        // (tests rely on deterministic tiebreakers).
+        if (cfg_.tiebreaker == 0) {
+            std::uint64_t seed = 0;
+            for (unsigned i = 0; i < 2; ++i) {
+                seed = (seed << 32) | std::random_device{}();
+            }
+            cfg_.tiebreaker = seed & 0x7FFF'FFFF'FFFF'FFFFull;  // [0, 2^63-1]
+        }
         // RFC 8445 §4.2: a lite agent never controls.
         role_ = cfg_.lite ? IceRole::Controlled : cfg_.role;
-        consent_prng_ = cfg_.tiebreaker != 0 ? (cfg_.tiebreaker | 1) : 0x9E3779B97F4A7C15ull;
+        consent_prng_ = cfg_.tiebreaker | 1;
     }
 
     result<void, Error> handle_write(IceAgentCmd cmd) {
@@ -327,6 +341,10 @@ public:
         checked_pairs_.clear();
         for (auto& [component, txn] : consent_checks_) (void)txn.close();
         consent_checks_.clear();
+        // Nothing leaves a closed session: queued datagrams and events are
+        // dropped rather than delivered by a later poll.
+        outbound_.clear();
+        events_.clear();
         return {};
     }
 
@@ -389,8 +407,26 @@ private:
     }
 
     result<void, Error> start() {
+        if (started_) {
+            // A second start() would re-run checklist_.initialize(), which
+            // replaces and re-sorts pairs_ while nominating_/
+            // nominated_pair_/pending_nomination_/checked_pairs_ still hold
+            // indices into the old ordering -- later Checklist::pair() calls
+            // (pairs_.at) would throw std::out_of_range or act on the wrong
+            // pair. Restart under fresh credentials is restart()'s job.
+            return Error{ErrorCategory::Invalid, 0, "ICE checks already started"};
+        }
         auto pairs = bounded_pairs(local_candidates_, remote_candidates_);
         checklist_.initialize(std::move(pairs));
+        // initialize() re-sorts and re-indexes the pairs (and clears the
+        // triggered queue), so any index-tracking state captured against the
+        // pre-Start checklist (e.g. a USE-CANDIDATE seen by a pre-Start
+        // inbound check, §7.3) must go too. The learned candidates
+        // themselves survive in local_candidates_/remote_candidates_.
+        nominating_.clear();
+        nomination_failed_.clear();
+        pending_nomination_.clear();
+        checked_pairs_.clear();
         started_ = true;
         paced_ = false;
         if (!cfg_.trickle) {
@@ -424,6 +460,13 @@ private:
         nominating_.clear();
         nomination_failed_.clear();
         pending_nomination_.clear();
+        // checked_pairs_ is index-based against the (replaced) checklist and
+        // would otherwise block admission of new peer-reflexive pairs into
+        // recycled slots; outbound_/events_ may still hold datagrams and
+        // events signed with the old generation's credentials.
+        checked_pairs_.clear();
+        outbound_.clear();
+        events_.clear();
         started_ = false;
         paced_ = false;
         concluded_ = false;

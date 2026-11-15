@@ -1,6 +1,6 @@
 # Tests
 
-All 22 unit/integration suites in this directory, built with
+All 24 unit/integration suites in this directory, built with
 [doctest](https://github.com/doctest/doctest) (vendored under
 `third_party/`). None of them touch a real socket or real wall-clock time --
 the sans-IO design means every protocol object is driven entirely by canned

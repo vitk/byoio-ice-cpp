@@ -173,6 +173,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         Bytes encoded = encode(m);
         OpenSSLCrypto crypto;
         REQUIRE(add_message_integrity(encoded, to_span(short_term_key("bobpwd")), crypto));
+        REQUIRE(add_fingerprint(encoded, crypto));
         h.deliver(remote, encoded);
 
         auto ev = h.poll_event();
@@ -311,6 +312,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         Bytes wrongly_signed = encode(m);
         REQUIRE(
             add_message_integrity(wrongly_signed, to_span(short_term_key("not-bobpwd")), crypto));
+        REQUIRE(add_fingerprint(wrongly_signed, crypto));
         h.deliver(remote, wrongly_signed);
         CHECK_FALSE(h.poll_event().has_value());
         CHECK_FALSE(h.tx.done());

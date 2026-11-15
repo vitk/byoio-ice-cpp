@@ -227,7 +227,10 @@ configure_package_config_file(cmake/byoioConfig.cmake.in
 write_basic_package_version_file(
         ${CMAKE_CURRENT_BINARY_DIR}/byoioConfigVersion.cmake
         VERSION ${PROJECT_VERSION}
-        COMPATIBILITY SameMajorVersion)
+        # README.md's "Using this as a dependency" promises breaking changes
+        # between minor versions while the project is 0.x, so minor versions
+        # are the compatibility boundary until 1.0.
+        COMPATIBILITY SameMinorVersion)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/byoioConfig.cmake
               ${CMAKE_CURRENT_BINARY_DIR}/byoioConfigVersion.cmake
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/byoio)

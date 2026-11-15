@@ -1015,10 +1015,15 @@ private:
     // ---- timers ----
     void arm_allocation_timers() {
         const auto now = TurnClient::now();
-        // Refresh at lifetime - 60s (RFC 8656 §8 / §6 default 600s).
-        const auto refresh = std::chrono::seconds(alloc_.lifetime > 60 ? alloc_.lifetime - 60 : 0);
-        alloc_refresh_at_ = now + refresh;
-        alloc_expiry_at_ = now + std::chrono::seconds(alloc_.lifetime);
+        // RFC 8656 §8: "It is suggested that the client refresh the
+        // allocation roughly 1 minute before the expected expiration". A
+        // fixed -60s goes negative (arming an immediate refresh that
+        // re-arms itself every timer tick) when the granted lifetime is
+        // 60s or less, so subtract at most half the lifetime instead.
+        const auto lifetime = std::chrono::seconds(alloc_.lifetime);
+        const auto early = std::min(std::chrono::seconds{60}, lifetime / 2);
+        alloc_refresh_at_ = now + (lifetime - early);
+        alloc_expiry_at_ = now + lifetime;
     }
 
     void fire_timers(TimePoint now) {

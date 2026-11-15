@@ -22,7 +22,8 @@ unit/integration tests; gaps are noted explicitly.
 | RFC 8489 Appendix B.1 long-term-auth vector (erratum EID 6268 corrected) | App. B | covered | M1 |
 | Retransmission policy (RTO 500ms, Rc=7 requests, Rm=16 final-wait multiplier, timeout at 39.5s) | §6.2.1 | covered | M2 |
 | StunClientTransaction: success/error/401-reauth/300-alternate/timeout | §6 | covered | M2 |
-| StunServerAgent: Binding, 40s txn-id cache (retransmission idempotency) | §6.3.1 | covered | M2 |
+| Client verifies FINGERPRINT on responses when the request used the extension (absent/corrupt → silently discarded) | §6.3/§7 | covered | — |
+| StunServerAgent: Binding, 40s txn-id cache (retransmission idempotency; size-capped, unauthenticated error responses uncached per §6.3.1's state-holding warning) | §6.3.1 | covered | M2 |
 | Server 420 on unknown comprehension-required attrs; 400 unknown method | §6.3.1 | covered | M2 |
 | `stun:`/`stuns:` URI parsing (RFC 7064), default ports 3478/5349 | §8 | covered | M2.5 |
 | Sans-IO DnsResolver interface + StunDiscovery machine | §8 | covered | M2.5 |
@@ -39,6 +40,7 @@ unit/integration tests; gaps are noted explicitly.
 | CONNECTION-ID (RFC 6062), ADDITIONAL-ADDRESS-FAMILY, ADDRESS-ERROR-CODE, ICMP | §18 | covered | M2.5 |
 | ChannelData framing (0x4000–0x4FFF, 4-byte header, 4-byte padding) | §12.4 | covered | M2.5 |
 | TurnClient: Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data | §7–§12 | covered | M3 |
+| Client treats 437 as allocation-gone: delete answered by 437 succeeds (§8.3); other requests close the allocation; terminal Allocate errors return to Idle | §5/§8.2/§8.3 | covered | — |
 | Long-term auth retry on 401/438; 300 Try Alternate | §9 | partial: challenge retries bounded; 401 requires credential change, 438 preserves realm; 300 restores reusable Allocate state; automatic alternate-server retry remains absent | M3 |
 | Permission (300s) / channel (600s) / allocation refresh+expiry timers | §8/§9/§12 | covered on client and server; client emits resource-expiry events and rejects expired ChannelData | M3 |
 | Send indications omit integrity; present zero-length DATA relays an empty UDP datagram | §11.1/§11.2 | covered | — |
@@ -46,6 +48,8 @@ unit/integration tests; gaps are noted explicitly.
 | TurnServerAgent: relay-action model (ServerAction/ServerEvent) | §7.5 | covered | M4 |
 | Allocate deferred until relay socket bound (RelaySocketBound); overlapping tuple requests rejected, pending binds count toward quota | §7 | covered | M4 |
 | Response cache and in-flight suppression isolated by source and transaction ID | RFC 8489 §6.3.1 | covered | M4 |
+| CreatePermission installs a permission for every XOR-PEER-ADDRESS in the request; any family mismatch rejects the whole request with 443 | §10.2 | covered | — |
+| Pending Allocate whose relay bind never reports back expires with 508 after one retransmission window instead of 437-locking the 5-tuple | §6.2 | covered | — |
 | Error codes 401/437/440/441/442/443/486/508 | §19 | covered | M4 |
 | Allocate required transport/attribute combinations; ChannelBind conflicts; Refresh address-family validation | §7.2/§8.2/§12.2 | covered | — |
 | Allocate/Refresh lifetime floor and maximum; zero Refresh deletes allocation | §7.2/§8.2 | covered | — |
@@ -91,7 +95,8 @@ unit/integration tests; gaps are noted explicitly.
 | Pruning redundant pairs (shared local base + remote candidate) | §6.1.2.4 | covered | M6 |
 | PRIORITY, USE-CANDIDATE, ICE-CONTROLLED, ICE-CONTROLLING STUN attributes | §7.1.1–§7.1.3 | covered | M7 |
 | 487 Role Conflict error code | §19 | covered (via generic ERROR-CODE) | M7 |
-| Connectivity-check request/response building + parsing, short-term credentials (`peer-ufrag:local-ufrag`), FINGERPRINT (mandatory per §7.2.4/§7.3) | §7.1.2/§7.2.2/§7.2.4/§7.3 | covered | M7/M11d |
+| Tiebreaker: random [0, 2^63-1] when left at the 0 default; explicit config wins | §16.1 | covered | — |
+| Connectivity-check request/response building + parsing, short-term credentials (`peer-ufrag:local-ufrag`), FINGERPRINT sent and **verified on receipt** in both directions (mandatory per §7.2.4/§7.3; absent/corrupt → drop) | §7.1.2/§7.2.2/§7.2.4/§7.3 | covered | M7/M11d |
 | Non-symmetric transport address discard | §7.2.5.2.1 | covered | M7 |
 | `CheckClientTransaction`: per-pair check with retransmission (reuses `RetxPolicy`/`RetxState`) | §7.2 | covered | M7 |
 | Checklist initial state computation (frozen algorithm, foundation grouping) | §6.1.4.1 | covered | M8 |
@@ -100,8 +105,8 @@ unit/integration tests; gaps are noted explicitly.
 | `IceAgent`: Ta pacing, per-pair check dispatch | §6.1.4.2/§14.2 | covered | M8 |
 | Server-side inbound check processing (validate, respond) | §7.3.1 | covered | M8 |
 | Peer-reflexive candidate learning (unrecognized source → new remote candidate + pair) | §7.3.1.3/§7.3.1.4 | covered | M8 |
-| Role conflict detection + repair (tiebreaker comparison, role switch, re-trigger) | §7.3.1.1/§7.2.5.2.4 | covered | M7 (message-level) / M8 (agent wiring) |
-| Regular nomination (controlling side nominates first valid pair per component) | §8.1.1 | covered | M8 |
+| Role conflict detection + repair (tiebreaker comparison, role switch, re-trigger; a switch to Controlling kicks nomination for already-valid pairs so glare repair cannot deadlock) | §7.3.1.1/§7.2.5.2.4 | covered | M7 (message-level) / M8 (agent wiring) |
+| Regular nomination (controlling side nominates first valid pair per component; a failed nomination keeps the pair valid per §7.2.5.3.2 and moves to the next valid pair — §8.1.1 forbids another pair only after a *successful* nomination) | §8.1.1 | covered | M8 |
 | Updating nominated flag on the controlled side | §7.3.1.5 | covered | M8 |
 | Concluding ICE / updating states (abandon non-nominated Waiting/Frozen pairs) | §8.1.2 | covered | M8 |
 | Checklist state (Running/Completed/Failed) | §6.1.2.1/§8 | covered | M8 |

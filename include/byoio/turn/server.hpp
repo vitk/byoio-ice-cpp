@@ -62,6 +62,7 @@ using byoio::core::ErrorCategory;
 using byoio::core::result;
 using byoio::core::to_span;
 using byoio::core::TransportAddress;
+using byoio::stun::add_fingerprint;
 using byoio::stun::add_message_integrity;
 using byoio::stun::attr_comprehension_required;
 using byoio::stun::AttrValue;
@@ -70,6 +71,7 @@ using byoio::stun::CredentialPolicy;
 using byoio::stun::Duration;
 using byoio::stun::ErrorCode;
 using byoio::stun::kAttrErrorCode;
+using byoio::stun::kAttrFingerprint;
 using byoio::stun::kAttrMessageIntegrity;
 using byoio::stun::kAttrMessageIntegritySha256;
 using byoio::stun::kAttrNonce;
@@ -238,6 +240,7 @@ public:
     result<void, Error> handle_timeout(TimePoint now) {
         expire_cache(now);
         expire_allocations(now);
+        expire_pending_allocates(now);
         return {};
     }
 
@@ -271,6 +274,8 @@ public:
             for (const auto& [p, pe] : a.permissions) consider(pe);
             for (const auto& [ch, cb] : a.channels) consider(cb.expiry);
         }
+        for (const auto& [c, pa] : pending_allocates_)
+            consider(pa.created_at + pending_allocate_ttl_);
         return best;
     }
 
@@ -317,7 +322,13 @@ private:
         std::optional<Bytes> request_key;
         std::uint8_t family = kFamilyIpv4;
         std::uint32_t lifetime = 600;
+        TimePoint created_at{};
     };
+    // If the adapter never reports the relay-bind result, the pending entry
+    // (which 437-locks the 5-tuple, suppresses retransmissions via in_flight_
+    // and counts against the quota) is expired with a 508 after one full
+    // client retransmission window.
+    static constexpr Duration pending_allocate_ttl_{std::chrono::seconds{40}};
     struct CacheEntry {
         Bytes response;
         TimePoint expiry;
@@ -328,6 +339,24 @@ private:
     byoio::stun::ServerNonces<CP> nonces_;
     std::map<TransportAddress, PendingAllocate> pending_allocates_;
     std::set<std::pair<TransportAddress, TxnId>> in_flight_;
+    // Size-capped retransmission cache (see finish_response).
+    void cache_response(const std::pair<TransportAddress, TxnId>& key, CacheEntry entry) {
+        if (txn_cache_.size() >= cache_capacity_) {
+            for (auto it = txn_cache_.begin(); it != txn_cache_.end();) {
+                it = now() >= it->second.expiry ? txn_cache_.erase(it) : std::next(it);
+            }
+            while (txn_cache_.size() >= cache_capacity_) {
+                auto victim = txn_cache_.begin();
+                for (auto it = txn_cache_.begin(); it != txn_cache_.end(); ++it) {
+                    if (it->second.expiry < victim->second.expiry) victim = it;
+                }
+                txn_cache_.erase(victim);
+            }
+        }
+        txn_cache_[key] = std::move(entry);
+    }
+    static constexpr std::size_t cache_capacity_ = 1024;
+
     std::map<std::pair<TransportAddress, TxnId>, CacheEntry> txn_cache_;
     std::deque<ServerAction> actions_;
     std::deque<TurnServerOutbound> outbound_;
@@ -389,6 +418,13 @@ private:
         return false;
     }
 
+    static bool req_had_fingerprint(const TurnMessage& m) noexcept {
+        for (const auto& a : m.attrs) {
+            if (a.type == kAttrFingerprint) return true;
+        }
+        return false;
+    }
+
     static bool req_integrity_is_sha256(const TurnMessage& m) noexcept {
         for (const auto& a : m.attrs) {
             if (a.type == kAttrMessageIntegritySha256) return true;
@@ -421,23 +457,10 @@ private:
     }
 
     static bool is_known_attr(std::uint16_t type) noexcept {
+        // Shared RFC 8489 + RFC 8445 table (see attr.hpp) plus the
+        // comprehension-required TURN attributes (RFC 8656).
+        if (byoio::stun::is_known_stun_attr(type)) return true;
         switch (type) {
-            case byoio::stun::kAttrMappedAddress:
-            case byoio::stun::kAttrUsername:
-            case byoio::stun::kAttrMessageIntegrity:
-            case kAttrErrorCode:
-            case byoio::stun::kAttrUnknownAttributes:
-            case kAttrRealm:
-            case kAttrNonce:
-            case byoio::stun::kAttrMessageIntegritySha256:
-            case byoio::stun::kAttrPasswordAlgorithm:
-            case byoio::stun::kAttrUserhash:
-            case kAttrXorMappedAddress:
-            case byoio::stun::kAttrPasswordAlgorithms:
-            case byoio::stun::kAttrAlternateDomain:
-            case byoio::stun::kAttrSoftware:
-            case byoio::stun::kAttrAlternateServer:
-            case byoio::stun::kAttrFingerprint:
             case kAttrChannelNumber:
             case kAttrLifetime:
             case kAttrXorPeerAddress:
@@ -605,6 +628,7 @@ private:
         pa.family = family;
         pa.request_key = std::move(request_key);
         pa.lifetime = desired_lifetime(req, false);
+        pa.created_at = now();
         pending_allocates_[src] = std::move(pa);
         in_flight_.insert({src, req.txn_id});
         emit_action(act(ServerAction::Kind::AllocateRelaySocket, src, {}, {}, 0, family));
@@ -904,6 +928,31 @@ private:
         }
     }
 
+    // A pending Allocate whose relay-bind result never arrived is failed
+    // with 508 after pending_allocate_ttl_: without this the entry would
+    // 437-lock the client's 5-tuple, silently swallow retransmissions and
+    // count against the allocation quota forever.
+    void expire_pending_allocates(TimePoint now) {
+        for (auto it = pending_allocates_.begin(); it != pending_allocates_.end();) {
+            if (now < it->second.created_at + pending_allocate_ttl_) {
+                ++it;
+                continue;
+            }
+            const TransportAddress client = it->first;
+            PendingAllocate pa = std::move(it->second);
+            it = pending_allocates_.erase(it);
+            in_flight_.erase({client, pa.txn_id});
+            TurnMessage resp;
+            resp.method = kMethodAllocate;
+            resp.cls = MsgClass::Error;
+            resp.txn_id = pa.txn_id;
+            resp.attrs.push_back(
+                make_error_code(kErrInsufficientCapacity, "Insufficient Capacity"));
+            finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp,
+                            pa.request_key);
+        }
+    }
+
     void expire_allocations(TimePoint now) {
         for (auto it = allocations_.begin(); it != allocations_.end();) {
             auto& alloc = it->second;
@@ -938,13 +987,15 @@ private:
     void send_response(const TurnMessage& req, TransportAddress src, const TurnMessage& resp,
                        bool sign = true) {
         finish_response(src, req.txn_id, sign && req_had_integrity(req),
-                        text_attr(req, kAttrUsername), text_attr(req, kAttrRealm), resp);
+                        text_attr(req, kAttrUsername), text_attr(req, kAttrRealm), resp,
+                        std::nullopt, req_had_fingerprint(req));
     }
 
     void finish_response(TransportAddress to, const TxnId& txn, bool had_integrity,
                          const std::optional<std::string>& username,
                          const std::optional<std::string>& realm, const TurnMessage& resp,
-                         const std::optional<Bytes>& request_key = std::nullopt) {
+                         const std::optional<Bytes>& request_key = std::nullopt,
+                         bool had_fingerprint = false) {
         Bytes enc = byoio::turn::encode(resp);
         // RFC 8489 §9.2.4's final paragraph (inherited via RFC 8656 §5): a
         // response MUST use MESSAGE-INTEGRITY-SHA256 unless the request was
@@ -962,7 +1013,22 @@ private:
             auto key = request_key ? request_key : creds_->long_term_key(*username, default_realm_);
             if (key) (void)add_message_integrity(enc, to_span(*key), crypto_);
         }
-        txn_cache_[{to, txn}] = {enc, now() + cache_ttl_};
+        // RFC 8489 §7 (inherited via RFC 8656 §5): echo FINGERPRINT on the
+        // response when the request used the extension, so fingerprinting
+        // clients can verify responses per §6.3.
+        if (had_fingerprint) (void)add_fingerprint(enc, crypto_);
+        // RFC 8489 §6.3.1 (inherited via RFC 8656 §5): retransmission
+        // caching "is inappropriate for any requests that are not
+        // authenticated" -- but a *success* response reflects committed
+        // server state and MUST replay for a retransmission (reprocessing
+        // an Allocate retransmission would wrongly 437). So: success
+        // responses always cache; error responses cache only when the
+        // request was authenticated (an unsigned 401 challenge is cheap to
+        // rebuild and is the spoof-flood vector). The cache is capped so a
+        // flood of unique (source, txn) pairs cannot grow it without bound.
+        if (had_integrity || resp.cls == MsgClass::Success) {
+            cache_response({to, txn}, {enc, now() + cache_ttl_});
+        }
         outbound_.push_back({to, std::move(enc)});
     }
 

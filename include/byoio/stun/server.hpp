@@ -297,10 +297,27 @@ private:
                 }
             }
         }
+        // RFC 8489 §7: when the request used the FINGERPRINT extension, echo
+        // it on the response so fingerprinting clients can keep verifying
+        // responses per §6.3 (such a client discards a response without it).
+        if (has_attr(req, kAttrFingerprint)) {
+            (void)add_fingerprint(enc, crypto_);
+        }
         // Cache for retransmission idempotency (40s, RFC 8489 §6.3.1), keyed
         // by (source, txn id) -- see the lookup in handle_read() for why.
-        txn_cache_[{src, req.txn_id}] = {enc, now() + std::chrono::seconds(40)};
-        enqueue(src, enc);
+        // RFC 8489 §6.3.1: retransmission caching "is inappropriate for any
+        // requests that are not authenticated" -- but a *success* response
+        // reflects committed state and must replay for a retransmission, so
+        // only error responses skip the cache when the request was
+        // unauthenticated (an unsigned 401/420 is cheap to rebuild and is
+        // the spoof-flood vector). The cache is capped against unbounded
+        // growth either way.
+        const bool authenticated =
+            has_attr(req, kAttrMessageIntegrity) || has_attr(req, kAttrMessageIntegritySha256);
+        if (authenticated || resp.cls == MsgClass::Success) {
+            cache_response({src, req.txn_id}, {enc, now() + std::chrono::seconds(40)});
+        }
+        enqueue(src, std::move(enc));
         return {};
     }
 
@@ -356,34 +373,37 @@ private:
     }
 
     static bool attr_comprehension_required(std::uint16_t type) noexcept { return type < 0x8000; }
+    // Shared with TurnServerAgent via attr.hpp so the 420 decisions cannot
+    // drift (this list previously omitted RFC 8445's PRIORITY/USE-CANDIDATE,
+    // making the server 420 every ICE connectivity check).
     static bool is_known_attr(std::uint16_t type) noexcept {
-        switch (type) {
-            case kAttrMappedAddress:
-            case kAttrUsername:
-            case kAttrMessageIntegrity:
-            case kAttrErrorCode:
-            case kAttrUnknownAttributes:
-            case kAttrRealm:
-            case kAttrNonce:
-            case kAttrMessageIntegritySha256:
-            case kAttrPasswordAlgorithm:
-            case kAttrUserhash:
-            case kAttrXorMappedAddress:
-            case kAttrPasswordAlgorithms:
-            case kAttrAlternateDomain:
-            case kAttrSoftware:
-            case kAttrAlternateServer:
-            case kAttrFingerprint:
-                return true;
-            default:
-                return false;
-        }
+        return byoio::stun::is_known_stun_attr(type);
     }
 
     struct CacheEntry {
         Bytes response;
         TimePoint expiry;
     };
+
+    // Insert into the retransmission cache with a size cap: first drop
+    // already-expired entries, then the soonest-expiring one, so a flood of
+    // unique authenticated (source, txn) pairs cannot grow it without bound.
+    void cache_response(const std::pair<TransportAddress, TxnId>& key, CacheEntry entry) {
+        if (txn_cache_.size() >= cache_capacity_) {
+            for (auto it = txn_cache_.begin(); it != txn_cache_.end();) {
+                it = now() >= it->second.expiry ? txn_cache_.erase(it) : std::next(it);
+            }
+            while (txn_cache_.size() >= cache_capacity_) {
+                auto victim = txn_cache_.begin();
+                for (auto it = txn_cache_.begin(); it != txn_cache_.end(); ++it) {
+                    if (it->second.expiry < victim->second.expiry) victim = it;
+                }
+                txn_cache_.erase(victim);
+            }
+        }
+        txn_cache_[key] = std::move(entry);
+    }
+    static constexpr std::size_t cache_capacity_ = 1024;
 
     CredentialPolicy* creds_ = nullptr;
     std::string default_realm_{"example.org"};

@@ -885,6 +885,32 @@ TEST_SUITE("TurnServerAgent: Refresh and timers") {
         CHECK(find_action(h.actions, ServerAction::Kind::FreeRelaySocket) != nullptr);
     }
 
+    // Regression: a pending Allocate whose relay-bind result never arrives
+    // used to stay forever -- 437-locking the 5-tuple, swallowing
+    // retransmissions and counting against the allocation quota.
+    TEST_CASE("A pending Allocate whose relay bind never completes is failed with 508") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        TxnId txn{};
+        txn[0] = std::byte{0xD1};
+        h.deliver(client, make_allocate(txn));
+        // No handle_relay_bound / handle_relay_error: the adapter is stuck.
+        REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) != nullptr);
+
+        h.advance(std::chrono::seconds(40));
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(error_code_of(resp) == 508);
+
+        // The 5-tuple is unlocked again: a fresh Allocate is accepted
+        // (deferred with a new AllocateRelaySocket action, not 437'd).
+        h.actions.clear();
+        TxnId txn2{};
+        txn2[0] = std::byte{0xD2};
+        h.deliver(client, make_allocate(txn2));
+        CHECK(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) != nullptr);
+    }
+
     TEST_CASE("Permission expiry emits RemovePermission (allocation still alive)") {
         TestAccess::set_now(TimePoint{});
         Harness h;

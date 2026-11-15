@@ -390,6 +390,43 @@ TEST_SUITE("StunClientTransaction: fingerprint") {
         }
         CHECK(found);
     }
+
+    // RFC 8489 §6.3: when the extension is used, a response without a valid
+    // FINGERPRINT is silently discarded (transaction stays pending).
+    // Regression: the client used to never check FINGERPRINT at all.
+    TEST_CASE("a response without FINGERPRINT is discarded when the request used it") {
+        TestAccess::set_now(TimePoint{});
+        Harness h{make_cmd({}, {}, {}, true)};
+        const auto out = h.drain_one();
+        auto r = decode(to_span(out.bytes));
+        REQUIRE(r);
+        const auto txn = r.value().txn_id;
+        TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+        h.deliver(make_binding_success(txn, srflx));
+        CHECK(!h.poll_event().has_value());  // discarded
+
+        auto good = make_binding_success(txn, srflx);
+        REQUIRE(add_fingerprint(good, StubCrypto{}));
+        h.deliver(std::move(good));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == StunClientEvent::Kind::Success);
+        CHECK(ev->srflx == srflx);
+    }
+
+    TEST_CASE("a response with a corrupt FINGERPRINT is discarded") {
+        TestAccess::set_now(TimePoint{});
+        Harness h{make_cmd({}, {}, {}, true)};
+        const auto out = h.drain_one();
+        auto r = decode(to_span(out.bytes));
+        REQUIRE(r);
+        const auto txn = r.value().txn_id;
+        auto bad = make_binding_success(txn, TransportAddress::ipv4({192, 0, 2, 1}, 32853));
+        REQUIRE(add_fingerprint(bad, StubCrypto{}));
+        bad[bad.size() - 1] ^= std::byte{0xFF};
+        h.deliver(std::move(bad));
+        CHECK(!h.poll_event().has_value());
+    }
 }
 
 TEST_SUITE("StunClientTransaction: short-term credentials") {

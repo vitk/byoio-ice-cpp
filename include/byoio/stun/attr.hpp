@@ -67,6 +67,42 @@ inline constexpr bool attr_comprehension_required(std::uint16_t type) noexcept {
     return type < 0x8000;
 }
 
+// The comprehension-required attribute types this library's STUN decoders
+// understand (RFC 8489 core + RFC 8445 ICE). Shared by StunServerAgent and
+// TurnServerAgent (which extends it with RFC 8656 TURN attributes) so their
+// 420 decisions cannot drift apart -- sibling copies of this table did
+// before. Notably PRIORITY and USE-CANDIDATE are comprehension-required:
+// without them a server 420s every RFC 8445 connectivity check.
+inline bool is_known_stun_attr(std::uint16_t type) noexcept {
+    switch (type) {
+        // RFC 8489
+        case kAttrMappedAddress:
+        case kAttrUsername:
+        case kAttrMessageIntegrity:
+        case kAttrErrorCode:
+        case kAttrUnknownAttributes:
+        case kAttrRealm:
+        case kAttrNonce:
+        case kAttrMessageIntegritySha256:
+        case kAttrPasswordAlgorithm:
+        case kAttrUserhash:
+        case kAttrXorMappedAddress:
+        case kAttrPasswordAlgorithms:
+        case kAttrAlternateDomain:
+        case kAttrSoftware:
+        case kAttrAlternateServer:
+        case kAttrFingerprint:
+        // RFC 8445 (connectivity checks)
+        case kAttrPriority:
+        case kAttrUseCandidate:
+        case kAttrIceControlled:
+        case kAttrIceControlling:
+            return true;
+        default:
+            return false;
+    }
+}
+
 // ---- Typed attribute payloads ----
 struct MappedAddr {
     TransportAddress addr;

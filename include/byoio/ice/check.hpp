@@ -114,6 +114,14 @@ template <class CP>
     if (m.method != kMethodBinding || m.cls != MsgClass::Request) {
         return Error{ErrorCategory::Invalid, 0, "not a Binding request"};
     }
+    // RFC 8445 §7.3: the responder side of a check "MUST utilize the
+    // FINGERPRINT mechanism" -- a datagram without a valid FINGERPRINT is
+    // not a connectivity check (RFC 7983 demux safety net) and is dropped.
+    {
+        auto fp = verify_fingerprint(datagram, crypto);
+        if (!fp) return Error{ErrorCategory::Parse, 0, "FINGERPRINT missing"};
+        if (!fp.value()) return Error{ErrorCategory::Auth, 0, "FINGERPRINT mismatch"};
+    }
     // The sender puts the *recipient's* ufrag first, then its own (§7.2.2);
     // from this (the recipient's) side, that's our own ufrag first, then the
     // peer's -- the mirror image of what build_check_request() sends.

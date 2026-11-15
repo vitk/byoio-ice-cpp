@@ -107,6 +107,42 @@ TEST_SUITE("ICE connectivity check messages (RFC 8445 §7.2/§7.3)") {
         CHECK(*verify_fingerprint(to_span(req.value()), crypto));
     }
 
+    // RFC 8445 §7.3: the responder side MUST utilize the FINGERPRINT
+    // mechanism. Regression: parse_inbound_check used to accept checks with a
+    // corrupt or missing FINGERPRINT as long as MESSAGE-INTEGRITY verified.
+    TEST_CASE("responder drops a check whose FINGERPRINT CRC is corrupt") {
+        OpenSSLCrypto crypto;
+        const IceCredentials peer{"bob", "bobpwd"};
+        const IceCredentials local{"bob", "bobpwd"};
+        auto req = build_check_request(make_txn(0x3b), "alice", peer, 1, IceRole::Controlling, 1,
+                                       false, crypto);
+        REQUIRE(req);
+        // FINGERPRINT is the last attribute: 4-byte header + 4-byte CRC.
+        REQUIRE(req.value().size() >= 28);
+        Bytes corrupted = req.value();
+        corrupted[corrupted.size() - 1] ^= std::byte{0xFF};
+        auto parsed = parse_inbound_check(to_span(corrupted), local, "alice", crypto);
+        CHECK(!parsed.has_value());
+    }
+
+    TEST_CASE("responder drops a check without a FINGERPRINT attribute") {
+        OpenSSLCrypto crypto;
+        const IceCredentials peer{"bob", "bobpwd"};
+        const IceCredentials local{"bob", "bobpwd"};
+        auto req = build_check_request(make_txn(0x3c), "alice", peer, 1, IceRole::Controlling, 1,
+                                       false, crypto);
+        REQUIRE(req);
+        // Strip the trailing FINGERPRINT attribute (8 bytes) and shrink the
+        // message length field to match, leaving an otherwise valid check.
+        REQUIRE(req.value().size() >= 28);
+        Bytes stripped(req.value().begin(), req.value().end() - 8);
+        const auto old_len = byoio::core::load_be16(byoio::core::as_u8(stripped.data()) + 2);
+        byoio::core::store_be16(byoio::core::as_u8(stripped.data()) + 2,
+                                static_cast<std::uint16_t>(old_len - 8));
+        auto parsed = parse_inbound_check(to_span(stripped), local, "alice", crypto);
+        CHECK(!parsed.has_value());
+    }
+
     TEST_CASE("USE-CANDIDATE nomination flag survives the round-trip") {
         OpenSSLCrypto crypto;
         const IceCredentials peer{"remote", "remotepwd"};

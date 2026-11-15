@@ -885,13 +885,15 @@ TEST_SUITE("TurnClient sans-IO: 438 Stale Nonce and lifecycle edges") {
         CHECK(has_token);
     }
 
-    TEST_CASE("Short lifetime (<=60s) arms a zero-delay refresh") {
+    TEST_CASE("Short lifetime (<=60s) arms the refresh at half the lifetime") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;
         h.send(make_cmd(TurnClientCmd::Kind::Allocate));
         const auto out = h.drain_one();
         const auto txn = txn_of(to_span(out.bytes));
-        // Grant 30s: refresh = max(0, 30-60) = 0 (exercises the ternary false branch).
+        // Grant 30s: refresh = 30 - min(60, 15) = 15s. The old fixed -60s
+        // clamped to a zero delay, firing a Refresh transaction on every
+        // timer tick (a refresh storm against short-lifetime servers).
         h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
                                      TransportAddress::ipv4({192, 0, 2, 1}, 32853), 30));
         const auto ev = h.poll_event();
@@ -899,6 +901,15 @@ TEST_SUITE("TurnClient sans-IO: 438 Stale Nonce and lifecycle edges") {
         CHECK(ev->kind == TurnClientEvent::Kind::Allocated);
         CHECK(ev->lifetime == 30);
         CHECK(h.tc.allocated());
+
+        h.advance(std::chrono::seconds(14));
+        CHECK(!h.tc.poll_write().has_value());  // not yet
+        h.advance(std::chrono::seconds(1));
+        const auto refresh = h.tc.poll_write();
+        REQUIRE(refresh.has_value());
+        const auto msg = byoio::turn::decode(to_span(refresh->bytes));
+        REQUIRE(msg.has_value());
+        CHECK(msg.value().method == kMethodRefresh);
     }
 }
 

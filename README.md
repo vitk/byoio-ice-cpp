@@ -176,7 +176,7 @@ the sans-IO design principle this library follows). The namespaces mirror the de
 
 | RFC | Title | Coverage |
 | --- | --- | --- |
-| 8489 | Session Traversal Utilities for NAT (STUN) | full codec + auth (short- and long-term, MESSAGE-INTEGRITY/SHA256, USERHASH, PASSWORD-ALGORITHMS, FINGERPRINT); client + server state machines |
+| 8489 | Session Traversal Utilities for NAT (STUN) | full codec (short- and long-term credentials, MESSAGE-INTEGRITY/SHA256, USERHASH, PASSWORD-ALGORITHMS, FINGERPRINT — sent and verified where the RFC requires); client + server state machines. PASSWORD-ALGORITHMS *negotiation* remains partial — see conformance |
 | 8656 | Traversal Using Relays around NAT (TURN) | codec + `TurnClient` + `TurnServer` (Allocate/Refresh/Permissions/Channels/Send/Data; 401/437/440/441/442/443/486/508; allocation/permission/channel expiry) |
 | 7983 | Multiplexing Scheme Updates for SRTP/DTLS | demux `classify(first byte)` — STUN vs ChannelData vs DTLS/SRTP/ZRTP |
 | 7064 | STUN URI | `stun:`/`stuns:` parsing (default ports 3478/5349, IPv4/bracketed IPv6) + sans-IO `StunDiscovery`/`DnsResolver` |
@@ -267,6 +267,7 @@ ctest --test-dir build --output-on-failure
 | `BYOIO_WARNINGS_AS_ERRORS` | `ON` | `-Wall -Wextra -Wpedantic -Werror` |
 | `BYOIO_BUILD_TESTS` | `ON` | doctest unit + integration suites |
 | `BYOIO_BUILD_EXAMPLES` | `OFF` | blocking-UDP STUN client/server + loopback test |
+| `BYOIO_BUILD_ASIO_TESTS` | `OFF` | real TCP/TLS + coturn integration tests via Boost.Asio; requires `BYOIO_BUILD_TESTS` |
 | `BYOIO_BUILD_ASIO_EXAMPLES` | `OFF` | asynchronous Boost.Asio STUN client/server + loopback test |
 | `BYOIO_BUILD_NETNS_TESTS` | `OFF` | Linux namespace NAT/netem integration; requires ASIO examples |
 | `BYOIO_BUILD_FUZZ` | `OFF` | libFuzzer targets (Clang only; ASan+UBSan folded in) |
@@ -353,7 +354,7 @@ add_subdirectory(third_party/byoio-ice-cpp)
 
 - **Footgun**: `BYOIO_BUILD_TESTS` defaults `ON` (it's meant for this repo's own
   development builds). A plain `add_subdirectory()` without overriding it also runs
-  this library's `enable_testing()` + `add_subdirectory(tests)`, registering all 22 of
+  this library's `enable_testing()` + `add_subdirectory(tests)`, registering all 24 of
   its own doctest suites inside *your* build. Set `BYOIO_BUILD_TESTS=OFF` (as above)
   before vendoring it. `BYOIO_BUILD_EXAMPLES` already defaults `OFF`, so no action is
   needed there.
@@ -765,15 +766,14 @@ is the committed, curated list of RFCs this project cares about.
   any mapping -- that breaks unassisted ICE, which is also exactly why a TURN relay
   (not a smarter STUN-only trick) is the standard fix.
 - **Routing ICE checks through a TURN relay candidate needs explicit adapter bridging.**
-  `CandidateGatherer`'s gathered Relay candidate sets `base` to the physical gathering
-  interface (correct for signaling, consistent with every other candidate type it
-  gathers), not the relayed address -- so a generic adapter that sends every
-  `IceOutboundDatagram` as a plain `sendto()` has no way to tell a Relay-local pair
-  apart from a Host/Srflx one and route it through `TurnClient::SendTo`/
-  `SendDataChannel` instead. `tests/ice_nat_sim_tests.cpp`'s TURN-rescue scenario
-  works around this in the test harness (a standalone `TurnClient` + a Relay candidate
-  constructed with `base == address`); see
-  [docs/conformance.md](docs/conformance.md)'s RFC 4787 section for the full writeup.
+  A gathered Relay candidate has `base == address` (RFC 8445 §3; see
+  [docs/conformance.md](docs/conformance.md)'s "Relay candidate bases and adapter
+  routing"). `IceOutboundDatagram::local` carries the relay address for a relay pair,
+  so a generic adapter that sends every datagram as a plain `sendto()` from the
+  candidate's base cannot serve relay pairs: the adapter must map that address to the
+  `TurnClient` allocation and send via `SendTo`/`SendDataChannel`. The
+  `tests/ice_nat_sim_tests.cpp` TURN-rescue scenario demonstrates the explicit
+  `RelayPeer` bridge; automatic relay forwarding is not shipped.
 - **An ICE check's RTO must stay below its actual round trip**, or RFC 8445 §7.3.1.4's
   re-trigger (documented in `checklist.hpp` as restarting an already-`InProgress`
   pair's check from scratch, at most once per `IceAgentConfig::ta` pacing tick) can

@@ -135,6 +135,12 @@ public:
             return {};
         }
         if (msg.method != byoio::stun::kMethodBinding) return {};
+        // RFC 8445 §7.2.4: "The FINGERPRINT mechanism MUST be used for
+        // connectivity checks" -- every request this transaction sends
+        // carries one (build_check_request appends it), so a response without
+        // a valid FINGERPRINT is silently discarded.
+        auto fp = byoio::stun::verify_fingerprint(to_span(dg.data), crypto_);
+        if (!fp || !fp.value()) return {};
         auto v = byoio::stun::verify_message_integrity(
             to_span(dg.data), to_span(byoio::stun::short_term_key(cmd_.peer.pwd)), crypto_);
         if (!v || !v.value()) return {};  // discard: leave the transaction pending

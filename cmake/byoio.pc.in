@@ -4,7 +4,7 @@ libdir=${exec_prefix}/@CMAKE_INSTALL_LIBDIR@
 includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
 
 Name: byoio-ice-cpp
-Description: Sans-IO STUN (RFC 8489) and TURN (RFC 8656) for C++20
+Description: Sans-IO STUN (RFC 8489), TURN (RFC 8656) and ICE (RFC 8445) for C++20
 Version: @PROJECT_VERSION@
 URL: https://github.com/vitk/byoio-ice-cpp
 @BYOIO_PC_REQUIRES_PRIVATE_LINE@

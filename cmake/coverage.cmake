@@ -86,7 +86,10 @@ function(byoio_add_coverage_target)
     else()  # GCC gcov
         add_custom_target(byoio-coverage
             COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
-            COMMAND ${BYOIO_GCOV} ${CMAKE_SOURCE_DIR}/src/*.cpp
+            # The library is header-only, so the instrumented units are the
+            # test executables' .gcno files (one per TU, each covering every
+            # header it includes), not the single src/*.cpp file.
+            COMMAND /bin/sh -c "find ${CMAKE_BINARY_DIR} -name '*.gcno' -exec ${BYOIO_GCOV} {} +"
             COMMENT "Generating coverage summary (GCC gcov) in ${CMAKE_BINARY_DIR}"
             WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
     endif()

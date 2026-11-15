@@ -126,6 +126,14 @@ public:
         // a TURN Allocate success reusing a colliding txn id) must not be
         // mistaken for the outcome of this Binding transaction.
         if (msg.method != kMethodBinding) return {};
+        // RFC 8489 §6.3: "If the FINGERPRINT extension is being used, the
+        // agent checks that the FINGERPRINT attribute is present and contains
+        // the correct value. If any errors are detected, the message is
+        // silently discarded." Being used = our request carried it.
+        if (cmd_.fingerprint) {
+            auto fp = verify_fingerprint(to_span(dg.data), crypto_);
+            if (!fp || !fp.value()) return {};
+        }
         // RFC 8489 §9.1.4 / §9.2.5: once a request carried credentials, the
         // response (success or error) must be re-authenticated with the same
         // key before being trusted; on mismatch/absence it is discarded as if
