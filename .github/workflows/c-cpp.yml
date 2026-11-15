@@ -14,10 +14,8 @@ jobs:
     steps:
     - uses: actions/checkout@v4
     - name: configure
-      run: ./configure
-    - name: make
-      run: make
-    - name: make check
-      run: make check
-    - name: make distcheck
-      run: make distcheck
+      run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+    - name: build
+      run: cmake --build build --parallel
+    - name: test
+      run: ctest --test-dir build --output-on-failure
