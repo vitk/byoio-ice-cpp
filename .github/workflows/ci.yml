@@ -74,7 +74,10 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
           -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} ${{ matrix.opts }}
       - name: Build
-        run: cmake --build build -j
+        # Cap parallel compiles: an unbounded make -j on 4-vCPU runners runs
+        # ~24 sanitizer-instrumented TUs at once and exhausts runner memory
+        # (the whole job gets canceled with no diagnostic).
+        run: cmake --build build -j 4
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
@@ -111,7 +114,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
           -DCMAKE_CXX_COMPILER=clang++ -DBYOIO_COVERAGE=ON
       - name: Build, test, and report
-        run: cmake --build build -j --target byoio-coverage
+        run: cmake --build build -j 4 --target byoio-coverage
       - name: Upload HTML report
         uses: actions/upload-artifact@v4
         with:

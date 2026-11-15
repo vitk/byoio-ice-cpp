@@ -61,8 +61,8 @@ private:
         return error(s);
     }
     std::uint16_t u16(std::size_t p) const {
-        return (std::to_integer<unsigned>(partial_[p]) << 8) |
-               std::to_integer<unsigned>(partial_[p + 1]);
+        return static_cast<std::uint16_t>((std::to_integer<unsigned>(partial_[p]) << 8) |
+                                          std::to_integer<unsigned>(partial_[p + 1]));
     }
     core::Bytes partial_;
     std::size_t target_ = 4;

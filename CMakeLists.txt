@@ -45,10 +45,25 @@ if(BYOIO_BUILD_NETNS_TESTS AND NOT BYOIO_BUILD_ASIO_EXAMPLES)
     message(FATAL_ERROR "BYOIO_BUILD_NETNS_TESTS requires BYOIO_BUILD_ASIO_EXAMPLES=ON")
 endif()
 
+# ---- Windows/MSVC portability ----
+# These apply to everything built from this tree (library targets are
+# header-only; the TUs are tests/examples/fuzz). NOMINMAX/WIN32_LEAN_AND_MEAN
+# keep windows.h -- dragged in by OpenSSL's headers -- from defining min()/max
+# macros that break std::min/std::max uses in the library headers. Consumers
+# compiling the headers on Windows need NOMINMAX defined on their side too.
+# OPENSSL_SUPPRESS_DEPRECATED: the minimum supported OpenSSL is 3.0, but 4.x
+# (e.g. chocolatey on CI) deprecates still-supported APIs like SSL_set1_host.
+if(MSVC)
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN OPENSSL_SUPPRESS_DEPRECATED)
+endif()
+
 # ---- Warning flags ----
 if(BYOIO_WARNINGS_AS_ERRORS)
     if(MSVC)
-        add_compile_options(/WX /W4)
+        # /wd4459 (declaration hides global): the Linux flags do not enable
+        # -Wshadow either, and test globals (client/server/peer/relayed)
+        # collide with same-named parameters in header inline functions.
+        add_compile_options(/WX /W4 /wd4459)
     else()
         add_compile_options(-Wall -Wextra -Wpedantic -Werror)
     endif()

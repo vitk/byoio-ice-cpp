@@ -129,11 +129,16 @@ struct Contexts {
         X509_gmtime_adj(X509_getm_notBefore(cert), -60);
         X509_gmtime_adj(X509_getm_notAfter(cert), 3600);
         REQUIRE(X509_set_pubkey(cert, key) == 1);
-        auto* name = X509_get_subject_name(cert);
+        // Build the subject name standalone: X509_get_subject_name() returns
+        // const X509_NAME* in OpenSSL 4.x, so it cannot be mutated in place.
+        X509_NAME* name = X509_NAME_new();
+        REQUIRE(name);
         REQUIRE(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
                                            reinterpret_cast<const unsigned char*>("turn.test"), -1,
                                            -1, 0) == 1);
+        REQUIRE(X509_set_subject_name(cert, name) == 1);
         REQUIRE(X509_set_issuer_name(cert, name) == 1);
+        X509_NAME_free(name);
         X509V3_CTX vctx{};
         X509V3_set_ctx(&vctx, cert, cert, nullptr, nullptr, 0);
         auto* ext = X509V3_EXT_conf_nid(nullptr, &vctx, NID_subject_alt_name,
