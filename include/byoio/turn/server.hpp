@@ -836,7 +836,6 @@ private:
         resp.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{pa.lifetime}}});
         return finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp,
                                pa.request_key);
-        return {};
     }
 
     result<void, Error> handle_relay_error(TransportAddress client) {
@@ -853,7 +852,6 @@ private:
         resp.attrs.push_back(make_error_code(kErrInsufficientCapacity, "Insufficient Capacity"));
         return finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp,
                                pa.request_key);
-        return {};
     }
 
     result<void, Error> handle_peer_datagram(TransportAddress relayed, TransportAddress peer,
