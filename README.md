@@ -665,10 +665,11 @@ libFuzzer regression runs. With `-DBYOIO_BUILD_EXAMPLES=ON` the build adds the
 `stun_loopback_test`, `turn_echo`, `turn_coturn_test`, `ice_echo`, and
 `ice_nice_interop_test` entries (`turn_coturn_test`/`ice_nice_interop_test` skip via
 `SKIP_RETURN_CODE 77` if coturn/libnice aren't reachable; `turn_echo`/`ice_echo` are
-self-contained). An ASan+UBSan build is green with no sanitizer trips. clang-format is
-clean.
-clang-tidy is advisory (config in `.clang-tidy`); wire it into CI to verify
-automatically.
+self-contained). An ASan+UBSan build is green with no sanitizer trips.
+clang-format is enforced in CI ([ci.yml](.github/workflows/ci.yml), which also
+runs the gcc/clang build matrix, sanitizer, fuzz-smoke, and coverage jobs).
+clang-tidy runs in CI as an advisory (non-blocking) job (config in
+`.clang-tidy`).
 
 ### Running the coturn interop test
 
