@@ -21,6 +21,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <concepts>
 #include <cstring>
 #include <optional>
@@ -187,28 +188,49 @@ public:
     }
 
     // Block until the socket is readable or `timeout` elapses.  Returns true if
-    // a datagram is available (call recvfrom), false on timeout.
+    // a datagram is available (call recvfrom), false on timeout.  A signal
+    // (EINTR) restarts the wait with the remaining time rather than being
+    // folded into a timeout.
     template <class Rep, class Period>
     bool wait_readable(std::chrono::duration<Rep, Period> timeout) {
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(timeout);
         if (ms.count() < 0) ms = std::chrono::milliseconds(0);
-        pollfd pfd{};
-        pfd.fd = fd_;
-        pfd.events = POLLIN;
-        const int r = ::poll(&pfd, 1, static_cast<int>(ms.count()));
-        if (r < 0) {
-            if (errno == EINTR) return false;
+        const auto deadline = std::chrono::steady_clock::now() + ms;
+        for (;;) {
+            pollfd pfd{};
+            pfd.fd = fd_;
+            pfd.events = POLLIN;
+            // poll's timeout is a signed int in milliseconds; clamp anything
+            // larger (a negative cast would block forever) and let the
+            // deadline arithmetic below keep the true remaining time.
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       deadline - std::chrono::steady_clock::now())
+                                       .count();
+            const int wait_ms = remaining > INT_MAX ? INT_MAX
+                                : remaining < 0     ? 0
+                                                    : static_cast<int>(remaining);
+            const int r = ::poll(&pfd, 1, wait_ms);
+            if (r > 0) return (pfd.revents & POLLIN) != 0;
+            if (r == 0) return false;
+            if (errno == EINTR) {
+                if (std::chrono::steady_clock::now() >= deadline) return false;
+                continue;
+            }
             throw std::system_error(errno, std::system_category(), "poll");
         }
-        return r > 0 && (pfd.revents & POLLIN) != 0;
     }
 
     void sendto(const TransportAddress& to, ByteSpan data) {
         sockaddr_storage ss{};
         const socklen_t len = to_sockaddr(to, ss);
-        const ssize_t n =
-            ::sendto(fd_, data.data(), data.size(), 0, reinterpret_cast<sockaddr*>(&ss), len);
-        if (n < 0) throw std::system_error(errno, std::system_category(), "sendto");
+        // A signal delivered mid-send must not kill the loop driver: retry
+        // transient interruptions like recvfrom() below does.
+        for (;;) {
+            const ssize_t n =
+                ::sendto(fd_, data.data(), data.size(), 0, reinterpret_cast<sockaddr*>(&ss), len);
+            if (n >= 0) return;
+            if (errno != EINTR) throw std::system_error(errno, std::system_category(), "sendto");
+        }
     }
 
     // Receive one datagram (assumes wait_readable() returned true).  Returns

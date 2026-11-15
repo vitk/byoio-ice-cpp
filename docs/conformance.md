@@ -17,7 +17,7 @@ unit/integration tests; gaps are noted explicitly.
 | MESSAGE-INTEGRITY-SHA256 (16..32 B, multiple of 4), FINGERPRINT (CRC-32 ⊕ 0x5354554E) | §14.5–14.7 | covered | M1 |
 | USERHASH, PASSWORD-ALGORITHMS, PASSWORD-ALGORITHM | §14.3–14.12 | covered | M1 |
 | Short-term credentials (key = password) | §9.1.1 | covered | M1 |
-| Long-term credentials (MD5 ha1, bounded 401/438 challenges, source-bound expiring server nonces) | §9.2 | partial: legacy challenge flow covered; PASSWORD-ALGORITHMS negotiation remains unsupported | M1 |
+| Long-term credentials (MD5 ha1, bounded 401/438 challenges, source-bound expiring server nonces, base64url-encoded to fit §14.10's <128-character NONCE budget) | §9.2/§14.10 | partial: legacy challenge flow covered; PASSWORD-ALGORITHMS negotiation remains unsupported | M1 |
 | RFC 5769 test vectors decoded + re-encoded byte-exact | — | covered | M1 |
 | RFC 8489 Appendix B.1 long-term-auth vector (erratum EID 6268 corrected) | App. B | covered | M1 |
 | Retransmission policy (RTO 500ms, Rc=7 requests, Rm=16 final-wait multiplier, timeout at 39.5s) | §6.2.1 | covered | M2 |
@@ -103,7 +103,7 @@ unit/integration tests; gaps are noted explicitly.
 | Non-symmetric transport address discard | §7.2.5.2.1 | covered | M7 |
 | `CheckClientTransaction`: per-pair check with retransmission (reuses `RetxPolicy`/`RetxState`) | §7.2 | covered | M7 |
 | Checklist initial state computation (frozen algorithm, foundation grouping) | §6.1.4.1 | covered | M8 |
-| Ordinary check selection (Waiting-first, Frozen fallback) + triggered-check queue | §6.1.4.2/§7.2.5.4 | covered | M8 |
+| Ordinary check selection (Waiting-first, then per-foundation unfreezing: a foundation's next Frozen pair only once no pair of that foundation is Waiting/In-Progress) + triggered-check queue | §6.1.4.2/§7.2.5.4 | covered | M8 |
 | Success-triggered unfreezing of same-foundation pairs | §7.2.5.3.3 | covered (within one checklist; cross-checklist propagation is the caller's job — see `unfreeze_foundation()`) | M8 |
 | `IceAgent`: Ta pacing, per-pair check dispatch | §6.1.4.2/§14.2 | covered | M8 |
 | Server-side inbound check processing (validate, respond) | §7.3.1 | covered | M8 |

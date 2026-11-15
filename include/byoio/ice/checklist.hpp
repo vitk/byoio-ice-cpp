@@ -159,11 +159,31 @@ public:
             pairs_[*idx].state = CandidatePairState::InProgress;
             return idx;
         }
-        if (auto idx = highest_priority_in_state(CandidatePairState::Frozen)) {
-            pairs_[*idx].state = CandidatePairState::InProgress;
-            return idx;
+        // RFC 8445 §6.1.4.2 step 2: for a given foundation, only unfreeze a
+        // pair when *no* pair with that foundation (in any checklist; here
+        // one checklist per agent) is Waiting or In-Progress -- the frozen
+        // algorithm's whole point of limiting simultaneous checks per
+        // foundation. Unfreezing the top Frozen pair unconditionally let
+        // every foundation progress in parallel.
+        for (std::size_t i = 0; i < pairs_.size(); ++i) {
+            if (pairs_[i].state != CandidatePairState::Frozen) continue;
+            if (foundation_active(pairs_[i].foundation())) continue;
+            pairs_[i].state = CandidatePairState::InProgress;
+            return i;
         }
         return std::nullopt;
+    }
+
+    // Is any pair with this foundation Waiting or In-Progress?
+    [[nodiscard]] bool foundation_active(const std::string& foundation) const {
+        for (const auto& p : pairs_) {
+            if (p.foundation() != foundation) continue;
+            if (p.state == CandidatePairState::Waiting ||
+                p.state == CandidatePairState::InProgress) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // RFC 8445 §8.2.1 "Peer Is Full": an ICE-lite agent never runs the

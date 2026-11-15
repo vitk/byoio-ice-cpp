@@ -625,6 +625,17 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
     }
 }
 
+TEST_CASE("issued nonces fit the RFC 8489 §14.10 length budget and round-trip") {
+    RealTestAccess::set_now(TimePoint{});
+    TestCreds creds;
+    RealServer agent{&creds};
+    const auto nonce = issued_nonce(agent, client);
+    // §14.10: "The NONCE attribute MUST be fewer than 128 characters."
+    // Regression: the hex encoding produced 149.
+    CHECK(nonce.size() < 128);
+    CHECK(nonce.starts_with("byoio1:"));
+}
+
 TEST_CASE("long-term server rejects expired, tampered and cross-source nonces") {
     RealTestAccess::set_now(TimePoint{});
     TestCreds creds;

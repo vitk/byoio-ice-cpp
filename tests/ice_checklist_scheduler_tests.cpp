@@ -99,22 +99,37 @@ TEST_SUITE("Checklist ordinary check selection (RFC 8445 §6.1.4.2)") {
         CHECK(cl.pair(*idx).state == CandidatePairState::InProgress);
     }
 
-    TEST_CASE("falls back to unfreezing the highest-priority Frozen pair once Waiting is empty") {
+    TEST_CASE("unfreezes per-foundation: one active check per foundation (§6.1.4.2 step 2)") {
         Checklist cl;
         std::vector<CandidatePair> pairs;
         pairs.push_back(make_test_pair("F1", "f1", kComponentRtp, 100));
         pairs.push_back(
             make_test_pair("F1", "f1", kComponentRtcp, 50));  // same foundation, stays Frozen
+        pairs.push_back(make_test_pair("F2", "f2", kComponentRtp, 40));  // other foundation
         cl.initialize(std::move(pairs));
 
         auto first = cl.next_check();
         REQUIRE(first.has_value());
-        CHECK(cl.pair(*first).priority == 100);  // the Waiting one
+        CHECK(cl.pair(*first).priority == 100);  // the Waiting F1 pair
 
-        auto second = cl.next_check();
-        REQUIRE(second.has_value());
-        CHECK(cl.pair(*second).priority == 50);  // unfrozen Frozen pair
-        CHECK(cl.pair(*second).state == CandidatePairState::InProgress);
+        // F1's first check is still InProgress: the second F1 pair must stay
+        // Frozen. Regression: this used to unfreeze the top Frozen pair
+        // unconditionally, running every foundation in parallel.
+        auto same = cl.next_check();
+        REQUIRE(same.has_value());
+        CHECK(cl.pair(*same).priority == 40);  // F2 unfreezes instead
+        CHECK(cl.pair(1).state == CandidatePairState::Frozen);
+
+        // Nothing else: two foundations, two InProgress checks.
+        CHECK_FALSE(cl.next_check().has_value());
+
+        // Once F1's active check finishes (Succeeded), the next F1 pair
+        // unfreezes -- Succeeded does not hold the foundation.
+        cl.pair(*first).state = CandidatePairState::Succeeded;
+        auto second_f1 = cl.next_check();
+        REQUIRE(second_f1.has_value());
+        CHECK(cl.pair(*second_f1).priority == 50);
+        CHECK(cl.pair(*second_f1).state == CandidatePairState::InProgress);
     }
 
     TEST_CASE("returns nullopt once nothing is Waiting, Frozen, or triggered") {
