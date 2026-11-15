@@ -212,12 +212,14 @@ public:
                     return Error{ErrorCategory::Invalid, 0, "discovery already started"};
                 }
                 uri_ = std::move(cmd.uri);
+                request_emitted_ = false;
                 state_ = State::Resolving;
                 return {};
             case StunDiscoveryCmd::Kind::Cancel:
                 state_ = State::Idle;
                 uri_ = {};
                 discovered_.reset();
+                request_emitted_ = false;
                 return {};
         }
         return {};
@@ -248,7 +250,9 @@ public:
 
     result<void, Error> close() {
         state_ = State::Idle;
+        uri_ = {};
         discovered_.reset();
+        request_emitted_ = false;
         return {};
     }
 

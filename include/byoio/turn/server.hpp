@@ -653,27 +653,34 @@ private:
         if (it == allocations_.end()) {
             return send_error(req, src, kErrAllocationMismatch, "Allocation Mismatch");
         }
-        bool got_peer = false;
-        TransportAddress peer;
+        // RFC 8656 §10.2: the request "MUST contain at least one XOR-PEER-
+        // ADDRESS attribute and MAY contain multiple such attributes... the
+        // server installs or refreshes a permission for the IP address
+        // contained in each XOR-PEER-ADDRESS attribute."
+        std::vector<TransportAddress> peers;
         for (const auto& a : req.attrs) {
             if (a.type == kAttrXorPeerAddress) {
                 if (const auto* v = std::get_if<XorPeerAddress>(&a.value)) {
-                    peer = v->addr;
-                    got_peer = true;
+                    peers.push_back(v->addr);
                 }
             }
         }
-        if (!got_peer) {
+        if (peers.empty()) {
             return send_error(req, src, 400, "Bad Request");
         }
-        // 443 Peer Address Family Mismatch.
-        if (peer_family_mismatch(peer, it->second.relayed)) {
-            return send_error(req, src, kErrPeerAddressFamilyMismatch,
-                              "Peer Address Family Mismatch");
+        // 443 Peer Address Family Mismatch (checked per peer; the RFC rejects
+        // the request if an address family differs from the allocation's).
+        for (const auto& peer : peers) {
+            if (peer_family_mismatch(peer, it->second.relayed)) {
+                return send_error(req, src, kErrPeerAddressFamilyMismatch,
+                                  "Peer Address Family Mismatch");
+            }
         }
-        it->second.permissions[permission_key(peer)] =
-            now() + std::chrono::seconds(permission_lifetime_);
-        emit_action(act(ServerAction::Kind::InstallPermission, src, it->second.relayed, peer));
+        for (const auto& peer : peers) {
+            it->second.permissions[permission_key(peer)] =
+                now() + std::chrono::seconds(permission_lifetime_);
+            emit_action(act(ServerAction::Kind::InstallPermission, src, it->second.relayed, peer));
+        }
         TurnMessage resp;
         resp.method = kMethodCreatePermission;
         resp.cls = MsgClass::Success;

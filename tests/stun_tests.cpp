@@ -714,6 +714,47 @@ TEST_SUITE("attribute round-trips") {
         CHECK(std::get<RawAttr>(r.value().attrs[2].value).value ==
               Bytes{std::byte{0xAA}, std::byte{0xBB}, std::byte{0xCC}});
     }
+    TEST_CASE("PASSWORD-ALGORITHMS entries are padded to 32-bit boundaries (§14.11)") {
+        // Hand-built conformant wire bytes: entry 1 has 2 parameter bytes
+        // plus 2 padding bytes; entry 2 starts on the next 4-byte boundary.
+        // A decoder advancing by the unpadded length desynchronizes and
+        // mis-parses entry 2 as garbage.
+        const Bytes wire{std::byte{0x00}, std::byte{0x01},   // algorithm 1
+                         std::byte{0x00}, std::byte{0x02},   // params length 2
+                         std::byte{0xAA}, std::byte{0xBB},   // params
+                         std::byte{0x00}, std::byte{0x00},   // padding to 32 bits
+                         std::byte{0x00}, std::byte{0x02},   // algorithm 2
+                         std::byte{0x00}, std::byte{0x00}};  // params length 0
+        const auto buf = stun_msg_with_attr(kAttrPasswordAlgorithms, to_span(wire));
+        auto r = decode(to_span(buf));
+        REQUIRE(r);
+        const auto& pa = std::get<PwdAlgorithms>(r.value().attrs[0].value);
+        REQUIRE(pa.algs.size() == 2);
+        CHECK(pa.algs[0].algorithm == 1);
+        CHECK(pa.algs[0].parameters == Bytes{std::byte{0xAA}, std::byte{0xBB}});
+        CHECK(pa.algs[1].algorithm == 2);
+        CHECK(pa.algs[1].parameters.empty());
+
+        // The encoder pads the same way: one entry with 3 parameter bytes
+        // occupies a value length of 8 (header + params + 1 pad byte) and
+        // the padding byte on the wire is zero.
+        StunMessage m;
+        m.method = kMethodBinding;
+        m.attrs.push_back(
+            Attr{kAttrPasswordAlgorithms,
+                 PwdAlgorithms{{{1, Bytes{std::byte{0x01}, std::byte{0x02}, std::byte{0x03}}}}}});
+        const auto enc = encode(m);
+        REQUIRE(enc.size() >= 32);
+        const auto* p = as_u8(enc.data()) + 20;
+        CHECK(load_be16(p) == kAttrPasswordAlgorithms);
+        CHECK(load_be16(p + 2) == 8);
+        CHECK(load_be16(p + 4) == 1);
+        CHECK(load_be16(p + 6) == 3);
+        CHECK(enc[28] == std::byte{0x01});  // parameters
+        CHECK(enc[29] == std::byte{0x02});
+        CHECK(enc[30] == std::byte{0x03});
+        CHECK(enc[31] == std::byte{0x00});  // zero padding byte
+    }
 }
 
 TEST_CASE("default UDP policy sends seven requests and times out at 39.5 seconds") {

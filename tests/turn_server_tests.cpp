@@ -127,6 +127,18 @@ Bytes make_create_permission(TxnId txn, TransportAddress p) {
     return byoio::turn::encode(m);
 }
 
+// RFC 8656 §10.2: one request, several XOR-PEER-ADDRESS attributes.
+Bytes make_create_permission_multi(TxnId txn, std::vector<TransportAddress> peers) {
+    TurnMessage m;
+    m.method = kMethodCreatePermission;
+    m.cls = MsgClass::Request;
+    m.txn_id = txn;
+    for (const auto& p : peers) {
+        m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{p}}});
+    }
+    return byoio::turn::encode(m);
+}
+
 Bytes make_channel_bind(TxnId txn, std::uint16_t channel, TransportAddress p) {
     TurnMessage m;
     m.method = kMethodChannelBind;
@@ -533,6 +545,62 @@ TEST_SUITE("TurnServerAgent: CreatePermission") {
         const auto out = h.drain_one();
         const auto resp = decode_resp(to_span(out.bytes));
         CHECK(error_code_of(resp) == 443);
+    }
+
+    // RFC 8656 §10.2: a request MAY carry multiple XOR-PEER-ADDRESS
+    // attributes and the server installs a permission for each.  Regression
+    // test: the loop used to keep only the last peer's address.
+    TEST_CASE("CreatePermission with multiple peers installs every permission") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+        const TransportAddress peer2 = TransportAddress::ipv4({203, 0, 113, 6}, 4001);
+
+        TxnId txn{};
+        txn[0] = std::byte{0xC4};
+        h.deliver(client, make_create_permission_multi(txn, {peer, peer2}));
+
+        int installs = 0;
+        bool got_peer = false, got_peer2 = false;
+        for (const auto& a : h.actions) {
+            if (a.kind != ServerAction::Kind::InstallPermission) continue;
+            ++installs;
+            CHECK(a.client == client);
+            CHECK(a.relayed == relayed);
+            got_peer |= a.peer == peer;
+            got_peer2 |= a.peer == peer2;
+        }
+        CHECK(installs == 2);
+        CHECK(got_peer);
+        CHECK(got_peer2);
+
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(resp.method == kMethodCreatePermission);
+        CHECK(resp.cls == MsgClass::Success);
+
+        // Both permissions actually admit peer datagrams (the pre-fix bug
+        // silently dropped traffic to all but the last peer).
+        h.peer_datagram(relayed, peer, from_hex("01020304"));
+        auto fwd1 = h.drain_one();
+        CHECK(xor_peer_of(decode_resp(to_span(fwd1.bytes))) == peer);
+        h.peer_datagram(relayed, peer2, from_hex("05060708"));
+        auto fwd2 = h.drain_one();
+        CHECK(xor_peer_of(decode_resp(to_span(fwd2.bytes))) == peer2);
+    }
+
+    TEST_CASE("CreatePermission with mixed families is rejected whole (443, nothing installed)") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);  // relayed is IPv4
+
+        TxnId txn{};
+        txn[0] = std::byte{0xC5};
+        h.deliver(client, make_create_permission_multi(txn, {peer, peer6}));
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(error_code_of(resp) == 443);
+        CHECK(find_action(h.actions, ServerAction::Kind::InstallPermission) == nullptr);
     }
 }
 

@@ -509,6 +509,9 @@ private:
     }
 
     result<void, Error> start_delete() {
+        if (state_ != State::Allocated) {
+            return Error{ErrorCategory::Invalid, 0, "Delete while not allocated"};
+        }
         // Build a Refresh with LIFETIME=0 directly; start_refresh() rejects
         // because state_ is already Allocated and we're about to Delete.
         TurnMessage m;
@@ -805,7 +808,42 @@ private:
                 return handle_438(p, msg);  // Stale Nonce -> re-auth
             case 300:
                 return handle_300(p, msg);  // Try Alternate -> redirect
-            default:
+            case 437: {
+                // RFC 8656 §5: "A client receiving a 437 error response to a
+                // request other than Allocate MUST assume the allocation no
+                // longer exists." §8.3: a 437 answering a delete means the
+                // allocation is already gone, so the delete has effectively
+                // succeeded. Retransmitted deletes produce 437 per §8.2.
+                const bool deleting =
+                    state_ == State::Deleting || (p.method == kMethodRefresh && p.lifetime == 0);
+                // Copy what the event needs before cancel_all() clears the
+                // pending map `p` lives in (the caller only re-erases by key,
+                // which is a safe no-op once emptied).
+                const auto peer = p.peer;
+                const auto channel = p.channel;
+                state_ = State::Closed;
+                cancel_all();
+                emit(TurnClientEvent{
+                    deleting ? TurnClientEvent::Kind::AllocationClosed
+                             : TurnClientEvent::Kind::Error,
+                    {},
+                    {},
+                    0,
+                    peer,
+                    channel,
+                    {},
+                    Error{ErrorCategory::Transaction, code,
+                          deleting ? "allocation gone (delete complete)"
+                                   : reason.value_or("allocation no longer exists")}});
+                return {};
+            }
+            default: {
+                // Terminal errors must not wedge the state machine: a failed
+                // Allocate returns to Idle (same as the auth-challenge
+                // failure path) so it can be retried, and a failed delete
+                // leaves the still-live allocation usable.
+                if (p.method == kMethodAllocate) state_ = State::Idle;
+                if (state_ == State::Deleting) state_ = State::Allocated;
                 // Pick the event kind from the request method: CreatePermission
                 // failures surface as PermissionError; others as generic Error.
                 auto ek = (p.method == kMethodCreatePermission)
@@ -821,6 +859,7 @@ private:
                     {},
                     Error{ErrorCategory::Transaction, code, reason.value_or("TURN error")}});
                 return {};
+            }
         }
     }
 

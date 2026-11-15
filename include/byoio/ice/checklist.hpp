@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -237,12 +238,15 @@ public:
     }
 
     // Highest-priority Succeeded (valid) pair for `component`, if any --
-    // what the controlling agent nominates (RFC 8445 §8.1.1).
-    [[nodiscard]] std::optional<std::size_t> best_valid_pair(std::uint16_t component) const {
+    // what the controlling agent nominates (RFC 8445 §8.1.1). `exclude`
+    // skips pairs (e.g. ones whose nomination already failed).
+    [[nodiscard]] std::optional<std::size_t> best_valid_pair(
+        std::uint16_t component, const std::unordered_set<std::size_t>& exclude = {}) const {
         std::optional<std::size_t> best;
         for (std::size_t i = 0; i < pairs_.size(); ++i) {
             if (pairs_[i].local.component != component) continue;
             if (pairs_[i].state != CandidatePairState::Succeeded) continue;
+            if (exclude.count(i) != 0) continue;
             if (!best || pairs_[i].priority > pairs_[*best].priority) best = i;
         }
         return best;

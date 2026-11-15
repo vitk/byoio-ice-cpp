@@ -245,11 +245,20 @@ inline result<AttrValue, Error> decode_attr_value(std::uint16_t type, ByteSpan v
                     return Error{ErrorCategory::Parse, 0, "PASSWORD-ALGORITHMS overflow"};
                 }
                 a.parameters.assign(val.begin() + off, val.begin() + off + plen);
-                off += plen;
+                // RFC 8489 §14.11: each entry's parameters are padded to a
+                // 32-bit boundary "in the same manner as an attribute"; the
+                // padding bits are ignored on receipt. The final entry's
+                // padding may be truncated out of the attribute value.
+                off = (off + plen + 3) & ~std::size_t{3};
+                if (off > val.size()) off = val.size();
                 out.algs.push_back(std::move(a));
             }
-            if (off != val.size()) {
-                return Error{ErrorCategory::Parse, 0, "PASSWORD-ALGORITHMS trailing bytes"};
+            // An empty algorithm list (including any value too short to
+            // hold a single entry header) is meaningless -- RFC 8489
+            // §14.11 describes the attribute as the list the server uses
+            // to derive the long-term password.
+            if (out.algs.empty()) {
+                return Error{ErrorCategory::Parse, 0, "PASSWORD-ALGORITHMS empty"};
             }
             return out;
         }
@@ -362,6 +371,11 @@ inline result<void, Error> encode_attr_value(Writer& w, std::uint16_t type, cons
                 w.write_be16(a.algorithm);
                 w.write_be16(static_cast<std::uint16_t>(a.parameters.size()));
                 w.write_bytes(ByteSpan{a.parameters.data(), a.parameters.size()});
+                // RFC 8489 §14.11: pad each entry's parameters to a 32-bit
+                // boundary, with zero padding, "in the same manner as an
+                // attribute". Entries start 4-aligned, so aligning the writer
+                // aligns the entry.
+                w.pad_to(4);
             }
             return {};
         }

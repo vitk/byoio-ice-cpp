@@ -422,6 +422,7 @@ private:
         consent_lost_reported_.clear();
         nominated_pair_.clear();
         nominating_.clear();
+        nomination_failed_.clear();
         pending_nomination_.clear();
         started_ = false;
         paced_ = false;
@@ -556,8 +557,25 @@ private:
             case CheckEvent::Kind::Error:
             case CheckEvent::Kind::Timeout: {
                 const bool nomination_failed = nominating_.erase(idx) != 0;
-                p.state = CandidatePairState::Failed;
-                if (nomination_failed) maybe_nominate(p.local.component);
+                if (nomination_failed) {
+                    // A nomination is a re-check of a pair that already
+                    // produced a valid check; the check failing does not
+                    // undo validity (RFC 8445 §7.2.5.3.2), so the pair
+                    // stays Succeeded. §8.1.1's "MUST NOT nominate another
+                    // pair" applies only after a *successful* nomination,
+                    // so a failed nomination may move to the next valid
+                    // pair; nomination_failed_ makes maybe_nominate()
+                    // prefer those. If every valid pair's nomination has
+                    // failed, the best one is retried (bounded by each
+                    // transaction's retransmission schedule; a peer that
+                    // is actually gone is caught by consent freshness,
+                    // RFC 7675, when enabled).
+                    p.state = CandidatePairState::Succeeded;
+                    nomination_failed_.insert(idx);
+                    maybe_nominate(p.local.component);
+                } else {
+                    p.state = CandidatePairState::Failed;
+                }
                 break;
             }
         }
@@ -568,6 +586,29 @@ private:
         for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
             checklist_.pair(i).update_priority(role_);
         }
+        // The switched-to-controlling agent becomes responsible for
+        // nominating (RFC 8445 §7.3.1.1). Pairs that already succeeded while
+        // this agent was Controlled never see another check event --
+        // Checklist::trigger() no-ops on Succeeded pairs -- so without this,
+        // nomination would never start and the session would deadlock.
+        // Nomination failures from before the role change get a fresh
+        // start: the peer's role changed, so retrying those pairs is fair.
+        if (role_ == IceRole::Controlling) {
+            nomination_failed_.clear();
+            nominate_all_components();
+        }
+    }
+
+    // Kick maybe_nominate() for every component present in the checklist.
+    void nominate_all_components() {
+        std::vector<std::uint16_t> components;
+        for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
+            const auto c = checklist_.pair(i).local.component;
+            if (std::find(components.begin(), components.end(), c) == components.end()) {
+                components.push_back(c);
+            }
+        }
+        for (const auto c : components) maybe_nominate(c);
     }
 
     void maybe_nominate(std::uint16_t component) {
@@ -578,7 +619,10 @@ private:
         for (const auto idx : nominating_) {
             if (checklist_.pair(idx).local.component == component) return;
         }
-        auto idx = checklist_.best_valid_pair(component);
+        // Prefer valid pairs whose nomination has not already failed; if
+        // every valid pair has failed its nomination, retry the best one.
+        auto idx = checklist_.best_valid_pair(component, nomination_failed_);
+        if (!idx) idx = checklist_.best_valid_pair(component);
         if (!idx) return;
         begin_check(*idx, /*use_candidate=*/true);
     }
@@ -760,6 +804,10 @@ private:
             for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
                 checklist_.pair(i).update_priority(role_);
             }
+            // Same reasoning as flip_role(): already-valid pairs will never
+            // generate a new check event, so nomination must be kicked here.
+            nomination_failed_.clear();
+            nominate_all_components();
         }
 
         const auto admitted = find_or_learn_pair(dg.local, dg.from, check.priority);
@@ -869,6 +917,7 @@ private:
     std::unordered_map<std::size_t, CheckTxn> active_checks_;
     std::unordered_set<std::size_t> checked_pairs_;  // never recycle slots that have sent a check
     std::unordered_set<std::size_t> nominating_;     // pairs with an in-flight nomination check
+    std::unordered_set<std::size_t> nomination_failed_;  // pairs whose nomination check failed
     std::unordered_set<std::size_t>
         pending_nomination_;  // controlled side: nominate once succeeded
     std::unordered_map<std::uint16_t, std::size_t> nominated_pair_;   // component -> pair index

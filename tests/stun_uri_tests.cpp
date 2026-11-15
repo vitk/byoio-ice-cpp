@@ -193,6 +193,22 @@ TEST_SUITE("StunDiscovery sans-IO") {
         CHECK(req->uri.host == "b");
     }
 
+    // Regression: request_emitted_ used to stay true after Cancel once the
+    // adapter had polled the first ResolveRequest, so a fresh Start never
+    // re-emitted it and discovery hung forever.
+    TEST_CASE("Cancel after the request was polled still allows a fresh Start") {
+        StunDiscovery d;
+        (void)d.handle_write({StunDiscoveryCmd::Kind::Start, StunUri{false, "a", 1}});
+        REQUIRE(d.poll_event().has_value());  // adapter consumed the request
+        (void)d.handle_write({StunDiscoveryCmd::Kind::Cancel, {}});
+        auto r = d.handle_write({StunDiscoveryCmd::Kind::Start, StunUri{false, "b", 2}});
+        CHECK(r);
+        const auto req = d.poll_event();
+        REQUIRE(req.has_value());
+        CHECK(req->uri.host == "b");
+        CHECK(!d.poll_event().has_value());
+    }
+
     TEST_CASE("ResolveRequest is emitted exactly once") {
         StunDiscovery d;
         (void)d.handle_write({StunDiscoveryCmd::Kind::Start, StunUri{true, "s", 5349}});

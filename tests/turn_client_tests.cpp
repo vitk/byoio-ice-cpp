@@ -368,6 +368,27 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         CHECK(ev->error.message.value_or("") == "Forbidden IP");
         CHECK(!h.tc.allocated());
     }
+
+    // Regression: a terminal Allocate error used to leave state_ ==
+    // Allocating forever (only the auth-challenge path rolled it back),
+    // making every subsequent Allocate fail with "not idle".
+    TEST_CASE("A failed Allocate returns to Idle and can be retried") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        const auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+        h.deliver(make_error(txn, kMethodAllocate, 403, "Forbidden IP"));
+        (void)h.poll_event();  // Error
+
+        // The retry must be accepted and produce a fresh Allocate request.
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        const auto out2 = h.drain_one();
+        const auto msg = byoio::turn::decode(to_span(out2.bytes));
+        REQUIRE(msg.has_value());
+        CHECK(msg.value().method == kMethodAllocate);
+        CHECK(msg.value().txn_id != txn);
+    }
 }
 
 TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
@@ -423,6 +444,66 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         REQUIRE(ev.has_value());
         CHECK(ev->kind == TurnClientEvent::Kind::AllocationClosed);
         CHECK(h.tc.closed());
+    }
+
+    // RFC 8656 §8.3: "If the client receives a 437 ... error response to a
+    // request to delete the allocation, then the allocation no longer exists
+    // and it should consider its request as having effectively succeeded."
+    // Regression: 437 used to fall into the generic error branch, wedging the
+    // client in Deleting forever (this is the *expected* reply to a
+    // retransmitted delete once the allocation expired, §8.2).
+    TEST_CASE("Delete answered by 437 emits AllocationClosed, not a wedge") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        const auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+        h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
+                                     TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600));
+        (void)h.poll_event();  // Allocated
+
+        h.send(make_cmd(TurnClientCmd::Kind::Delete));
+        const auto out2 = h.drain_one();
+        const auto txn2 = txn_of(to_span(out2.bytes));
+        h.deliver(make_error(txn2, kMethodRefresh, 437, "Allocation Mismatch"));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::AllocationClosed);
+        CHECK(h.tc.closed());
+    }
+
+    // RFC 8656 §5: "A client receiving a 437 error response to a request
+    // other than Allocate MUST assume the allocation no longer exists."
+    TEST_CASE("437 on a non-delete Refresh closes the allocation") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        const auto out = h.drain_one();
+        const auto txn = txn_of(to_span(out.bytes));
+        h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
+                                     TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600));
+        (void)h.poll_event();  // Allocated
+
+        h.send(make_cmd(TurnClientCmd::Kind::Refresh));
+        const auto out2 = h.drain_one();
+        const auto txn2 = txn_of(to_span(out2.bytes));
+        h.deliver(make_error(txn2, kMethodRefresh, 437, "Allocation Mismatch"));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::Error);
+        CHECK(ev->error.code == 437);
+        CHECK(h.tc.closed());
+    }
+
+    // Regression: start_delete() used to have no state guard, unlike every
+    // other start_*; from Idle it burned a round-trip on a nonexistent
+    // allocation and then got wedged by the 437 reply.
+    TEST_CASE("Delete while not allocated is rejected with no outbound") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const auto r = h.tc.handle_write(make_cmd(TurnClientCmd::Kind::Delete));
+        REQUIRE(!r.has_value());
+        CHECK(!h.tc.poll_write().has_value());
     }
 }
 

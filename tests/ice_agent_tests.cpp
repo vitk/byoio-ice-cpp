@@ -800,6 +800,87 @@ TEST_CASE("failed nomination releases the component for nomination on another va
     // Completion events follow retirement of the finished transaction on a timer drive.
     REQUIRE(alice.handle_timeout(now + std::chrono::milliseconds(5)));
     CHECK(has_kind(drain_events(alice), IceAgentEvent::Kind::Completed));
+    // Regression (RFC 8445 §7.2.5.3.2): the nomination re-check failing used
+    // to regress the already-valid pair to Failed. Validity is permanent:
+    // the lost-nomination pair must still be Succeeded.
+    bool first_pair_valid = false;
+    for (const auto& pr : alice.checklist().pairs()) {
+        if (pr.remote.address == first && pr.state == CandidatePairState::Succeeded) {
+            first_pair_valid = true;
+        }
+    }
+    CHECK(first_pair_valid);
+}
+
+// The §7.3.1.1 repair where this agent (Controlled, larger tiebreaker)
+// switches to Controlling AFTER its pair already succeeded: no new check
+// event can ever fire for a Succeeded pair (Checklist::trigger() no-ops), so
+// nomination must be kicked by the role switch itself -- otherwise neither
+// side ever nominates and the session deadlocks.
+TEST_CASE("a role switch to Controlling on inbound glare nominates already-valid pairs") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26010);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26011);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlled;
+    cfg.tiebreaker = 10;
+    Agent alice{cfg};
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    OpenSSLCrypto crypto;
+
+    // Drive alice's own check to success so the pair is valid while she is
+    // still Controlled (no nomination can come from her side yet).
+    Agent::time_type now{};
+    now += std::chrono::milliseconds(50);
+    REQUIRE(alice.handle_timeout(now));
+    auto out = alice.poll_write();
+    REQUIRE(out.has_value());
+    auto decoded = byoio::stun::decode(to_span(out->bytes));
+    REQUIRE(decoded);
+    StunMessage ok;
+    ok.method = kMethodBinding;
+    ok.cls = MsgClass::Success;
+    ok.txn_id = decoded.value().txn_id;
+    ok.attrs.push_back(Attr{kAttrXorMappedAddress, XorMappedAddr{alice_addr}});
+    Bytes ok_bytes = encode(ok);
+    REQUIRE(add_message_integrity(ok_bytes, to_span(short_term_key("bob-password")), crypto));
+    REQUIRE(alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, ok_bytes}));
+    bool any_use_candidate = false;
+    while (auto o = alice.poll_write()) {
+        auto m = byoio::stun::decode(to_span(o->bytes));
+        if (m) {
+            for (const auto& a : m.value().attrs) any_use_candidate |= a.type == kAttrUseCandidate;
+        }
+    }
+    REQUIRE(!any_use_candidate);  // Controlled: nothing nominated yet
+    bool pair_valid = false;
+    for (const auto& pr : alice.checklist().pairs()) {
+        pair_valid |= pr.state == CandidatePairState::Succeeded;
+    }
+    REQUIRE(pair_valid);
+
+    // Inbound glare: the peer (also Controlled, smaller tiebreaker) sends a
+    // check carrying ICE-CONTROLLED. Alice (Controlled, tb 10 >= 5) must
+    // switch to Controlling -- and immediately nominate her valid pair.
+    const auto glare = build_check_request(TxnId{}, /*sender's ufrag=*/"bob",
+                                           /*target creds=*/cfg.local,
+                                           /*priority=*/100, IceRole::Controlled,
+                                           /*tiebreaker=*/5, /*use_candidate=*/false, crypto);
+    REQUIRE(glare);
+    REQUIRE(alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, glare.value()}));
+    CHECK(alice.role() == IceRole::Controlling);
+    bool nomination_sent = false;
+    while (auto o = alice.poll_write()) {
+        auto m = byoio::stun::decode(to_span(o->bytes));
+        if (!m) continue;
+        for (const auto& a : m.value().attrs) {
+            nomination_sent |= a.type == kAttrUseCandidate;
+        }
+    }
+    CHECK(nomination_sent);
 }
 
 TEST_CASE("ICE checklist cap retains highest priority initial and trickled pairs") {
