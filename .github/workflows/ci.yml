@@ -8,7 +8,7 @@
 #               via ctest, see fuzz/CMakeLists.txt).
 #   clang-tidy- advisory lint pass (see .clang-tidy for the rule set).
 #   coverage  - Clang source-based coverage; uploads the HTML report artifact.
-#   msvc      - MSVC 2022 build+test (README's supported toolchain), blocking.
+#   msvc      - MSVC build+test on windows-latest (floating toolchain), blocking.
 name: CI
 
 on:
@@ -119,7 +119,11 @@ jobs:
           path: build/coverage-report/
 
   msvc:
-    name: msvc-2022
+    # windows-latest floats: the image's MSVC has moved from VS 2022 (when
+    # this job was created) to VS 2026 -- building with the newest toolchain
+    # is the point (new-warning detection), so the job is named for the
+    # compiler family, not a specific version.
+    name: msvc (windows-latest)
     runs-on: windows-latest
     timeout-minutes: 30
     steps:

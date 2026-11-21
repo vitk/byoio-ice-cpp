@@ -303,7 +303,9 @@ cmake --build build-cov --target byoio-coverage   # ctest + llvm-profdata merge 
 
 Supported toolchains: GCC 13+ and Clang 17+ for the full build. The header-only
 core/crypto/stun/turn/ice/netsim libraries are portable C++20 and are expected to build
-with MSVC 2022 17.6+, but `byoio::transport`'s blocking-UDP adapter (and the examples
+with MSVC 2022 17.6 and later (CI builds and tests the suites with the
+`windows-latest` MSVC toolchain, currently VS 2026), but `byoio::transport`'s
+blocking-UDP adapter (and the examples
 that use it, gated behind `BYOIO_BUILD_EXAMPLES`) use POSIX-only headers
 (`arpa/inet.h`, `sys/socket.h`, `poll.h`, `unistd.h`) and have not been verified on
 MSVC/Windows.
