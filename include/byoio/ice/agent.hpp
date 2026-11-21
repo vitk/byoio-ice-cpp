@@ -196,13 +196,7 @@ public:
         // (both-Controlled -> both switch -> both 487 -> oscillation), so an
         // unset tiebreaker is seeded randomly here; an explicit value wins
         // (tests rely on deterministic tiebreakers).
-        if (cfg_.tiebreaker == 0) {
-            std::uint64_t seed = 0;
-            for (unsigned i = 0; i < 2; ++i) {
-                seed = (seed << 32) | std::random_device{}();
-            }
-            cfg_.tiebreaker = seed & 0x7FFF'FFFF'FFFF'FFFFull;  // [0, 2^63-1]
-        }
+        if (cfg_.tiebreaker == 0) cfg_.tiebreaker = random_tiebreaker();
         // RFC 8445 §4.2: a lite agent never controls.
         role_ = cfg_.lite ? IceRole::Controlled : cfg_.role;
         consent_prng_ = cfg_.tiebreaker | 1;
@@ -258,23 +252,39 @@ public:
         const TxnId txn_id = decoded.value().txn_id;
         for (auto& [idx, txn] : active_checks_) {
             if (txn.txn_id() != txn_id) continue;
+            // RFC 8445 §7.2.5.2.1: the response must come back to the same
+            // local (source) address the request was sent from.
+            if (idx >= checklist_.pairs().size() || dg.local != checklist_.pair(idx).local.base) {
+                return {};
+            }
             RawDatagram inner{dg.from, std::move(dg.data)};
             auto r = txn.handle_read(std::move(inner));
-            drain_check_transaction(idx);
+            drain_check_transaction(idx, txn.request_role());
             maybe_conclude();
             return r;
         }
         for (auto& [component, txn] : consent_checks_) {
             if (txn.txn_id() != txn_id) continue;
+            const auto pair_it = nominated_pair_.find(component);
+            if (pair_it != nominated_pair_.end() &&
+                dg.local != checklist_.pair(pair_it->second).local.base) {
+                return {};
+            }
             RawDatagram inner{dg.from, std::move(dg.data)};
             auto r = txn.handle_read(std::move(inner));
             drain_consent_transaction(component);
             return r;
         }
         if (auto rit = retired_checks_.find(txn_id); rit != retired_checks_.end()) {
-            // §7.3.1.4: a response to a superseded check still counts.
+            // §7.3.1.4: a response to a superseded check still counts --
+            // on the same local address it was sent from, and only if the
+            // checklist generation and pair identity still match.
+            if (!retired_still_matches(rit->second) || dg.local != rit->second.local_base) {
+                retired_checks_.erase(rit);
+                return {};
+            }
             RawDatagram inner{dg.from, std::move(dg.data)};
-            (void)rit->second.second.handle_read(std::move(inner));
+            (void)rit->second.txn.handle_read(std::move(inner));
             drain_retired(txn_id);
             return {};
         }
@@ -294,8 +304,9 @@ public:
         agent_now_ = now_time;
         for (auto it = active_checks_.begin(); it != active_checks_.end();) {
             const std::size_t idx = it->first;
+            const IceRole req_role = it->second.request_role();
             (void)it->second.handle_timeout(now_time);
-            drain_check_transaction(idx);
+            drain_check_transaction(idx, req_role);
             it = active_checks_.find(idx);
             if (it != active_checks_.end() && it->second.done()) {
                 it = active_checks_.erase(it);
@@ -309,12 +320,12 @@ public:
             for (const auto& [id, entry] : retired_checks_) retired_ids.push_back(id);
             for (const auto& id : retired_ids) {
                 if (auto it = retired_checks_.find(id); it != retired_checks_.end()) {
-                    (void)it->second.second.handle_timeout(now_time);
+                    (void)it->second.txn.handle_timeout(now_time);
                     drain_retired(id);
                 }
             }
         }
-        if (started_) {
+        if (started_ && !concluded_) {
             if (!paced_) {
                 paced_ = true;
                 next_pace_ = now_time;
@@ -327,7 +338,9 @@ public:
                 if (idx) begin_check(*idx, /*use_candidate=*/false);
             }
         }
-        if (cfg_.consent && !cfg_.lite) run_consent(now_time);
+        // RFC 7675 consent runs *after* completion (that is its purpose);
+        // only the terminal Failed state stops it.
+        if (cfg_.consent && !cfg_.lite && !agent_failed_) run_consent(now_time);
         maybe_conclude();
         return {};
     }
@@ -368,7 +381,7 @@ public:
         closed_ = true;
         for (auto& [idx, txn] : active_checks_) (void)txn.close();
         active_checks_.clear();
-        for (auto& [id, entry] : retired_checks_) (void)entry.second.close();
+        for (auto& [id, entry] : retired_checks_) (void)entry.txn.close();
         retired_checks_.clear();
         checked_pairs_.clear();
         nominating_.clear();
@@ -432,16 +445,34 @@ private:
             return Error{ErrorCategory::Invalid, 0, "ICE checks already started"};
         }
         auto pairs = bounded_pairs(local_candidates_, remote_candidates_);
+        // A USE-CANDIDATE accepted before Start() must survive the rebuild:
+        // snapshot the nominating peers by address and re-apply them to the
+        // re-sorted checklist (indices are meaningless across initialize()).
+        std::vector<TransportAddress> pending_nom_peers;
+        for (const auto idx : pending_nomination_) {
+            pending_nom_peers.push_back(checklist_.pair(idx).remote.address);
+        }
         checklist_.initialize(std::move(pairs));
+        ++checklist_generation_;
         // initialize() re-sorts and re-indexes the pairs (and clears the
         // triggered queue), so any index-tracking state captured against the
-        // pre-Start checklist (e.g. a USE-CANDIDATE seen by a pre-Start
-        // inbound check, §7.3) must go too. The learned candidates
+        // pre-Start checklist must go too. The learned candidates
         // themselves survive in local_candidates_/remote_candidates_.
         nominating_.clear();
         pending_nomination_.clear();
         pending_nom_txn_.clear();
         checked_pairs_.clear();
+        for (auto& [id, entry] : retired_checks_) (void)entry.txn.close();
+        retired_checks_.clear();
+        for (const auto& peer : pending_nom_peers) {
+            for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
+                if (checklist_.pair(i).remote.address == peer &&
+                    pending_nomination_.count(i) == 0) {
+                    pending_nomination_.insert(i);
+                    break;
+                }
+            }
+        }
         started_ = true;
         paced_ = false;
         if (!cfg_.trickle) {
@@ -460,6 +491,7 @@ private:
         cfg_.local = std::move(new_local);
         cfg_.remote = std::move(new_remote);
         checklist_ = Checklist{};
+        ++checklist_generation_;
         local_candidates_.clear();
         remote_candidates_.clear();
         remote_foundations_ = FoundationTable{};
@@ -480,11 +512,14 @@ private:
         // recycled slots; outbound_/events_ may still hold datagrams and
         // events signed with the old generation's credentials.
         checked_pairs_.clear();
+        for (auto& [id, entry] : retired_checks_) (void)entry.txn.close();
+        retired_checks_.clear();
         outbound_.clear();
         events_.clear();
         started_ = false;
         paced_ = false;
         concluded_ = false;
+        agent_failed_ = false;
         local_done_ = false;
         remote_done_ = false;
         return {};
@@ -543,16 +578,19 @@ private:
             // (answerable, no longer retransmitted) instead of discarding
             // it: discarding made repeated triggers on a slow path drop
             // every in-flight response and livelock the pair.
-            retired_checks_.emplace(prev->second.txn_id(), std::pair{idx, std::move(prev->second)});
+            retired_checks_.emplace(prev->second.txn_id(),
+                                    Retired{checklist_generation_, idx, p.local.base,
+                                            p.remote.address, std::move(prev->second)});
         }
         CheckTxn txn{cfg_.retx_policy, &agent_now_};
         (void)txn.handle_write(cmd);
         if (pending_nomination_.count(idx) != 0) pending_nom_txn_[idx] = txn.txn_id();
         active_checks_[idx] = std::move(txn);
-        drain_check_transaction(idx);
+        const IceRole role = cmd.role;
+        drain_check_transaction(idx, role);
     }
 
-    void drain_check_transaction(std::size_t idx) {
+    void drain_check_transaction(std::size_t idx, IceRole request_role) {
         auto it = active_checks_.find(idx);
         if (it == active_checks_.end()) return;
         while (auto out = it->second.poll_write()) {
@@ -560,10 +598,19 @@ private:
                 IceOutboundDatagram{out->bytes, checklist_.pair(idx).local.base, out->to});
         }
         while (auto ev = it->second.poll_event()) {
-            handle_check_event(idx, *ev);
+            handle_check_event(idx, *ev, request_role, it->second.nominating(),
+                               is_txn(pending_nom_txn_, idx, it->second.txn_id()));
             it = active_checks_.find(idx);
             if (it == active_checks_.end()) break;
         }
+    }
+
+    struct Retired;  // defined with the members; used in parameter lists below
+
+    [[nodiscard]] static std::uint64_t random_tiebreaker() {
+        std::uint64_t seed = 0;
+        for (unsigned i = 0; i < 2; ++i) seed = (seed << 32) | std::random_device{}();
+        return seed & 0x7FFF'FFFF'FFFF'FFFFull;  // [0, 2^63-1] per §16.1
     }
 
     static bool is_txn(const std::unordered_map<std::size_t, TxnId>& txns, std::size_t idx,
@@ -582,11 +629,25 @@ private:
     // success must not consume a newer nomination's flag; the controlled-
     // side latch is identified by dispatch identity (the transaction
     // dispatched while the inbound USE-CANDIDATE was pending).
+    // Does a retired entry still describe the pair at its index?
+    [[nodiscard]] bool retired_still_matches(const Retired& r) const {
+        if (r.generation != checklist_generation_) return false;
+        if (r.idx >= checklist_.pairs().size()) return false;
+        const CandidatePair& p = checklist_.pair(r.idx);
+        return p.local.base == r.local_base && p.remote.address == r.remote_address;
+    }
+
     void drain_retired(const TxnId& id) {
         auto it = retired_checks_.find(id);
         if (it == retired_checks_.end()) return;
-        const std::size_t idx = it->second.first;
-        auto& txn = it->second.second;
+        if (!retired_still_matches(it->second)) {
+            // Stale generation (restart()/start() rebuilt the checklist) or
+            // a replaced slot: the response belongs to a dead world.
+            retired_checks_.erase(it);
+            return;
+        }
+        const std::size_t idx = it->second.idx;
+        auto& txn = it->second.txn;
         while (txn.poll_write()) {
         }
         while (auto ev = txn.poll_event()) {
@@ -598,14 +659,15 @@ private:
             const bool is_pending = is_txn(pending_nom_txn_, idx, id);
             const bool stash_nomination = !is_nomination && nominating_.erase(idx) != 0;
             const bool stash_pending = !is_pending && pending_nomination_.erase(idx) != 0;
-            handle_check_event(idx, *ev);
+            handle_check_event(idx, *ev, txn.request_role(), is_nomination, is_pending);
             if (stash_nomination) nominating_.insert(idx);
             if (stash_pending) pending_nomination_.insert(idx);
         }
         if (txn.done()) retired_checks_.erase(it);
     }
 
-    void handle_check_event(std::size_t idx, const CheckEvent& ev) {
+    void handle_check_event(std::size_t idx, const CheckEvent& ev, IceRole request_role,
+                            bool txn_is_nomination, bool txn_is_pending) {
         CandidatePair& p = checklist_.pair(idx);
         switch (ev.kind) {
             case CheckEvent::Kind::Success: {
@@ -653,22 +715,43 @@ private:
                 break;
             }
             case CheckEvent::Kind::RoleConflict: {
-                // RFC 8445 §7.2.5.2.4: the peer rejected our check because
-                // our claimed role conflicts with its own; switch and
-                // re-enqueue this pair as a triggered check.
+                // RFC 8445 §7.2.5.1: "if the ICE agent included an
+                // ICE-CONTROLLED attribute in the request, the agent MUST
+                // switch to the controlling role. If the agent included an
+                // ICE-CONTROLLING attribute, ... to the controlled role."
+                // The *request's* attribute decides -- not a toggle of the
+                // current role, which mis-switched when a delayed 487
+                // arrived after a glare-driven role change. "The agent MUST
+                // change the tiebreaker value" while switching.
                 nominating_.erase(idx);
-                flip_role();
+                const IceRole target = (request_role == IceRole::Controlling)
+                                           ? IceRole::Controlled
+                                           : IceRole::Controlling;
+                if (role_ != target) {
+                    role_ = target;
+                    cfg_.tiebreaker = random_tiebreaker();
+                    for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
+                        checklist_.pair(i).update_priority(role_);
+                    }
+                    if (role_ == IceRole::Controlling) nominate_all_components();
+                }
                 p.state = CandidatePairState::Waiting;
                 checklist_.trigger(idx);
                 break;
             }
             case CheckEvent::Kind::Error:
             case CheckEvent::Kind::Timeout: {
-                const bool nomination_failed = nominating_.erase(idx) != 0;
-                const bool peer_nomination_failed = pending_nomination_.erase(idx) != 0;
+                // Attribute by transaction identity: a nomination flag can
+                // outlive its transaction (a triggered check superseded the
+                // nomination), and the replacement's timeout must not be
+                // mistaken for the nomination's failure -- that spuriously
+                // latched the checklist Failed and stopped consent.
+                const bool nomination_failed = txn_is_nomination && nominating_.erase(idx) != 0;
+                const bool peer_nomination_failed =
+                    txn_is_pending && pending_nomination_.erase(idx) != 0;
                 pending_nom_txn_.erase(idx);
-                p.state = CandidatePairState::Failed;
                 if (nomination_failed || peer_nomination_failed) {
+                    p.state = CandidatePairState::Failed;
                     // RFC 8445 §7.2.5.3.4, both paragraphs: "If the request
                     // fails, the agent MUST remove the candidate pair from
                     // the valid list, set the candidate pair state to
@@ -679,24 +762,14 @@ private:
                     // cannot rescue a nomination that never completed.
                     checklist_.fail();
                     maybe_conclude();
+                } else if (p.state != CandidatePairState::Succeeded) {
+                    p.state = CandidatePairState::Failed;
                 }
+                // else: a retired transaction's success already proved this
+                // pair (§7.2.5.3.2 -- validity never regresses); the live
+                // replacement's failure doesn't undo it.
                 break;
             }
-        }
-    }
-
-    void flip_role() {
-        role_ = (role_ == IceRole::Controlling) ? IceRole::Controlled : IceRole::Controlling;
-        for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
-            checklist_.pair(i).update_priority(role_);
-        }
-        // The switched-to-controlling agent becomes responsible for
-        // nominating (RFC 8445 §7.3.1.1). Pairs that already succeeded while
-        // this agent was Controlled never see another check event --
-        // Checklist::trigger() no-ops on Succeeded pairs -- so without this,
-        // nomination would never start and the session would deadlock.
-        if (role_ == IceRole::Controlling) {
-            nominate_all_components();
         }
     }
 
@@ -713,6 +786,7 @@ private:
     }
 
     void maybe_nominate(std::uint16_t component) {
+        if (concluded_) return;  // terminal: no nominations after Failed
         if (role_ != IceRole::Controlling) return;
         if (nominated_pair_.count(component) != 0) return;
         // Pending nomination is separate from a successfully selected pair.
@@ -726,6 +800,10 @@ private:
     }
 
     void on_nominated(std::uint16_t component, std::size_t idx) {
+        if (nominated_pair_.count(component) != 0 && nominated_pair_[component] == idx &&
+            checklist_.pair(idx).nominated) {
+            return;  // already selected: no re-emission, no consent reset
+        }
         const CandidatePair& p = checklist_.pair(idx);
         // RFC 8445 §8.1.2 "Updating States": pairs of the same component
         // that never got a chance to run no longer matter once one is
@@ -779,6 +857,7 @@ private:
         // too.
         if (st == ChecklistState::Failed || checklist_.pairs().empty()) {
             concluded_ = true;
+            agent_failed_ = true;
             events_.push_back(IceAgentEvent{IceAgentEvent::Kind::Failed, 0, {}, {}});
         }
     }
@@ -931,10 +1010,14 @@ private:
             // controlled side learns nomination from the peer's request,
             // not from a check it sends itself.
             CandidatePair& p = checklist_.pair(idx);
-            if (p.state == CandidatePairState::Succeeded) {
+            if (p.state == CandidatePairState::Succeeded && !p.nominated) {
+                // Idempotent: a repeat USE-CANDIDATE for an already-
+                // nominated pair neither re-emits Nominated nor refreshes
+                // consent (RFC 7675 §5.1 -- only a matched response
+                // refreshes).
                 p.nominated = true;
                 on_nominated(p.local.component, idx);
-            } else {
+            } else if (p.state != CandidatePairState::Succeeded) {
                 pending_nomination_.insert(idx);
             }
         }
@@ -1026,7 +1109,20 @@ private:
     FoundationTable local_foundations_;
     std::unordered_map<std::size_t, CheckTxn> active_checks_;
     // §7.3.1.4: superseded-but-answerable checks, keyed by transaction id.
-    std::map<TxnId, std::pair<std::size_t, CheckTxn>> retired_checks_;
+    // Each carries the checklist generation and pair identity it was
+    // retired under: a restart() rebuilds and re-sorts the checklist, so a
+    // late response for an old generation must be dropped (not indexed
+    // against the new ordering -- that threw std::out_of_range or applied
+    // old-generation success to the wrong pair).
+    struct Retired {
+        std::uint64_t generation;
+        std::size_t idx;
+        TransportAddress local_base;
+        TransportAddress remote_address;
+        CheckTxn txn;
+    };
+    std::map<TxnId, Retired> retired_checks_;
+    std::uint64_t checklist_generation_ = 0;  // bumped on every checklist rebuild
     // The transaction dispatched while an inbound USE-CANDIDATE was pending
     // (controlled side): its success fulfills that pending nomination.
     std::unordered_map<std::size_t, TxnId> pending_nom_txn_;
@@ -1044,6 +1140,8 @@ private:
     std::deque<IceAgentEvent> events_;
     bool started_ = false;
     bool closed_ = false;  // close() is terminal: no entry point may revive the agent
+    bool agent_failed_ =
+        false;  // terminal Failed: stops consent (concluded_ also covers Completed)
     bool paced_ = false;
     bool concluded_ = false;
     bool local_done_ = false;   // RFC 8838 §13: no more local candidates will ever be added

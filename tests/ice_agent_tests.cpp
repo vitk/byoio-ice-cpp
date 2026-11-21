@@ -1286,3 +1286,389 @@ TEST_CASE("a response to a superseded check still completes the pair") {
     }
     CHECK(succeeded);
 }
+
+// ===== Third-review Batch A =====
+
+// P1-1a: a retired transaction must not touch a restarted checklist. Old-
+// generation responses would index the new pair ordering (out_of_range or
+// wrong-pair success).
+TEST_CASE("a retired check's response after restart() is ignored") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26070);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26071);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlled;
+    Agent alice{cfg};
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    OpenSSLCrypto crypto;
+
+    auto inbound = [&]() {
+        const auto req = build_check_request(TxnId{}, "bob", cfg.local, 100, IceRole::Controlling,
+                                             7, false, crypto);
+        REQUIRE(req);
+        REQUIRE(alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, req.value()}));
+    };
+    inbound();
+    Agent::time_type now{};
+    now += std::chrono::milliseconds(5);
+    REQUIRE(alice.handle_timeout(now));
+    TxnId first_txn{};
+    bool captured = false;
+    while (auto out = alice.poll_write()) {
+        auto m = byoio::stun::decode(to_span(out->bytes));
+        REQUIRE(m);
+        if (m.value().cls == MsgClass::Request) {
+            first_txn = m.value().txn_id;
+            captured = true;
+        }
+    }
+    REQUIRE(captured);
+    inbound();  // supersedes -> first_txn retired
+    now += std::chrono::milliseconds(60);
+    REQUIRE(alice.handle_timeout(now));
+    while (alice.poll_write()) {
+    }
+
+    // Restart under fresh credentials; rebuild the checklist.
+    REQUIRE(
+        alice.handle_write(restart_ice({"alice", "new-password"}, {"bob", "new-peer-password"})));
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+
+    // Late authenticated success for the OLD generation's transaction: it
+    // must neither throw nor mark the new-generation pair Succeeded. It is
+    // signed with the OLD peer password (the retired transaction's key).
+    auto resp = build_check_success_response(first_txn, alice_addr, "bob-password", crypto);
+    REQUIRE(resp);
+    REQUIRE(alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, resp.value()}));
+    bool any_succeeded = false;
+    for (const auto& pr : alice.checklist().pairs()) {
+        any_succeeded |= pr.state == CandidatePairState::Succeeded;
+    }
+    CHECK(!any_succeeded);
+}
+
+// P1-1b: a retired success proves the pair; the live replacement's timeout
+// must not regress it to Failed (§7.2.5.3.2).
+TEST_CASE("a replacement check's timeout does not regress a retired-proven pair") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26080);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26081);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlled;
+    cfg.retx_policy = RetxPolicy{
+        .rto = std::chrono::milliseconds(10), .max_retrans = 1, .final_wait_multiplier = 1.0};
+    Agent alice{cfg};
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    OpenSSLCrypto crypto;
+
+    auto inbound = [&]() {
+        const auto req = build_check_request(TxnId{}, "bob", cfg.local, 100, IceRole::Controlling,
+                                             7, false, crypto);
+        REQUIRE(req);
+        REQUIRE(alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, req.value()}));
+    };
+    inbound();
+    Agent::time_type now{};
+    now += std::chrono::milliseconds(5);
+    REQUIRE(alice.handle_timeout(now));
+    TxnId first_txn{};
+    bool captured = false;
+    while (auto out = alice.poll_write()) {
+        auto m = byoio::stun::decode(to_span(out->bytes));
+        REQUIRE(m);
+        if (m.value().cls == MsgClass::Request) {
+            first_txn = m.value().txn_id;
+            captured = true;
+        }
+    }
+    REQUIRE(captured);
+    inbound();  // replacement retires the first transaction
+    now += std::chrono::milliseconds(60);
+    REQUIRE(alice.handle_timeout(now));
+    while (alice.poll_write()) {
+    }
+
+    // The superseded transaction's response arrives: pair becomes valid.
+    auto resp = build_check_success_response(first_txn, alice_addr, "bob-password", crypto);
+    REQUIRE(resp);
+    REQUIRE(alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, resp.value()}));
+    bool succeeded = false;
+    for (const auto& pr : alice.checklist().pairs()) {
+        succeeded |= pr.state == CandidatePairState::Succeeded;
+    }
+    REQUIRE(succeeded);
+
+    // The live replacement times out: the proven pair stays valid.
+    now += std::chrono::milliseconds(500);
+    REQUIRE(alice.handle_timeout(now));
+    now += std::chrono::milliseconds(500);
+    REQUIRE(alice.handle_timeout(now));
+    bool regressed = false;
+    for (const auto& pr : alice.checklist().pairs()) {
+        regressed |= pr.state == CandidatePairState::Failed;
+    }
+    CHECK(!regressed);
+    CHECK(alice.state() != ChecklistState::Failed);
+}
+
+// P2-1: the terminal Failed latch stops scheduling, nominating and consent.
+TEST_CASE("after the terminal Failed event the agent emits no further traffic") {
+    const auto local = TransportAddress::ipv4({127, 0, 0, 1}, 26090);
+    const auto first = TransportAddress::ipv4({127, 0, 0, 1}, 26091);
+    const auto second = TransportAddress::ipv4({127, 0, 0, 1}, 26092);
+    IceAgentConfig config;
+    config.local = {"alice", "alice-password"};
+    config.remote = {"bob", "bob-password"};
+    config.role = IceRole::Controlling;
+    config.consent = false;
+    config.retx_policy = RetxPolicy{
+        .rto = std::chrono::milliseconds(10), .max_retrans = 1, .final_wait_multiplier = 1.0};
+    Agent::time_type now{};
+    Agent alice(config);
+    auto peer_config = config;
+    peer_config.local = config.remote;
+    peer_config.remote = config.local;
+    peer_config.role = IceRole::Controlled;
+    peer_config.lite = true;
+    Agent bob(peer_config);
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(local, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(first, kComponentRtp))));
+    auto second_c = host_candidate(second, kComponentRtp);
+    --second_c.priority;
+    REQUIRE(alice.handle_write(add_remote_candidate(second_c)));
+    REQUIRE(bob.handle_write(add_local_candidate(host_candidate(first, kComponentRtp))));
+    REQUIRE(bob.handle_write(add_local_candidate(second_c)));
+    REQUIRE(bob.handle_write(add_remote_candidate(host_candidate(local, kComponentRtp))));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    REQUIRE(bob.handle_write(start_ice_checks()));
+    bool failed_seen = false;
+    for (int tick = 0; tick < 400 && !failed_seen; ++tick) {
+        now += std::chrono::milliseconds(5);
+        REQUIRE(alice.handle_timeout(now));
+        while (auto packet = alice.poll_write()) {
+            auto message = decode(to_span(packet->bytes));
+            REQUIRE(message);
+            bool nomination = false;
+            for (const auto& attribute : message.value().attrs)
+                nomination |= attribute.type == kAttrUseCandidate;
+            if (nomination && packet->to == first) continue;  // always lost
+            REQUIRE(bob.handle_read({packet->to, packet->local, packet->bytes}));
+        }
+        REQUIRE(bob.handle_timeout(now));
+        route(bob, alice);
+        failed_seen |= has_kind(drain_events(alice), IceAgentEvent::Kind::Failed);
+    }
+    REQUIRE(failed_seen);
+    (void)alice.poll_write();  // drain anything queued with the event
+
+    // Terminal: no later timer drive may produce checks, nominations or
+    // any other traffic (the second pair still has Waiting work to do).
+    for (int tick = 0; tick < 20; ++tick) {
+        now += std::chrono::milliseconds(50);
+        REQUIRE(alice.handle_timeout(now));
+        CHECK(!alice.poll_write().has_value());
+    }
+}
+
+// P2-2: repeat inbound USE-CANDIDATE must not re-emit Nominated nor refresh
+// consent (RFC 7675 §5.1: only a matched response refreshes).
+TEST_CASE("repeat USE-CANDIDATE does not keep consent alive") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26100);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26101);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlled;
+    cfg.consent = true;
+    cfg.consent_period = std::chrono::seconds(2);
+    cfg.consent_timeout = std::chrono::seconds(10);
+    Agent alice{cfg};
+    OpenSSLCrypto crypto;
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+
+    // Peer nominates: inbound USE-CANDIDATE + answer our triggered check.
+    auto nominate = [&]() {
+        const auto req = build_check_request(TxnId{}, "bob", cfg.local, 100, IceRole::Controlling,
+                                             7, true, crypto);
+        REQUIRE(req);
+        REQUIRE(alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, req.value()}));
+    };
+    nominate();
+    Agent::time_type now{};
+    now += std::chrono::milliseconds(5);
+    REQUIRE(alice.handle_timeout(now));
+    auto triggered_req = [&]() -> std::optional<IceOutboundDatagram> {
+        while (auto out = alice.poll_write()) {
+            auto m = byoio::stun::decode(to_span(out->bytes));
+            REQUIRE(m);
+            if (m.value().cls == MsgClass::Request) return out;
+        }
+        return std::nullopt;
+    }();
+    REQUIRE(triggered_req.has_value());
+    auto resp = build_check_success_response(
+        byoio::stun::decode(to_span(triggered_req->bytes)).value().txn_id, alice_addr,
+        "bob-password", crypto);
+    REQUIRE(resp);
+    REQUIRE(alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, resp.value()}));
+    REQUIRE(alice.handle_timeout(now + std::chrono::milliseconds(5)));
+    CHECK(has_kind(drain_events(alice), IceAgentEvent::Kind::Nominated));
+    REQUIRE(alice.state() == ChecklistState::Completed);
+
+    // 60s of lost consent responses, with the peer re-nominating every 10s.
+    // Only a matched response refreshes consent: ConsentLost must fire on
+    // schedule and Nominated must not repeat.
+    int nominated_events = 0;
+    bool consent_lost = false;
+    for (int tick = 0; tick < 60 && !consent_lost; ++tick) {
+        now += std::chrono::seconds(1);
+        REQUIRE(alice.handle_timeout(now));
+        while (alice.poll_write()) {
+        }  // consent checks go unanswered
+        if (tick % 10 == 0) nominate();
+        const auto evs = drain_events(alice);
+        nominated_events += static_cast<int>(has_kind(evs, IceAgentEvent::Kind::Nominated));
+        consent_lost = has_kind(evs, IceAgentEvent::Kind::ConsentLost);
+    }
+    CHECK(nominated_events == 0);
+    CHECK(consent_lost);
+}
+
+// P2-4: a USE-CANDIDATE accepted before Start() nominates once the rebuilt
+// checklist's reciprocal check succeeds.
+TEST_CASE("a pre-Start USE-CANDIDATE survives start()") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26110);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26111);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlled;
+    Agent alice{cfg};
+    OpenSSLCrypto crypto;
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+
+    // Nomination request arrives before start_ice_checks().
+    const auto req =
+        build_check_request(TxnId{}, "bob", cfg.local, 100, IceRole::Controlling, 7, true, crypto);
+    REQUIRE(req);
+    REQUIRE(alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, req.value()}));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+
+    // Our reciprocal triggered check succeeds -> the pair is valid AND
+    // nominated (the pending pre-Start nomination reapplies).
+    Agent::time_type now{};
+    now += std::chrono::milliseconds(5);
+    REQUIRE(alice.handle_timeout(now));
+    std::optional<IceOutboundDatagram> triggered_req;
+    while (auto out = alice.poll_write()) {
+        auto m = byoio::stun::decode(to_span(out->bytes));
+        REQUIRE(m);
+        if (m.value().cls == MsgClass::Request) {
+            triggered_req = out;
+            break;
+        }
+    }
+    REQUIRE(triggered_req.has_value());
+    auto resp = build_check_success_response(
+        byoio::stun::decode(to_span(triggered_req->bytes)).value().txn_id, alice_addr,
+        "bob-password", crypto);
+    REQUIRE(resp);
+    REQUIRE(alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, resp.value()}));
+    REQUIRE(alice.handle_timeout(now + std::chrono::milliseconds(5)));
+    CHECK(has_kind(drain_events(alice), IceAgentEvent::Kind::Nominated));
+    CHECK(alice.state() == ChecklistState::Completed);
+}
+
+// P3-4a: a delayed 487 switches to the opposite of the *request's* role
+// (§7.2.5.1), not a toggle of the current role.
+TEST_CASE("a delayed 487 switches role per the request's role attribute") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26120);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26121);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlled;  // our checks carry ICE-CONTROLLED
+    cfg.tiebreaker = 100;
+    Agent alice{cfg};
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    OpenSSLCrypto crypto;
+
+    Agent::time_type now{};
+    now += std::chrono::milliseconds(5);
+    REQUIRE(alice.handle_timeout(now));
+    auto out = alice.poll_write();
+    REQUIRE(out.has_value());
+    auto decoded = byoio::stun::decode(to_span(out->bytes));
+    REQUIRE(decoded);
+    const auto check_txn = decoded.value().txn_id;
+
+    // Meanwhile the peer's ICE-CONTROLLED glare makes us Controlling
+    // (§7.3.1.1: our tiebreaker 100 >= theirs 1).
+    const auto glare =
+        build_check_request(TxnId{}, "bob", cfg.local, 100, IceRole::Controlled, 1, false, crypto);
+    REQUIRE(glare);
+    REQUIRE(alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, glare.value()}));
+    REQUIRE(alice.role() == IceRole::Controlling);
+
+    // The delayed 487 for our old ICE-CONTROLLED check arrives: §7.2.5.1
+    // says switch to controlling (the opposite of what the request
+    // carried), NOT toggle back to controlled.
+    StunMessage err;
+    err.method = kMethodBinding;
+    err.cls = MsgClass::Error;
+    err.txn_id = check_txn;
+    err.attrs.push_back(Attr{kAttrErrorCode, ErrorCode{487, "Role Conflict"}});
+    Bytes err_bytes = unwrap(encode(err));
+    REQUIRE(add_message_integrity(err_bytes, to_span(short_term_key("bob-password")), crypto));
+    REQUIRE(add_fingerprint(err_bytes, crypto));
+    REQUIRE(alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, std::move(err_bytes)}));
+    CHECK(alice.role() == IceRole::Controlling);
+}
+
+// P3-4b: responses must arrive on the same local address the check was sent
+// from (§7.2.5.2.1 symmetric addresses, both directions).
+TEST_CASE("a response on a mismatched local address is discarded") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26130);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26131);
+    const auto wrong_local = TransportAddress::ipv4({127, 0, 0, 1}, 26199);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlling;
+    Agent alice{cfg};
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    OpenSSLCrypto crypto;
+
+    Agent::time_type now{};
+    now += std::chrono::milliseconds(5);
+    REQUIRE(alice.handle_timeout(now));
+    auto out = alice.poll_write();
+    REQUIRE(out.has_value());
+    auto decoded = byoio::stun::decode(to_span(out->bytes));
+    REQUIRE(decoded);
+    auto resp =
+        build_check_success_response(decoded.value().txn_id, alice_addr, "bob-password", crypto);
+    REQUIRE(resp);
+    // Delivered with dg.local = wrong_local: asymmetric, discard.
+    REQUIRE(alice.handle_read(IceInboundDatagram{wrong_local, bob_addr, resp.value()}));
+    bool succeeded = false;
+    for (const auto& pr : alice.checklist().pairs()) {
+        succeeded |= pr.state == CandidatePairState::Succeeded;
+    }
+    CHECK(!succeeded);
+}

@@ -205,6 +205,10 @@ public:
     // nomination, §7.2.5.3.4) -- lets a retired transaction's success be
     // attributed correctly.
     [[nodiscard]] bool nominating() const noexcept { return cmd_.use_candidate; }
+    // The role attribute this transaction's request carried (ICE-CONTROLLING
+    // vs ICE-CONTROLLED) -- §7.2.5.1 role-conflict repair switches to the
+    // opposite of what the *request* claimed, not a toggle of current role.
+    [[nodiscard]] byoio::ice::IceRole request_role() const noexcept { return cmd_.role; }
 
     // Clock: when a shared_now source was given at construction, this
     // instance reads the owner's time (per-instance -- two owners on two

@@ -101,7 +101,7 @@ unit/integration tests; gaps are noted explicitly.
 | 487 Role Conflict error code | §19 | covered (via generic ERROR-CODE) | M7 |
 | Tiebreaker: random [0, 2^63-1] when left at the 0 default; explicit config wins | §16.1 | covered | — |
 | Connectivity-check request/response building + parsing, short-term credentials (`peer-ufrag:local-ufrag`), FINGERPRINT sent and **verified on receipt** in both directions (mandatory per §7.2.4/§7.3; absent/corrupt → drop) | §7.1.2/§7.2.2/§7.2.4/§7.3 | covered | M7/M11d |
-| Non-symmetric transport address discard | §7.2.5.2.1 | covered | M7 |
+| Non-symmetric transport address discard (remote *and* local address, on active, consent and retired transactions) | §7.2.5.2.1 | covered | M7 |
 | `CheckClientTransaction`: per-pair check with retransmission (reuses `RetxPolicy`/`RetxState`) | §7.2 | covered | M7 |
 | Checklist initial state computation (frozen algorithm, foundation grouping) | §6.1.4.1 | covered | M8 |
 | Ordinary check selection (Waiting-first, then per-foundation unfreezing: a foundation's next Frozen pair only once no pair of that foundation is Waiting/In-Progress) + triggered-check queue | §6.1.4.2/§7.2.5.4 | covered | M8 |
@@ -109,7 +109,7 @@ unit/integration tests; gaps are noted explicitly.
 | `IceAgent`: Ta pacing, per-pair check dispatch | §6.1.4.2/§14.2 | covered | M8 |
 | Server-side inbound check processing (validate, respond) | §7.3.1 | covered | M8 |
 | Peer-reflexive candidate learning (unrecognized source → new remote candidate + pair) | §7.3.1.3/§7.3.1.4 | covered | M8 |
-| Role conflict detection + repair (tiebreaker comparison, role switch, re-trigger; a switch to Controlling kicks nomination for already-valid pairs so glare repair cannot deadlock) | §7.3.1.1/§7.2.5.2.4 | covered | M7 (message-level) / M8 (agent wiring) |
+| Role conflict detection + repair (tiebreaker comparison, role switch, re-trigger; 487 repair switches to the opposite of the *request's* role attribute and re-randomizes the tiebreaker; a switch to Controlling kicks nomination for already-valid pairs so glare repair cannot deadlock) | §7.3.1.1/§7.2.5.1 | covered | M7 (message-level) / M8 (agent wiring) |
 | Regular nomination (controlling side nominates the best valid pair per component); a failed nomination is terminal per §7.2.5.3.4 — the pair leaves the valid list, is set Failed, and the *checklist* is latched Failed (both roles: sent nominations and USE-CANDIDATE-triggered checks alike; no fallback nomination or retry) | §7.2.5.3.4/§8.1.1 | covered | M8 |
 | Updating nominated flag on the controlled side | §7.3.1.5 | covered | M8 |
 | Concluding ICE / updating states (abandon non-nominated Waiting/Frozen pairs) | §8.1.2 | covered | M8 |
