@@ -12,7 +12,7 @@ unit/integration tests; gaps are noted explicitly.
 | Message-type encode/decode (method × class, App. A parity) | §5 | covered | M1 |
 | MAPPED-ADDRESS / XOR-MAPPED-ADDRESS (v4 + v6) | §14.1–14.2 | covered | M1 |
 | USERNAME, REALM, NONCE, SOFTWARE, ALTERNATE-SERVER, ALTERNATE-DOMAIN | §14 | covered | M1 |
-| ERROR-CODE (300/400/401/420/438/500/508), UNKNOWN-ATTRIBUTES | §14.8–14.10 | covered | M1 |
+| ERROR-CODE (300/400/401/420/438/500/508), UNKNOWN-ATTRIBUTES; ERROR-CODE range-validated (class 3-6, number 0-99 on decode; 300-699 on encode) | §14.8–14.10 | covered | M1 |
 | MESSAGE-INTEGRITY (HMAC-SHA1), length-clamp subtlety | §9.2.3/15.4 | covered | M1 |
 | MESSAGE-INTEGRITY-SHA256 (16..32 B, multiple of 4), FINGERPRINT (CRC-32 ⊕ 0x5354554E) | §14.5–14.7 | covered | M1 |
 | USERHASH, PASSWORD-ALGORITHMS, PASSWORD-ALGORITHM | §14.3–14.12 | covered | M1 |
@@ -27,7 +27,7 @@ unit/integration tests; gaps are noted explicitly.
 | "If all the responses received are discarded … MUST signal that the integrity protection was violated": all three clients report an Auth-category violation at the transaction's terminal timeout (reliable TURN fails immediately, as before) | §9.2.5 | covered | — |
 | Encoders reject attribute values / message bodies over 65535 bytes and ChannelData over 65535 bytes (`result` error instead of a silently wrapped 16-bit length field); STUN and TURN share one frame writer | §5/§14 | covered | — |
 | StunServerAgent: Binding, 40s txn-id cache (retransmission idempotency; size-capped, unauthenticated error responses uncached per §6.3.1's state-holding warning) | §6.3.1 | covered | M2 |
-| Server 420 on unknown comprehension-required attrs; 400 unknown method | §6.3.1 | covered | M2 |
+| Server 420 on unknown comprehension-required attrs (scanned *after* authentication per §6.3); 400 unknown method | §6.3/§6.3.1 | covered | M2 |
 | `stun:`/`stuns:` URI parsing (RFC 7064), default ports 3478/5349 | §8 | covered | M2.5 |
 | Sans-IO DnsResolver interface + StunDiscovery machine | §8 | covered | M2.5 |
 | Bid-down prevention (PASSWORD-ALGORITHMS in 401; refuse downgrade) | §9.2.1 | partial: 401 challenge issued; full bid-down enforcement not yet | — |
@@ -62,7 +62,7 @@ unit/integration tests; gaps are noted explicitly.
 | ICMP error relay (Data indication + ICMP attr) | §11/§18.13 | covered | M4 |
 | Allocation/permission/channel expiry → FreeRelaySocket | §6/§9/§12 | covered | M4 |
 | EVEN-PORT reservation (R bit, paired relayed ports) | §18.7 | partial: codec parses; server rejects requests with 508 because even-port provisioning is unsupported | — |
-| DONT-FRAGMENT (DF bit on relayed Send) | §18.9/§11.1 | partial: codec parses; server does not forward DF to the relay adapter; client has no field to request it | — |
+| DONT-FRAGMENT (DF bit on relayed Send) | §7.2/§11.1/§11.2 | covered: a non-DF-capable server (default; opt-in via `set_df_supported`) treats DONT-FRAGMENT as unknown comprehension-required (420) on Allocate and discards DF Send indications; when enabled, `ServerAction::SendToPeer` carries `df` | — |
 | RESERVATION-TOKEN (even-port pair reservation) | §18.10 | partial: codec parses; client stores the field; server rejects unsupported reservation requests with 508 | — |
 | 403 Forbidden (access control / allocation rejection) | §19 | partial: client surfaces a received 403 (with REASON-PHRASE) as an Error event; server has no policy mechanism to generate it | — |
 | Source-bound nonce validation / one-hour expiry (438 generation and renewal) | RFC 8489 §9.2.4 / RFC 8656 §5 | covered for legacy opaque nonces; RFC 8489 password-algorithm negotiation is not advertised | — |
@@ -96,6 +96,7 @@ unit/integration tests; gaps are noted explicitly.
 | Forming candidate pairs (component + address-family match) | §6.1.2.2 | covered | M6 |
 | Pair priority formula (2^32·MIN(G,D) + 2·MAX(G,D) + tiebreak) | §6.1.2.3 | covered | M6 |
 | Pruning redundant pairs (shared local base + remote candidate) | §6.1.2.4 | covered | M6 |
+| Redundant srflx candidates (mapping == base) eliminated at gather | §5.1.3 | covered | — |
 | PRIORITY, USE-CANDIDATE, ICE-CONTROLLED, ICE-CONTROLLING STUN attributes | §7.1.1–§7.1.3 | covered | M7 |
 | 487 Role Conflict error code | §19 | covered (via generic ERROR-CODE) | M7 |
 | Tiebreaker: random [0, 2^63-1] when left at the 0 default; explicit config wins | §16.1 | covered | — |

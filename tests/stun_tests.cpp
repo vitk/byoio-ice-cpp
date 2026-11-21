@@ -949,3 +949,27 @@ TEST_SUITE("encoder 16-bit length limits") {
         CHECK(r3.value().size() == 20 + 4 + 60000);
     }
 }
+
+TEST_SUITE("ERROR-CODE range validation (RFC 8489 §14.8)") {
+    TEST_CASE("decode rejects class outside 3-6 or number above 99") {
+        // Class 3, number 255: old code decoded it to 555 (non-canonical --
+        // re-encodes as (5,55), so round-trips were not byte-stable).
+        const Bytes bad_num{std::byte{0x00}, std::byte{0x00}, std::byte{0x03}, std::byte{0xFF}};
+        auto r1 = decode_attr_value(kAttrErrorCode, to_span(bad_num), TxnId{});
+        CHECK(!r1.has_value());
+        const Bytes bad_cls{std::byte{0x00}, std::byte{0x00}, std::byte{0x02}, std::byte{0x05}};
+        auto r2 = decode_attr_value(kAttrErrorCode, to_span(bad_cls), TxnId{});
+        CHECK(!r2.has_value());
+    }
+
+    TEST_CASE("encode rejects codes outside 300-699") {
+        StunMessage m;
+        m.method = kMethodBinding;
+        m.attrs.push_back(Attr{kAttrErrorCode, ErrorCode{200, "too low"}});
+        CHECK(!encode(m).has_value());
+        StunMessage m2;
+        m2.method = kMethodBinding;
+        m2.attrs.push_back(Attr{kAttrErrorCode, ErrorCode{700, "too high"}});
+        CHECK(!encode(m2).has_value());
+    }
+}

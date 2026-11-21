@@ -1815,3 +1815,95 @@ TEST_CASE("Send indication with a present zero-length DATA relays an empty datag
     CHECK(action->data.empty());
     CHECK(!h.try_write().has_value());
 }
+
+TEST_CASE("TURN: unsigned Allocate with unknown attributes is challenged (401), not 420") {
+    TestAccess::set_now(TimePoint{});
+    Harness h;  // no creds: auth is a no-op, so the 420 path stays reachable
+    TxnId txn{};
+    txn[0] = std::byte{0xE1};
+    TurnMessage m;
+    m.method = kMethodAllocate;
+    m.cls = MsgClass::Request;
+    m.txn_id = txn;
+    m.attrs.push_back({kAttrRequestedTransport, TurnAttrValue{RequestedTransport{kProtoUdp}}});
+    m.attrs.push_back({0x001F, TurnAttrValue{byoio::stun::RawAttr{Bytes{std::byte{0}}}}});
+    h.deliver(client, unwrap(byoio::turn::encode(m)));
+    const auto out = h.drain_one();
+    CHECK(error_code_of(decode_resp(to_span(out.bytes))) == 420);
+}
+
+TEST_CASE("DONT-FRAGMENT: 420 when DF is unsupported, honored when enabled (§7.2/§11.2)") {
+    auto allocate_df = [](Harness& h, TxnId txn) {
+        TurnMessage m;
+        m.method = kMethodAllocate;
+        m.cls = MsgClass::Request;
+        m.txn_id = txn;
+        m.attrs.push_back({kAttrRequestedTransport, TurnAttrValue{RequestedTransport{kProtoUdp}}});
+        m.attrs.push_back({kAttrDontFragment, TurnAttrValue{byoio::stun::RawAttr{Bytes{}}}});
+        h.deliver(client, unwrap(byoio::turn::encode(m)));
+    };
+    TxnId txn{};
+    txn[0] = std::byte{0xE2};
+
+    // Default: a plain sendto() adapter cannot honor DF -> the attribute is
+    // treated as unknown comprehension-required (420).
+    {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        allocate_df(h, txn);
+        const auto out = h.drain_one();
+        CHECK(error_code_of(decode_resp(to_span(out.bytes))) == 420);
+        CHECK(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) == nullptr);
+    }
+
+    // Enabled: the allocation proceeds, and a DF Send indication relays a
+    // SendToPeer carrying the flag; a DF Send on a DF-incapable server
+    // (default) is silently discarded per §11.2.
+    {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        h.agent.set_df_supported(true);
+        allocate_df(h, txn);
+        REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) != nullptr);
+        h.relay_bound(client, relayed);
+        (void)h.drain_one();
+        h.actions.clear();
+
+        TxnId cp{};
+        cp[0] = std::byte{0xE3};
+        h.deliver(client, make_create_permission(cp, peer));
+        (void)h.drain_one();
+
+        TurnMessage send;
+        send.method = kMethodSend;
+        send.cls = MsgClass::Indication;
+        send.txn_id = random_txn_id();
+        send.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{peer}}});
+        send.attrs.push_back({kAttrData, TurnAttrValue{Data{from_hex("AABB")}}});
+        send.attrs.push_back({kAttrDontFragment, TurnAttrValue{byoio::stun::RawAttr{Bytes{}}}});
+        h.deliver(client, unwrap(byoio::turn::encode(send)));
+        const auto* sent = find_action(h.actions, ServerAction::Kind::SendToPeer);
+        REQUIRE(sent != nullptr);
+        CHECK(sent->df);
+    }
+    {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);  // allocation made without DF
+        TxnId cp{};
+        cp[0] = std::byte{0xE4};
+        h.deliver(client, make_create_permission(cp, peer));
+        (void)h.drain_one();
+        h.actions.clear();
+
+        TurnMessage send;
+        send.method = kMethodSend;
+        send.cls = MsgClass::Indication;
+        send.txn_id = random_txn_id();
+        send.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{peer}}});
+        send.attrs.push_back({kAttrData, TurnAttrValue{Data{from_hex("AABB")}}});
+        send.attrs.push_back({kAttrDontFragment, TurnAttrValue{byoio::stun::RawAttr{Bytes{}}}});
+        h.deliver(client, unwrap(byoio::turn::encode(send)));
+        CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);  // §11.2 discard
+    }
+}

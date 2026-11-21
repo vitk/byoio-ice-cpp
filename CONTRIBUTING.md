@@ -1,0 +1,67 @@
+# Contributing to byoio-ice-cpp
+
+Thanks for contributing. This is a sans-IO protocol library — the rules
+below keep the "no sockets in the protocol layers" invariant intact.
+
+## Building and testing
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+That builds the 24 doctest suites (all deterministic: virtual clocks, no
+real sockets, no wall-clock waits). Useful additional configurations:
+
+| What | Configure with |
+| --- | --- |
+| ASan + UBSan | `-DBYOIO_SANITIZERS=ON` |
+| Blocking-UDP examples + loopback test | `-DBYOIO_BUILD_EXAMPLES=ON` |
+| libFuzzer targets (Clang only) | `-DBYOIO_BUILD_FUZZ=ON` |
+| Coverage (`byoio-coverage` target) | `-DCMAKE_CXX_COMPILER=clang++ -DBYOIO_COVERAGE=ON` |
+| Real TCP/TLS + coturn interop | `-DBYOIO_BUILD_ASIO_TESTS=ON` (needs Boost; self-provisions coturn) |
+
+Full option table: README's "Options" section. `BYOIO_WARNINGS_AS_ERRORS`
+is on by default — new warnings break the build.
+
+## Before opening a PR
+
+1. **Format**: `clang-format --dry-run --Werror` over your changes (the
+   tree is format-clean; CI enforces it).
+2. **Tests**: the full suite plus a sanitizer build must pass. Anything
+   touching a codec or state machine should also survive a few minutes of
+   the relevant fuzz target (`fuzz/`).
+3. **RFC citations**: when a change is grounded in an RFC requirement,
+   quote the exact clause in the code comment or PR description — use
+   `tools/rfc_tool.py section <NNNN> <id>` to get verbatim text, and add
+   any newly-needed RFC to `tools/rfcs/manifest.json`.
+4. **Sibling implementations**: if you fix a bug in one of several parallel
+   implementations (e.g. the same validation in the STUN client, TURN
+   client and ICE checks), grep for the siblings and fix them all — see
+   AGENTS.md's "fix verification discipline" for the full checklist
+   (including why a fix that bounds a failure mode needs its own edge-case
+   review).
+5. **Conformance docs**: update `docs/conformance.md` for any
+   covered/partial/gap change.
+
+## Design constraints
+
+- **Sans-IO**: nothing under `include/byoio/{core,crypto,stun,turn,ice}`
+  may include OS socket headers, spawn threads, or call wall-clock time.
+  I/O belongs to adapters (`byoio::transport`, examples, your application).
+- **Header-only** above `core`, except `src/openssl_crypto.cpp`.
+- **`result<T, Error>`, not exceptions**, in protocol code (the OpenSSL
+  backend throws internally but is the single exception point).
+- Dependencies flow `core ← crypto ← stun ← turn ← ice`; `netsim` links only
+  `core`.
+
+## Commit and release conventions
+
+- Commits: Conventional-Commits-style subjects (`fix:`, `feat:`, `docs:`,
+  `refactor:`, `ci:`, `chore:`), with the "why" in the body.
+- Releases: annotated tags (`vX.Y.Z`) cut from a CI-green commit, with the
+  changelog updated in the same series. While 0.x, **minor versions are the
+  compatibility boundary** — breaking changes bump the minor, and
+  `CMakeLists.txt`'s `project(... VERSION ...)` must match the tag.
+- Consumers pin tags; don't float on `master`.

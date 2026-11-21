@@ -196,18 +196,21 @@ private:
     }
 
     result<void, Error> dispatch(const StunMessage& req, TransportAddress src, ByteSpan raw) {
-        // RFC 8489 §6.3.1: unknown comprehension-required attrs -> 420.
-        for (const auto& a : req.attrs) {
-            if (attr_comprehension_required(a.type) && !is_known_attr(a.type)) {
-                return send_error(req, src, 420, "Unknown Attribute");
-            }
-        }
         // RFC 8489 §9.2.4: when a CredentialPolicy is configured, every request
         // must be authenticated before being dispatched. An agent with no
         // policy remains an intentionally unauthenticated responder (e.g. a
         // public Binding service) — that mode is unchanged.
         if (creds_ != nullptr) {
             if (auto rejected = authenticate(req, src, raw)) return *rejected;
+        }
+        // RFC 8489 §6.3: "Once the authentication checks are done, the STUN
+        // agent checks for unknown attributes" -- the 420 scan runs after
+        // authentication, so an unsigned request with unknown attributes is
+        // challenged with 401 first, not given a free 420 oracle.
+        for (const auto& a : req.attrs) {
+            if (attr_comprehension_required(a.type) && !is_known_attr(a.type)) {
+                return send_error(req, src, 420, "Unknown Attribute");
+            }
         }
         // Find a handler for this method.
         auto hit = handlers_.find(req.method);
@@ -287,15 +290,22 @@ private:
         const bool has_integrity =
             has_attr(req, kAttrMessageIntegritySha256) || has_attr(req, kAttrMessageIntegrity);
         if (sign && has_integrity && creds_ && realm_of(req) == default_realm_) {
-            // Long-term: key = ha1 for the username+realm from the request.
+            // Long-term: key = ha1 for the username that authenticated the
+            // request. Sign exactly once (authenticate() already rejected
+            // malformed/multi-USERNAME requests, but a duplicated USERNAME
+            // here used to append a second -- malformed -- MESSAGE-INTEGRITY
+            // attribute to the response), and propagate a signing failure
+            // instead of sending the response unsigned.
             for (const auto& a : req.attrs) {
-                if (a.type == kAttrUsername) {
-                    if (const auto* t = std::get_if<TextAttr>(&a.value)) {
-                        auto key = creds_->long_term_key(t->s, default_realm_);
-                        if (key) {
-                            (void)add_message_integrity(enc, to_span(*key), crypto_);
+                if (a.type != kAttrUsername) continue;
+                if (const auto* t = std::get_if<TextAttr>(&a.value)) {
+                    auto key = creds_->long_term_key(t->s, default_realm_);
+                    if (key) {
+                        if (auto r = add_message_integrity(enc, to_span(*key), crypto_); !r) {
+                            return r.error();
                         }
                     }
+                    break;
                 }
             }
         }
@@ -303,7 +313,7 @@ private:
         // it on the response so fingerprinting clients can keep verifying
         // responses per §6.3 (such a client discards a response without it).
         if (has_attr(req, kAttrFingerprint)) {
-            (void)add_fingerprint(enc, crypto_);
+            if (auto r = add_fingerprint(enc, crypto_); !r) return r.error();
         }
         // Cache for retransmission idempotency (40s, RFC 8489 §6.3.1), keyed
         // by (source, txn id) -- see the lookup in handle_read() for why.

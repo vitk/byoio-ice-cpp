@@ -392,6 +392,13 @@ private:
             // is one-shot, but guard against acting twice regardless.
             if (!stun_finished_.insert(key).second) continue;
             if (ev->kind != byoio::stun::StunClientEvent::Kind::Success) continue;
+            // RFC 8445 §5.1.3: "Frequently, a server-reflexive candidate
+            // and a host candidate will be redundant" (no NAT between the
+            // interface and the STUN server -- the mapping equals the base).
+            // The redundant srflx candidate (lower priority than its host
+            // twin) is eliminated here instead of being signaled and paired
+            // remotely for nothing.
+            if (ev->srflx == interfaces_[key.iface_idx]) continue;
             Candidate c;
             c.type = CandidateType::ServerReflexive;
             c.address = ev->srflx;

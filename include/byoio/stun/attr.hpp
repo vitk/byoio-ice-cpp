@@ -260,6 +260,12 @@ inline result<AttrValue, Error> decode_attr_value(std::uint16_t type, ByteSpan v
             const auto* p = byoio::core::as_u8(val.data());
             const std::uint8_t cls = p[2] & 0x07;
             const std::uint8_t num = p[3];
+            // RFC 8489 §14.8: class is 3-6 and number 0-99. Out-of-range
+            // values would decode to non-canonical codes that re-encode to
+            // different bytes (e.g. wire (3,255) -> 555 -> re-encode (5,55)).
+            if (cls < 3 || cls > 6 || num > 99) {
+                return Error{ErrorCategory::Parse, 0, "ERROR-CODE out of range"};
+            }
             ErrorCode e;
             e.code = static_cast<std::uint16_t>(cls) * 100 + num;
             e.reason.resize(val.size() - 4);
@@ -390,6 +396,9 @@ inline result<void, Error> encode_attr_value(Writer& w, std::uint16_t type, cons
         }
         case kAttrErrorCode: {
             const auto& e = std::get<ErrorCode>(v);
+            if (e.code < 300 || e.code > 699) {
+                return Error{ErrorCategory::Invalid, 0, "ERROR-CODE outside 300-699"};
+            }
             const std::uint8_t cls = static_cast<std::uint8_t>((e.code / 100) & 0x07);
             const std::uint8_t num = static_cast<std::uint8_t>(e.code % 100);
             w.write_u8(0x00);

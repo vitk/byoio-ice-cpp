@@ -1,6 +1,7 @@
 #include "byoio/crypto/openssl_crypto.hpp"
 
 #include <openssl/core_names.h>
+#include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/params.h>
 
@@ -23,6 +24,7 @@ struct EvpMacDeleter {
 struct EvpMacCtxDeleter {
     void operator()(EVP_MAC_CTX* c) const noexcept { EVP_MAC_CTX_free(c); }
 };
+using EvpMacPtr = std::unique_ptr<EVP_MAC, EvpMacDeleter>;
 
 // HMAC via the OpenSSL 3.0 EVP_MAC API (non-deprecated). Every EVP_* call
 // here can fail (e.g. the requested digest unavailable under a restrictive
@@ -31,13 +33,23 @@ struct EvpMacCtxDeleter {
 // mode for security-sensitive code. Throw instead.
 std::vector<unsigned char> hmac_digest(const char* mdname, const unsigned char* key, size_t keylen,
                                        const unsigned char* msg, size_t msglen) {
-    std::unique_ptr<EVP_MAC, EvpMacDeleter> mac{EVP_MAC_fetch(nullptr, "HMAC", nullptr)};
-    if (!mac) throw std::runtime_error("OpenSSLCrypto: EVP_MAC_fetch(HMAC) failed");
+    // Start from a clean error queue and capture the queued reason on
+    // failure: without this, a caught exception leaves stale error strings
+    // (e.g. "EVP_MAC_init failed") that pollute the next ERR_* diagnostic on
+    // this thread -- which TLS streams share.
+    ERR_clear_error();
+    // The fetched HMAC method is immutable and provider-scoped: fetch once
+    // per process instead of once per MAC call.
+    static EvpMacPtr hmac_mac = []() -> EvpMacPtr {
+        EvpMacPtr m{EVP_MAC_fetch(nullptr, "HMAC", nullptr)};
+        return m;
+    }();
+    if (!hmac_mac) throw std::runtime_error("OpenSSLCrypto: EVP_MAC_fetch(HMAC) failed");
     OSSL_PARAM params[2];
     params[0] =
         OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST, const_cast<char*>(mdname), 0);
     params[1] = OSSL_PARAM_construct_end();
-    std::unique_ptr<EVP_MAC_CTX, EvpMacCtxDeleter> ctx{EVP_MAC_CTX_new(mac.get())};
+    std::unique_ptr<EVP_MAC_CTX, EvpMacCtxDeleter> ctx{EVP_MAC_CTX_new(hmac_mac.get())};
     if (!ctx) throw std::runtime_error("OpenSSLCrypto: EVP_MAC_CTX_new failed");
     if (EVP_MAC_init(ctx.get(), key, keylen, params) != 1) {
         throw std::runtime_error("OpenSSLCrypto: EVP_MAC_init failed");
@@ -59,6 +71,7 @@ std::vector<unsigned char> hmac_digest(const char* mdname, const unsigned char* 
 
 // Plain hash (SHA-256 / MD5) via the one-shot EVP_Digest helper.
 std::vector<unsigned char> plain_digest(const EVP_MD* md, const unsigned char* msg, size_t msglen) {
+    ERR_clear_error();
     std::vector<unsigned char> out(static_cast<size_t>(EVP_MD_size(md)));
     unsigned int n = 0;
     if (EVP_Digest(msg, msglen, out.data(), &n, md, nullptr) != 1) {

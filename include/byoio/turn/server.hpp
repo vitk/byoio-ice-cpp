@@ -137,6 +137,7 @@ struct ServerAction {
     std::uint8_t family = 0;     // AllocateRelaySocket: requested address family
     Bytes data;                  // SendToPeer
     std::uint32_t lifetime = 0;  // RefreshAllocation
+    bool df = false;             // SendToPeer: send with the DF bit set (§11.2)
 };
 
 // Outbound response bytes to send to a client.
@@ -282,6 +283,14 @@ public:
 
     // ---- configuration (for tests / deployment) ----
     void set_allocation_quota(std::uint32_t q) noexcept { allocation_quota_ = q; }
+
+    // RFC 8656 §7.2 step 4 / §11.2: whether this adapter can send UDP with
+    // the DF bit set. Off by default: a plain sendto() adapter cannot honor
+    // DONT-FRAGMENT, and silently fragmenting behind the client's back (the
+    // old behavior) defeats the attribute's PMTU purpose. When off, an
+    // Allocate carrying DONT-FRAGMENT is rejected with 420 (treated as an
+    // unknown comprehension-required attribute per the RFC).
+    void set_df_supported(bool supported) noexcept { df_supported_ = supported; }
     void set_supports_ipv6(bool v) noexcept { supports_ipv6_ = v; }
     void set_default_lifetime(std::uint32_t s) noexcept {
         default_lifetime_ = std::max(1u, s);
@@ -375,6 +384,7 @@ private:
     std::deque<TurnServerOutbound> outbound_;
 
     std::uint32_t allocation_quota_{1000};
+    bool df_supported_ = false;
     bool supports_ipv6_{false};
     std::uint32_t default_lifetime_{600};
     std::uint32_t maximum_lifetime_{3600};
@@ -387,10 +397,11 @@ private:
 
     // ---- helpers ----
     TxnId new_txn() noexcept {
-        static std::uint8_t n = 1;
-        TxnId t{};
-        std::generate(t.begin(), t.end(), []() { return std::byte{n++}; });
-        return t;
+        // Transaction ids for server-originated Data indications: random per
+        // RFC 8489 §6.2.2 ("SHOULD be cryptographically secure... uniform"),
+        // not the old predictable 1,2,3... sequence (harmless functionally,
+        // but trivially distinguishable and never colliding-proof).
+        return byoio::stun::random_txn_id();
     }
 
     void emit_action(ServerAction a) { actions_.push_back(std::move(a)); }
@@ -400,8 +411,8 @@ private:
     static ServerAction act(ServerAction::Kind k, TransportAddress client = {},
                             TransportAddress relayed = {}, TransportAddress peer = {},
                             std::uint16_t channel = 0, std::uint8_t family = 0, Bytes data = {},
-                            std::uint32_t lifetime = 0) {
-        return {k, client, relayed, peer, channel, family, std::move(data), lifetime};
+                            std::uint32_t lifetime = 0, bool df = false) {
+        return {k, client, relayed, peer, channel, family, std::move(data), lifetime, df};
     }
 
     [[nodiscard]] bool supports_family(std::uint8_t f) const noexcept {
@@ -417,11 +428,6 @@ private:
     // of port -- a permission for 203.0.113.5:1 also covers 203.0.113.5:2.
     // `Allocation::permissions` is therefore keyed by this port-zeroed form,
     // never the literal peer address a request/indication carried.
-    static TransportAddress permission_key(TransportAddress peer) noexcept {
-        peer.port = 0;
-        return peer;
-    }
-
     static bool req_had_integrity(const TurnMessage& m) noexcept {
         for (const auto& a : m.attrs) {
             if (a.type == kAttrMessageIntegrity || a.type == kAttrMessageIntegritySha256) {
@@ -497,12 +503,6 @@ private:
     // ---- request dispatch ----
     result<void, Error> dispatch_request(const TurnMessage& req, TransportAddress src,
                                          ByteSpan raw) {
-        // RFC 8489 §6.3.1: unknown comprehension-required attrs -> 420.
-        for (const auto& a : req.attrs) {
-            if (attr_comprehension_required(a.type) && !is_known_attr(a.type)) {
-                return send_error(req, src, 420, "Unknown Attribute");
-            }
-        }
         std::optional<Bytes> authenticated_key;
         // Long-term authentication for request methods (RFC 8656 §2.2).
         if (creds_ != nullptr) {
@@ -539,6 +539,21 @@ private:
             if (req.method != kMethodAllocate && allocation != allocations_.end() &&
                 allocation->second.username != username) {
                 return send_error(req, src, kErrWrongCredentials, "Wrong Credentials");
+            }
+        }
+        // RFC 8489 §6.3: "Once the authentication checks are done, the STUN
+        // agent checks for unknown attributes" -- the 420 scan runs after
+        // authentication (challenges come first; no free 420 oracle for
+        // unsigned requests carrying unknown attributes). RFC 8656 §7.2
+        // step 4: DONT-FRAGMENT on a non-DF-capable server is treated as an
+        // unknown comprehension-required attribute (420) too.
+        const auto attr_unsupported = [this](std::uint16_t type) {
+            return (attr_comprehension_required(type) && !is_known_attr(type)) ||
+                   (type == kAttrDontFragment && !df_supported_);
+        };
+        for (const auto& a : req.attrs) {
+            if (attr_unsupported(a.type)) {
+                return send_error(req, src, 420, "Unknown Attribute");
             }
         }
         switch (req.method) {
@@ -790,6 +805,7 @@ private:
         Bytes data;
         bool got_peer = false;
         bool got_data = false;
+        bool df = false;
         for (const auto& a : ind.attrs) {
             if (a.type == kAttrXorPeerAddress) {
                 if (const auto* v = std::get_if<XorPeerAddress>(&a.value)) {
@@ -801,13 +817,18 @@ private:
                     data = v->data;
                     got_data = true;
                 }
+            } else if (a.type == kAttrDontFragment) {
+                df = true;
             }
         }
         if (!got_peer || !got_data) return {};
+        // RFC 8656 §11.2: a Send indication carrying DONT-FRAGMENT is
+        // silently discarded when the server cannot honor DF.
+        if (df && !df_supported_) return {};
         // RFC 8656 §11.1: relay only if a permission is installed for the peer.
         if (it->second.permissions.count(permission_key(peer)) == 0) return {};
         emit_action(act(ServerAction::Kind::SendToPeer, src, it->second.relayed, peer, 0, 0,
-                        std::move(data)));
+                        std::move(data), 0, df));
         return {};
     }
 

@@ -1326,3 +1326,28 @@ TEST_CASE("TURN permission refresh on another port extends the same IP-wide expi
     // The refreshed IP permission's deadline is 500s, rather than the old 300s.
     CHECK(*h.tc.poll_timeout() == TimePoint{} + std::chrono::seconds(440));
 }
+
+TEST_CASE("ChannelBind rejects channel numbers outside 0x4000-0x4FFF locally") {
+    TurnClientTestAccess::set_now(TimePoint{});
+    Harness h;
+    allocate_ok(h);
+    const auto r = h.tc.handle_write(make_cmd(
+        TurnClientCmd::Kind::ChannelBind, TransportAddress::ipv4({203, 0, 113, 5}, 4000), 0x5000));
+    REQUIRE(!r.has_value());
+    CHECK(!h.tc.poll_write().has_value());
+}
+
+TEST_CASE("a Data indication without XOR-PEER-ADDRESS is discarded, not fabricated") {
+    // RFC 8656 §11.4: Data indications always carry XOR-PEER-ADDRESS. The
+    // old code delivered them with a made-up 0.0.0.0:0 peer.
+    TurnClientTestAccess::set_now(TimePoint{});
+    Harness h;
+    allocate_ok(h);
+    TurnMessage ind;
+    ind.method = kMethodData;
+    ind.cls = MsgClass::Indication;
+    ind.txn_id = random_txn_id();
+    ind.attrs.push_back({kAttrData, TurnAttrValue{Data{from_hex("0102")}}});
+    h.deliver(unwrap(byoio::turn::encode(ind)));
+    CHECK(!h.poll_event().has_value());
+}

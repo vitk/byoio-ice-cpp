@@ -104,6 +104,14 @@ inline constexpr bool is_channel_number(std::uint16_t ch) noexcept {
     return ch >= kChannelMin && ch <= kChannelMax;
 }
 
+// RFC 8656 §9: permissions are per remote *IP*, independent of port -- the
+// key both the client (refresh bookkeeping) and the server (relay checks)
+// index their permission tables by. Shared here so the two cannot drift.
+[[nodiscard]] inline TransportAddress permission_key(TransportAddress peer) noexcept {
+    peer.port = 0;
+    return peer;
+}
+
 // Does the first byte indicate a ChannelData message (RFC 7983 demux)?
 inline bool is_channel_data(ByteSpan buf) noexcept {
     if (buf.size() < 4) return false;

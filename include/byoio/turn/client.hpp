@@ -398,11 +398,6 @@ private:
         return code == 401 || code == 438;
     }
 
-    static TransportAddress permission_key(TransportAddress peer) {
-        peer.port = 0;
-        return peer;
-    }
-
     void emit(TurnClientEvent e) { results_.push_back(std::move(e)); }
 
     void enqueue_outbound(Bytes b) { outbound_.push_back(Outbound{std::move(b)}); }
@@ -547,6 +542,12 @@ private:
     result<void, Error> start_channel_bind(const TurnClientCmd& cmd) {
         if (state_ != State::Allocated) {
             return Error{ErrorCategory::Invalid, 0, "ChannelBind while not allocated"};
+        }
+        // RFC 8656 §12: channel numbers are 0x4000-0x4FFF. Validate locally
+        // instead of burning a round-trip on a guaranteed 400 from the server
+        // (the server side already checks).
+        if (!byoio::turn::is_channel_number(cmd.channel)) {
+            return Error{ErrorCategory::Invalid, 0, "channel number outside 0x4000-0x4FFF"};
         }
         TurnMessage m;
         m.method = kMethodChannelBind;
@@ -975,15 +976,23 @@ private:
 
     // ---- Data indications and ChannelData ----
     result<void, Error> handle_data_indication(const TurnMessage& msg) {
+        // RFC 8656 §11.4: a Data indication always carries XOR-PEER-ADDRESS.
+        // A malformed/forged one without it is discarded, not delivered with
+        // a fabricated 0.0.0.0:0 peer the app might treat as a reply target.
+        bool got_peer = false;
         TransportAddress peer;
         Bytes data;
         for (const auto& a : msg.attrs) {
             if (a.type == kAttrXorPeerAddress) {
-                if (const auto* v = std::get_if<XorPeerAddress>(&a.value)) peer = v->addr;
+                if (const auto* v = std::get_if<XorPeerAddress>(&a.value)) {
+                    peer = v->addr;
+                    got_peer = true;
+                }
             } else if (a.type == kAttrData) {
                 if (const auto* v = std::get_if<Data>(&a.value)) data = v->data;
             }
         }
+        if (!got_peer) return {};
         emit(TurnClientEvent{
             TurnClientEvent::Kind::DataFromPeer, {}, {}, 0, peer, 0, std::move(data), Error{}});
         return {};

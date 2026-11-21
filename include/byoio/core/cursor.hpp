@@ -85,14 +85,21 @@ public:
     void write_zeros(std::size_t n) { buf_.insert(buf_.end(), n, std::byte{0}); }
 
     // Pad with zero bytes until size() is a multiple of `boundary`.
+    // A zero boundary is a programming error (modulo zero is UB).
     void pad_to(std::size_t boundary) {
+        if (boundary == 0) return;  // degenerate: nothing to align to
         const auto rem = buf_.size() % boundary;
         if (rem != 0) write_zeros(boundary - rem);
     }
 
     std::size_t size() const noexcept { return buf_.size(); }
     const Bytes& bytes() const noexcept { return buf_; }
-    Bytes& buffer() noexcept { return buf_; }
+    Bytes& buffer() & noexcept { return buf_; }
+    // Moving the writer out takes the buffer with it: `std::move(w).buffer()`
+    // previously copied (the unref-qualified overload bound the rvalue to an
+    // lvalue reference), charging every message encode and integrity append
+    // a full extra buffer copy.
+    Bytes&& buffer() && noexcept { return std::move(buf_); }
     ByteSpan span() const noexcept { return to_span(buf_); }
 
 private:

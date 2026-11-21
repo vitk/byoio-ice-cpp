@@ -8,9 +8,7 @@
 #               via ctest, see fuzz/CMakeLists.txt).
 #   clang-tidy- advisory lint pass (see .clang-tidy for the rule set).
 #   coverage  - Clang source-based coverage; uploads the HTML report artifact.
-#   msvc      - experimental (non-blocking): README states MSVC 2022 17.6+ is
-#               expected to build; this job verifies that claim but cannot
-#               block until it is proven green.
+#   msvc      - MSVC 2022 build+test (README's supported toolchain), blocking.
 name: CI
 
 on:
@@ -81,15 +79,14 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
-  # Advisory per .clang-tidy ("not CI-fatal"); findings are visible in the log
-  # but do not fail the build. Flip to blocking once it stays green. The
-  # asio_* suites are excluded like their CMake gate (BYOIO_BUILD_ASIO_TESTS):
-  # they need Boost headers only present in the ASIO job.
+  # Blocking since it has been warning-free across every CI run since the
+  # workflow landed. The asio_* suites are excluded like their CMake gate
+  # (BYOIO_BUILD_ASIO_TESTS): they need Boost headers only present in the
+  # ASIO job.
   clang-tidy:
-    name: clang-tidy (advisory)
+    name: clang-tidy
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies
@@ -122,10 +119,9 @@ jobs:
           path: build/coverage-report/
 
   msvc:
-    name: msvc-2022 (experimental)
+    name: msvc-2022
     runs-on: windows-latest
     timeout-minutes: 30
-    continue-on-error: true  # README's MSVC claim is not yet proven in CI
     steps:
       - uses: actions/checkout@v4
       - name: Install OpenSSL 3

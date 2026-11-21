@@ -1,0 +1,103 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
+[Semantic Versioning](https://semver.org/), with the pre-1.0 caveat that
+**minor versions are the compatibility boundary** (see README's "Using this
+as a dependency").
+
+## [Unreleased]
+
+### Fixed
+
+- Server request processing order per RFC 8489 §6.3: the unknown-attribute
+  (420) scan now runs *after* authentication in both `StunServerAgent` and
+  `TurnServerAgent`, so an unsigned request carrying unknown attributes is
+  challenged with 401 instead of getting a free 420 oracle.
+- DONT-FRAGMENT is enforced (RFC 8656 §7.2 step 4 / §11.2): a server that
+  cannot send DF UDP (the default — a plain `sendto()` adapter cannot)
+  rejects a DONT-FRAGMENT Allocate with 420 and silently discards DF Send
+  indications; opt in via `set_df_supported(true)`, after which
+  `ServerAction::SendToPeer` carries the `df` flag for the adapter.
+- ERROR-CODE values are range-validated (RFC 8489 §14.8: class 3–6, number
+  0–99 on decode; 300–699 on encode) instead of decoding non-canonical codes.
+- `TurnClient` validates channel numbers locally (0x4000–0x4FFF) before
+  sending a ChannelBind, and discards a Data indication without
+  XOR-PEER-ADDRESS instead of delivering it with a fabricated 0.0.0.0:0 peer.
+- `CandidateGatherer` no longer signals a server-reflexive candidate equal
+  to its base (the no-NAT case) — redundant with the host candidate per
+  RFC 8445 §5.1.3.
+- `StunServerAgent::send_response` signs exactly once (a duplicated USERNAME
+  attribute used to append two MESSAGE-INTEGRITY attributes) and propagates
+  signing failures instead of sending an unsigned response.
+
+### Changed
+
+- `Writer::buffer()` is ref-qualified: `std::move(w).buffer()` now moves
+  (it previously *copied*, charging every message encode and integrity
+  append a full buffer copy). `pad_to(0)` is a no-op instead of a
+  modulo-by-zero.
+
+### Performance
+
+- `OpenSSLCrypto` fetches the OpenSSL HMAC method once per process instead
+  of once per MAC call, and clears the OpenSSL error queue around digest
+  operations so a caught exception cannot pollute the thread's next error
+  diagnostic.
+
+### Removed
+
+- Internal duplication: `permission_key()` now lives in `turn/codec.hpp`
+  (shared by client and server); `TurnServerAgent`'s indication transaction
+  ids are random per RFC 8489 §6.2.2 instead of a predictable sequence.
+
+## [0.2.0] — 2026-11-16
+
+Protocol-correctness release; full details in the `v0.2.0` tag message.
+
+### Added
+
+- One shared client-side response-validation pipeline (`stun/validate.hpp`)
+  used by `StunClientTransaction`, `TurnClient` and ICE
+  `CheckClientTransaction`; all three now report the RFC 8489 §9.2.5
+  integrity-violation outcome at terminal timeout, and long-term clients
+  discard unsigned Success responses.
+- IPv6 scope-id is preserved through the sockaddr conversions (link-local
+  candidates round-trip correctly); `from_sockaddr` rejects unknown
+  families.
+- TURN allocation quota is per username (RFC 8656 §7.2); pending allocates
+  expire with 508 instead of 437-locking the 5-tuple; CreatePermission
+  installs a permission for every XOR-PEER-ADDRESS.
+- ICE: role-switch-to-Controlling nominates already-valid pairs (glare
+  repair can no longer deadlock); failed nominations keep validity and move
+  to the next valid pair; per-foundation unfreezing per §6.1.4.2; random
+  tiebreaker default per §16.1.
+
+### Changed (breaking)
+
+- `stun::encode`, `turn::encode` and `encode_channel_data` return
+  `result<Bytes, Error>` — attribute values / message bodies / ChannelData
+  over 65535 bytes fail instead of silently truncating a 16-bit length
+  field.
+- `TurnServerAgent::send_response`/`finish_response` are `result`-returning.
+- `NatBox::permits()` takes the clock and refuses expired mappings.
+- Nonces are base64url-encoded (102 chars) to fit RFC 8489 §14.10's
+  <128-character budget; servers echo FINGERPRINT and clients verify it
+  where the RFCs require.
+
+### Fixed
+
+- netsim: address pools exhaust instead of wrapping; topology cycles are
+  rejected at construction; wildcard-host `bind()` keeps its port;
+  `permits()` honors mapping expiry. blocking-UDP `sendto`/`wait_readable`
+  survive `EINTR`; over-24.8-day poll waits clamp instead of going negative.
+- CI replaced the never-working autotools template with a gcc/clang matrix
+  (base, sanitizers, examples, fuzz smoke), coverage, clang-format
+  enforcement and an MSVC job.
+
+## [0.1.0] — 2026-11-15
+
+Initial tagged release: sans-IO STUN (RFC 8489), TURN (RFC 8656) and ICE
+(RFC 8445) for C++20, with the netsim NAT-traversal test fabric, libFuzzer
+targets, CMake install + pkg-config packaging, and CI. See the `v0.1.0` tag
+message and `docs/conformance.md` for the per-feature status.

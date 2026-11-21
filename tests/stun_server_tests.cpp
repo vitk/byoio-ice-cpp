@@ -652,7 +652,11 @@ TEST_CASE("long-term server rejects expired, tampered and cross-source nonces") 
         RealTestAccess::set_now(TimePoint{} + std::chrono::hours(1));
     }
     SUBCASE("nonce MAC tampered") {
-        nonce.back() = nonce.back() == '0' ? '1' : '0';
+        // Corrupt a mid-nonce character: with base64url the *last* character
+        // of a 71-byte body (2-char final group) carries bits the decoder
+        // drops, so flipping it is sometimes a no-op -- i.e. flaky. Any
+        // character in a full 4-char group always changes real bytes.
+        nonce[nonce.size() / 2] = nonce[nonce.size() / 2] == 'A' ? 'B' : 'A';
     }
     SUBCASE("nonce issued by another server") {
         RealServer other{&creds};
@@ -778,4 +782,32 @@ TEST_CASE("long-term Binding performs a real anonymous challenge then authentica
     REQUIRE(result);
     CHECK(result->kind == StunClientEvent::Kind::Success);
     CHECK(result->srflx == client);
+}
+
+TEST_CASE(
+    "with credentials, an unsigned request with unknown attributes is challenged (401), not 420") {
+    // RFC 8489 §6.3: "Once the authentication checks are done, the STUN
+    // agent checks for unknown attributes" -- the 420 scan runs after auth.
+    // Regression: the old order handed a free 420 oracle to unsigned
+    // requests.
+    RealTestAccess::set_now(TimePoint{});
+    TestCreds creds;
+    RealServer agent{&creds};
+    TxnId txn{};
+    txn[0] = std::byte{0xEE};
+    REQUIRE(agent.handle_read({client, make_binding_request_unknown_attr(txn, 0x001F)}));
+    auto out = agent.poll_write();
+    REQUIRE(out);
+    auto resp = decode_response(to_span(out->bytes));
+    CHECK(resp.cls == MsgClass::Error);
+    bool found_401 = false;
+    for (const auto& a : resp.attrs) {
+        if (a.type == kAttrErrorCode) {
+            if (const auto* e = std::get_if<ErrorCode>(&a.value)) {
+                CHECK(e->code == 401);
+                found_401 = true;
+            }
+        }
+    }
+    CHECK(found_401);
 }

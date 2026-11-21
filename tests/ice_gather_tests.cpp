@@ -626,3 +626,25 @@ TEST_SUITE("CandidateGatherer server-reflexive/relay slow-server interplay") {
         CHECK(!g.poll_read().has_value());
     }
 }
+
+TEST_CASE("a srflx candidate equal to the interface address is not emitted (§5.1.3 redundancy)") {
+    const auto iface = v4(10, 0, 0, 5, 5000);
+    const auto stun_server = v4(198, 51, 100, 1, 3478);
+    GatherConfig cfg;
+    cfg.stun_servers = {StunServerConfig{stun_server}};
+    CandidateGatherer<> g{cfg};
+    CHECK(g.handle_write(start_gathering()));
+    (void)g.poll_event();
+    CHECK(g.handle_write(supply_interfaces({InterfaceAddress{iface}})));
+    (void)g.poll_read();  // host candidate
+
+    auto out = g.poll_write();
+    REQUIRE(out.has_value());
+    // No NAT: the mapping equals the interface address. §5.1.3: redundant
+    // with the host candidate -- the gatherer must not signal it.
+    CHECK(g.handle_read(GatherInboundDatagram{
+        iface, stun_server, make_binding_success(stun_txn_of(to_span(out->bytes)), iface)}));
+    const auto ev = g.poll_read();
+    REQUIRE(ev.has_value());
+    CHECK(ev->kind == GatheredCandidate::Kind::Complete);  // no srflx Candidate in between
+}
