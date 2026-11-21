@@ -230,10 +230,11 @@ TEST_SUITE("ICE checklist forming and pruning (RFC 8445 §6.1.2.2/6.1.2.4)") {
         std::vector<Candidate> remotes;
         const auto base = TransportAddress::ipv4({10, 0, 0, 1}, 1000);
         for (unsigned i = 0; i < 5; ++i) {
-            remotes.push_back(make_candidate(CandidateType::Host,
-                                             TransportAddress::ipv4({203, 0, 113, 5}, 4000 + i),
-                                             TransportAddress::ipv4({203, 0, 113, 5}, 4000 + i),
-                                             kComponentRtp, std::to_string(i)));
+            remotes.push_back(make_candidate(
+                CandidateType::Host,
+                TransportAddress::ipv4({203, 0, 113, 5}, static_cast<std::uint16_t>(4000 + i)),
+                TransportAddress::ipv4({203, 0, 113, 5}, static_cast<std::uint16_t>(4000 + i)),
+                kComponentRtp, std::to_string(i)));
             remotes.back().priority = 100 + i * 10;
         }
         const auto local = make_candidate(CandidateType::Host, base, base, kComponentRtp, "L");
