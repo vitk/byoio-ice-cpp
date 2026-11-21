@@ -208,6 +208,7 @@ public:
     }
 
     result<void, Error> handle_write(IceAgentCmd cmd) {
+        if (closed_) return Error{ErrorCategory::Invalid, 0, "agent is closed"};
         switch (cmd.kind) {
             case IceAgentCmd::Kind::AddLocalCandidate: {
                 // RFC 8445 §4.2: a lite agent MUST NOT gather (or be given)
@@ -246,6 +247,7 @@ public:
     }
 
     result<void, Error> handle_read(IceInboundDatagram dg) {
+        if (closed_) return {};
         if (!byoio::stun::is_stun(to_span(dg.data))) return {};
         auto decoded = byoio::stun::decode(to_span(dg.data));
         if (!decoded) return {};
@@ -271,9 +273,13 @@ public:
         return {};
     }
 
-    result<void, Error> handle_event(std::monostate) { return {}; }
+    result<void, Error> handle_event(std::monostate) {
+        if (closed_) return {};
+        return {};
+    }
 
     result<void, Error> handle_timeout(TimePoint now_time) {
+        if (closed_) return {};
         // Per-agent clock: every CheckTxn this agent creates reads
         // agent_now_ (see CheckClientTransaction's clock note) -- two
         // agents on two threads no longer share one mutable static.
@@ -321,6 +327,7 @@ public:
     }
     std::optional<IceAgentEvent> poll_event() { return poll_read(); }
     std::optional<TimePoint> poll_timeout() {
+        if (closed_) return std::nullopt;
         std::optional<TimePoint> best;
         if (started_) best = next_pace_;
         for (auto& [idx, txn] : active_checks_) {
@@ -339,9 +346,12 @@ public:
         return best;
     }
     result<void, Error> close() {
+        closed_ = true;
         for (auto& [idx, txn] : active_checks_) (void)txn.close();
         active_checks_.clear();
         checked_pairs_.clear();
+        nominating_.clear();
+        pending_nomination_.clear();
         for (auto& [component, txn] : consent_checks_) (void)txn.close();
         consent_checks_.clear();
         // Nothing leaves a closed session: queued datagrams and events are
@@ -406,7 +416,6 @@ private:
         // inbound check, §7.3) must go too. The learned candidates
         // themselves survive in local_candidates_/remote_candidates_.
         nominating_.clear();
-        nomination_failed_.clear();
         pending_nomination_.clear();
         checked_pairs_.clear();
         started_ = true;
@@ -440,7 +449,6 @@ private:
         consent_lost_reported_.clear();
         nominated_pair_.clear();
         nominating_.clear();
-        nomination_failed_.clear();
         pending_nomination_.clear();
         // checked_pairs_ is index-based against the (replaced) checklist and
         // would otherwise block admission of new peer-reflexive pairs into
@@ -582,24 +590,19 @@ private:
             case CheckEvent::Kind::Error:
             case CheckEvent::Kind::Timeout: {
                 const bool nomination_failed = nominating_.erase(idx) != 0;
-                if (nomination_failed) {
-                    // A nomination is a re-check of a pair that already
-                    // produced a valid check; the check failing does not
-                    // undo validity (RFC 8445 §7.2.5.3.2), so the pair
-                    // stays Succeeded. §8.1.1's "MUST NOT nominate another
-                    // pair" applies only after a *successful* nomination,
-                    // so a failed nomination may move to the next valid
-                    // pair; nomination_failed_ makes maybe_nominate()
-                    // prefer those. If every valid pair's nomination has
-                    // failed, the best one is retried (bounded by each
-                    // transaction's retransmission schedule; a peer that
-                    // is actually gone is caught by consent freshness,
-                    // RFC 7675, when enabled).
-                    p.state = CandidatePairState::Succeeded;
-                    nomination_failed_.insert(idx);
-                    maybe_nominate(p.local.component);
-                } else {
-                    p.state = CandidatePairState::Failed;
+                const bool peer_nomination_failed = pending_nomination_.erase(idx) != 0;
+                p.state = CandidatePairState::Failed;
+                if (nomination_failed || peer_nomination_failed) {
+                    // RFC 8445 §7.2.5.3.4, both paragraphs: "If the request
+                    // fails, the agent MUST remove the candidate pair from
+                    // the valid list, set the candidate pair state to
+                    // Failed, and set the checklist state to Failed" -- for
+                    // a nomination we sent (controlling) and for one the
+                    // peer's USE-CANDIDATE triggered (controlled) alike.
+                    // No fallback nomination, no retry: consent freshness
+                    // cannot rescue a nomination that never completed.
+                    checklist_.fail();
+                    maybe_conclude();
                 }
                 break;
             }
@@ -616,10 +619,7 @@ private:
         // this agent was Controlled never see another check event --
         // Checklist::trigger() no-ops on Succeeded pairs -- so without this,
         // nomination would never start and the session would deadlock.
-        // Nomination failures from before the role change get a fresh
-        // start: the peer's role changed, so retrying those pairs is fair.
         if (role_ == IceRole::Controlling) {
-            nomination_failed_.clear();
             nominate_all_components();
         }
     }
@@ -644,10 +644,7 @@ private:
         for (const auto idx : nominating_) {
             if (checklist_.pair(idx).local.component == component) return;
         }
-        // Prefer valid pairs whose nomination has not already failed; if
-        // every valid pair has failed its nomination, retry the best one.
-        auto idx = checklist_.best_valid_pair(component, nomination_failed_);
-        if (!idx) idx = checklist_.best_valid_pair(component);
+        auto idx = checklist_.best_valid_pair(component);
         if (!idx) return;
         begin_check(*idx, /*use_candidate=*/true);
     }
@@ -775,13 +772,26 @@ private:
             outbound_.push_back(IceOutboundDatagram{out->bytes, local_addr, out->to});
         }
         while (auto ev = it->second.poll_event()) {
+            if (consent_lost_reported_.count(component) != 0) continue;
+            // RFC 7675 §5.2: "Consent for sending application data is
+            // immediately revoked by an authenticated STUN response with
+            // error code Forbidden (403)." Only validator-passed responses
+            // ever surface as Error events (unverifiable ones are discarded
+            // inside the transaction), so this 403 was authenticated; a
+            // spoofed one never gets here.
+            if (ev->kind == CheckEvent::Kind::Error && ev->error_code == 403) {
+                consent_lost_reported_.insert(component);
+                events_.push_back(
+                    IceAgentEvent{IceAgentEvent::Kind::ConsentLost, component, {}, {}});
+                consent_checks_.erase(it);
+                return;
+            }
             // RFC 7675 §5.1: a valid response before expiry refreshes
             // consent; once ConsentLost has latched, a late response does
-            // NOT re-establish it. Error/Timeout/RoleConflict need no
+            // NOT re-establish it. Other errors and timeouts need no
             // handling here -- expiry is judged purely by elapsed time
             // since the last success, checked in run_consent().
-            if (ev->kind == CheckEvent::Kind::Success &&
-                consent_lost_reported_.count(component) == 0) {
+            if (ev->kind == CheckEvent::Kind::Success) {
                 consent_last_ok_[component] = agent_now_;
             }
         }
@@ -831,7 +841,6 @@ private:
             }
             // Same reasoning as flip_role(): already-valid pairs will never
             // generate a new check event, so nomination must be kicked here.
-            nomination_failed_.clear();
             nominate_all_components();
         }
 
@@ -942,7 +951,6 @@ private:
     std::unordered_map<std::size_t, CheckTxn> active_checks_;
     std::unordered_set<std::size_t> checked_pairs_;  // never recycle slots that have sent a check
     std::unordered_set<std::size_t> nominating_;     // pairs with an in-flight nomination check
-    std::unordered_set<std::size_t> nomination_failed_;  // pairs whose nomination check failed
     std::unordered_set<std::size_t>
         pending_nomination_;  // controlled side: nominate once succeeded
     std::unordered_map<std::uint16_t, std::size_t> nominated_pair_;   // component -> pair index
@@ -954,6 +962,7 @@ private:
     std::deque<IceOutboundDatagram> outbound_;
     std::deque<IceAgentEvent> events_;
     bool started_ = false;
+    bool closed_ = false;  // close() is terminal: no entry point may revive the agent
     bool paced_ = false;
     bool concluded_ = false;
     bool local_done_ = false;   // RFC 8838 §13: no more local candidates will ever be added

@@ -114,6 +114,7 @@ public:
     // priority breaks ties) is set to Waiting.
     void initialize(std::vector<CandidatePair> pairs) {
         pairs_ = std::move(pairs);
+        failed_ = false;
         triggered_.clear();
         std::sort(pairs_.begin(), pairs_.end(), [](const CandidatePair& a, const CandidatePair& b) {
             return a.priority > b.priority;
@@ -235,7 +236,13 @@ public:
     // has a nominated, Succeeded pair; Failed once nothing remains
     // Waiting/Frozen/InProgress/Succeeded-but-unnominated and that's still
     // not the case; else Running.
+    // RFC 8445 §7.2.5.3.4: a failed nomination (either role) sets the
+    // checklist state to Failed outright -- latched, regardless of other
+    // pairs still having work to do. Cleared only by initialize().
+    void fail() noexcept { failed_ = true; }
+
     [[nodiscard]] ChecklistState state(const std::vector<std::uint16_t>& components) const {
+        if (failed_) return ChecklistState::Failed;
         // No pairs yet (e.g. still waiting to learn candidates): nothing has
         // failed, there's just nothing to report progress on yet.
         if (pairs_.empty()) return ChecklistState::Running;
@@ -280,13 +287,11 @@ public:
     // Highest-priority Succeeded (valid) pair for `component`, if any --
     // what the controlling agent nominates (RFC 8445 §8.1.1). `exclude`
     // skips pairs (e.g. ones whose nomination already failed).
-    [[nodiscard]] std::optional<std::size_t> best_valid_pair(
-        std::uint16_t component, const std::unordered_set<std::size_t>& exclude = {}) const {
+    [[nodiscard]] std::optional<std::size_t> best_valid_pair(std::uint16_t component) const {
         std::optional<std::size_t> best;
         for (std::size_t i = 0; i < pairs_.size(); ++i) {
             if (pairs_[i].local.component != component) continue;
             if (pairs_[i].state != CandidatePairState::Succeeded) continue;
-            if (exclude.count(i) != 0) continue;
             if (!best || pairs_[i].priority > pairs_[*best].priority) best = i;
         }
         return best;
@@ -319,6 +324,7 @@ private:
     }
 
     std::vector<CandidatePair> pairs_;
+    bool failed_ = false;  // §7.2.5.3.4 nomination-failure latch
     std::deque<std::size_t> triggered_;
 };
 

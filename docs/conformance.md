@@ -110,7 +110,7 @@ unit/integration tests; gaps are noted explicitly.
 | Server-side inbound check processing (validate, respond) | §7.3.1 | covered | M8 |
 | Peer-reflexive candidate learning (unrecognized source → new remote candidate + pair) | §7.3.1.3/§7.3.1.4 | covered | M8 |
 | Role conflict detection + repair (tiebreaker comparison, role switch, re-trigger; a switch to Controlling kicks nomination for already-valid pairs so glare repair cannot deadlock) | §7.3.1.1/§7.2.5.2.4 | covered | M7 (message-level) / M8 (agent wiring) |
-| Regular nomination (controlling side nominates first valid pair per component; a failed nomination keeps the pair valid per §7.2.5.3.2 and moves to the next valid pair — §8.1.1 forbids another pair only after a *successful* nomination) | §8.1.1 | covered | M8 |
+| Regular nomination (controlling side nominates the best valid pair per component); a failed nomination is terminal per §7.2.5.3.4 — the pair leaves the valid list, is set Failed, and the *checklist* is latched Failed (both roles: sent nominations and USE-CANDIDATE-triggered checks alike; no fallback nomination or retry) | §7.2.5.3.4/§8.1.1 | covered | M8 |
 | Updating nominated flag on the controlled side | §7.3.1.5 | covered | M8 |
 | Concluding ICE / updating states (abandon non-nominated Waiting/Frozen pairs) | §8.1.2 | covered | M8 |
 | Checklist state (Running/Completed/Failed) | §6.1.2.1/§8 | covered | M8 |
@@ -144,6 +144,7 @@ unit/integration tests; gaps are noted explicitly.
 | --- | --- | --- | --- |
 | Periodic consent check on each component's nominated pair (plain Binding request, no USE-CANDIDATE) | §5.1 | covered, opt-in via `IceAgentConfig::consent` (ignored when `lite` is set, per §1) | M10 |
 | Jittered interval (0.8x-1.2x a 5s default period) | §5.1 | covered; jitter uses a small deterministic PRNG seeded from the session tiebreaker rather than a cryptographic RNG (load-spreading, not security) | M10 |
+| Authenticated 403 Forbidden revokes consent immediately (unverifiable/spoofed 403s are discarded by response validation and revoke nothing) | §5.2 | covered | — |
 | No retransmission per check (a fresh one is sent every interval regardless of outcome) | §5.1 | covered (`CheckClientTransaction` configured with `max_retrans = 0`) | M10 |
 | 30s consent expiry -> cease transmission | §5.1 | covered as a `ConsentLost` event (default `consent_timeout` 30s, configurable); this library doesn't itself carry media, so "cease transmission" is left to the application | M10 |
 | Late response after expiry does not re-establish consent | §5.1 | covered: `ConsentLost` latches per component | M10 |

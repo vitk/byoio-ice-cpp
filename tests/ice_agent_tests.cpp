@@ -757,7 +757,7 @@ TEST_SUITE("IceAgent robustness to malformed/unexpected datagrams") {
     }
 }
 
-TEST_CASE("failed nomination releases the component for nomination on another valid pair") {
+TEST_CASE("a failed nomination fails the pair and the checklist (RFC 8445 §7.2.5.3.4)") {
     const auto local = TransportAddress::ipv4({127, 0, 0, 1}, 26000);
     const auto first = TransportAddress::ipv4({127, 0, 0, 1}, 26001);
     const auto fallback = TransportAddress::ipv4({127, 0, 0, 1}, 26002);
@@ -787,7 +787,7 @@ TEST_CASE("failed nomination releases the component for nomination on another va
     REQUIRE(alice.handle_write(start_ice_checks()));
     REQUIRE(bob.handle_write(start_ice_checks()));
     int lost_nominations = 0, fallback_nominations = 0;
-    for (int tick = 0; tick < 400 && alice.state() != ChecklistState::Completed; ++tick) {
+    for (int tick = 0; tick < 400; ++tick) {
         now += std::chrono::milliseconds(5);
         REQUIRE(alice.handle_timeout(now));
         while (auto packet = alice.poll_write()) {
@@ -798,30 +798,192 @@ TEST_CASE("failed nomination releases the component for nomination on another va
                 nomination |= attribute.type == kAttrUseCandidate;
             if (nomination && packet->to == first) {
                 ++lost_nominations;
-                continue;
+                continue;  // nomination to `first` is always lost
             }
             if (nomination && packet->to == fallback) ++fallback_nominations;
             REQUIRE(bob.handle_read({packet->to, packet->local, packet->bytes}));
         }
         REQUIRE(bob.handle_timeout(now));
         route(bob, alice);
+        // §7.2.5.3.4: the checklist is Failed the moment the nomination
+        // request fails -- no fallback nomination, no indefinite retries.
+        if (alice.state() == ChecklistState::Failed) break;
     }
     CHECK(lost_nominations > 0);
-    CHECK(fallback_nominations == 1);
-    CHECK(alice.state() == ChecklistState::Completed);
-    // Completion events follow retirement of the finished transaction on a timer drive.
+    // The failed nomination is terminal for the whole checklist: the
+    // higher-priority pair never gets re-nominated and the (still-valid)
+    // fallback pair never gets nominated at all.
+    CHECK(fallback_nominations == 0);
+    CHECK(alice.state() == ChecklistState::Failed);
     REQUIRE(alice.handle_timeout(now + std::chrono::milliseconds(5)));
-    CHECK(has_kind(drain_events(alice), IceAgentEvent::Kind::Completed));
-    // Regression (RFC 8445 §7.2.5.3.2): the nomination re-check failing used
-    // to regress the already-valid pair to Failed. Validity is permanent:
-    // the lost-nomination pair must still be Succeeded.
-    bool first_pair_valid = false;
+    CHECK(has_kind(drain_events(alice), IceAgentEvent::Kind::Failed));
+    // The nominated pair itself: out of the valid list (Failed). Other
+    // pairs keep their own states (Waiting/Frozen/Succeeded) -- §7.2.5.3.4
+    // fails the nominated pair and the checklist, not every pair.
+    bool first_failed = false, fallback_failed = false;
     for (const auto& pr : alice.checklist().pairs()) {
-        if (pr.remote.address == first && pr.state == CandidatePairState::Succeeded) {
-            first_pair_valid = true;
+        if (pr.remote.address == first && pr.state == CandidatePairState::Failed)
+            first_failed = true;
+        if (pr.remote.address == fallback && pr.state == CandidatePairState::Failed)
+            fallback_failed = true;
+    }
+    CHECK(first_failed);
+    CHECK(!fallback_failed);
+}
+
+// §7.2.5.3.4, second paragraph: on the controlled side, a triggered check
+// spawned by an inbound USE-CANDIDATE that fails must equally fail the pair
+// and the checklist.
+TEST_CASE("a failed USE-CANDIDATE-triggered check fails the checklist (controlled side)") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26030);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26031);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlled;
+    cfg.trickle = true;  // candidates may still arrive: only the §7.2.5.3.4
+                         // latch -- not derived exhaustion -- may fail this.
+    cfg.retx_policy = RetxPolicy{
+        .rto = std::chrono::milliseconds(10), .max_retrans = 1, .final_wait_multiplier = 1.0};
+    Agent alice{cfg};
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    OpenSSLCrypto crypto;
+
+    // Inbound USE-CANDIDATE check from the peer: creates the pair (or finds
+    // it), queues the triggered check and latches the pending nomination.
+    // The peer never answers anything in this test.
+    const auto req = build_check_request(TxnId{}, /*sender's ufrag=*/"bob", cfg.local,
+                                         /*priority=*/100, IceRole::Controlling,
+                                         /*tiebreaker=*/7, /*use_candidate=*/true, crypto);
+    REQUIRE(req);
+    REQUIRE(alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, req.value()}));
+    // The success RESPONSE to the peer still leaves; only the peer's silence
+    // (the triggered check's own timeout) matters below.
+    Agent::time_type now{};
+    for (int tick = 0; tick < 400 && alice.state() != ChecklistState::Failed; ++tick) {
+        now += std::chrono::milliseconds(5);
+        REQUIRE(alice.handle_timeout(now));
+        while (alice.poll_write()) {
         }
     }
-    CHECK(first_pair_valid);
+    CHECK(alice.state() == ChecklistState::Failed);
+    // (In trickle mode the Failed *event* additionally waits for both
+    // sides' end-of-candidates; the §7.2.5.3.4 guarantee is the latch.)
+}
+
+// RFC 7675 §5.2: "Consent ... is immediately revoked by an authenticated
+// STUN response with error code Forbidden (403)" -- not only by expiry.
+TEST_CASE("an authenticated 403 revokes consent immediately (RFC 7675 §5.2)") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26040);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26041);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlling;
+    cfg.consent = true;
+    cfg.consent_period = std::chrono::seconds(5);
+    cfg.consent_timeout = std::chrono::seconds(30);
+    Agent alice{cfg}, bob{[&] {
+        auto pc = cfg;
+        pc.local = cfg.remote;
+        pc.remote = cfg.local;
+        pc.role = IceRole::Controlled;
+        pc.lite = true;
+        return pc;
+    }()};
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(bob.handle_write(add_local_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(bob.handle_write(add_remote_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    REQUIRE(bob.handle_write(start_ice_checks()));
+    Agent::time_type now{};
+    for (int tick = 0; tick < 400 && alice.state() != ChecklistState::Completed; ++tick) {
+        now += std::chrono::milliseconds(5);
+        REQUIRE(alice.handle_timeout(now));
+        route(alice, bob);
+        REQUIRE(bob.handle_timeout(now));
+        route(bob, alice);
+    }
+    REQUIRE(alice.state() == ChecklistState::Completed);
+    (void)drain_events(alice);
+    OpenSSLCrypto crypto;
+
+    // Advance until the next consent check goes out. The interval is
+    // randomized ([0.8, 1.2) x 5s, seeded from the random tiebreaker), so
+    // poll for it instead of assuming a schedule.
+    auto next_outbound = [&]() -> std::optional<IceOutboundDatagram> {
+        for (int tick = 0; tick < 400; ++tick) {
+            now += std::chrono::milliseconds(25);
+            REQUIRE(alice.handle_timeout(now));
+            if (auto o = alice.poll_write()) return o;
+        }
+        return std::nullopt;
+    };
+    auto consent_req = next_outbound();
+    REQUIRE(consent_req.has_value());
+    auto decoded = byoio::stun::decode(to_span(consent_req->bytes));
+    REQUIRE(decoded);
+
+    // Unsigned 403: discarded by response validation, consent stands.
+    StunMessage forged;
+    forged.method = kMethodBinding;
+    forged.cls = MsgClass::Error;
+    forged.txn_id = decoded.value().txn_id;
+    forged.attrs.push_back(Attr{kAttrErrorCode, ErrorCode{403, "Forbidden"}});
+    REQUIRE(alice.handle_read(
+        IceInboundDatagram{alice_addr, bob_addr, unwrap(byoio::stun::encode(forged))}));
+    REQUIRE(alice.handle_timeout(now + std::chrono::milliseconds(5)));
+    CHECK(!has_kind(drain_events(alice), IceAgentEvent::Kind::ConsentLost));
+
+    // Authenticated 403: the transaction stays pending after the discarded
+    // forgery and retransmits the same request; catch that retransmission
+    // (same transaction id) and answer it with a signed 403.
+    auto retransmit = next_outbound();
+    REQUIRE(retransmit.has_value());
+    forged.txn_id = byoio::stun::decode(to_span(retransmit->bytes)).value().txn_id;
+    Bytes err_bytes = unwrap(byoio::stun::encode(forged));
+    REQUIRE(add_message_integrity(err_bytes, to_span(short_term_key("bob-password")), crypto));
+    REQUIRE(add_fingerprint(err_bytes, crypto));
+    REQUIRE(alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, std::move(err_bytes)}));
+    REQUIRE(alice.handle_timeout(now + std::chrono::milliseconds(10)));
+    CHECK(has_kind(drain_events(alice), IceAgentEvent::Kind::ConsentLost));
+}
+
+// close() is terminal: no timer drive, inbound packet or command may
+// produce traffic or events afterwards.
+TEST_CASE("close() is terminal for the agent") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26050);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26051);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlling;
+    Agent alice{cfg};
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    Agent::time_type now{};
+    now += std::chrono::milliseconds(5);
+    REQUIRE(alice.handle_timeout(now));
+    CHECK(alice.poll_write().has_value());  // alive before close
+
+    REQUIRE(alice.close());
+    now += std::chrono::milliseconds(500);
+    REQUIRE(alice.handle_timeout(now));
+    CHECK(!alice.poll_write().has_value());
+    CHECK(!alice.poll_event().has_value());
+    CHECK(!alice.poll_timeout().has_value());
+    REQUIRE(alice.handle_read(IceInboundDatagram{
+        alice_addr, bob_addr, Bytes{std::byte{0x00}, std::byte{0x01}, std::byte{0x02}}}));
+    CHECK(!alice.poll_write().has_value());
+    CHECK(!alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp)))
+               .has_value());
+    REQUIRE(alice.handle_timeout(now + std::chrono::milliseconds(1000)));
+    CHECK(!alice.poll_write().has_value());
+    CHECK(!alice.poll_event().has_value());
 }
 
 // The §7.3.1.1 repair where this agent (Controlled, larger tiebreaker)

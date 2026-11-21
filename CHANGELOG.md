@@ -8,7 +8,22 @@ as a dependency").
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- RFC 8445 §7.2.5.3.4 (correcting behavior shipped since v0.2.0): a failed
+  nomination is terminal — the pair leaves the valid list, is set Failed,
+  and the checklist is latched Failed, in both roles (a nomination the
+  agent sent, and a check the peer's USE-CANDIDATE triggered). The
+  previous keep-valid/retry-next-pair semantics contradicted the RFC, and
+  could leave negotiation running forever against a peer that vanished
+  between the successful check and the nomination.
+- RFC 7675 §5.2: an authenticated 403 Forbidden response to a consent
+  check revokes consent immediately (ConsentLost is emitted at once);
+  spoofed/unverifiable 403s are discarded by response validation and
+  revoke nothing.
+- `IceAgent::close()` is terminal: commands are rejected and reads,
+  timeouts and events are ignored afterwards (previously a later timer
+  drive could resume scheduling checks and emit traffic).
 
 ## [0.4.0] — 2026-11-21
 
