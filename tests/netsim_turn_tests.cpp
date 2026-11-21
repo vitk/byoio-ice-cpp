@@ -178,7 +178,7 @@ std::optional<TurnClientEvent> pump(SimNetwork& net, TurnClient<>& client, SimSo
     while (net.now() < deadline) {
         net.advance(step);
         TurnClient<>::default_now() = net.now();
-        TurnServerAgent<>::now() = net.now();
+        TurnServerAgent<>::default_now() = net.now();
         (void)client.handle_timeout(net.now());
         drain_client();
         if (auto ev = poll_terminal()) return ev;

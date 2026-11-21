@@ -1395,3 +1395,24 @@ TEST_CASE("RFC 8656 §12: five-minute quarantine on rebinding an expired channel
     REQUIRE(bind(0x4100, other).has_value());
     (void)h.drain_one();
 }
+
+TEST_CASE("a timed-out Allocate returns the client to Idle for reuse") {
+    TurnClientTestAccess::set_now(TimePoint{});
+    RetxPolicy fast{.rto = std::chrono::milliseconds(10),
+                    .max_retrans = 1,
+                    .backoff_factor = 1.0,
+                    .final_wait_multiplier = 1.0};
+    Harness h{fast};
+    h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+    (void)h.drain_one();
+    // Step past each retransmission deadline (a single jump processes only
+    // the first due deadline).
+    for (int i = 0; i < 10; ++i) h.advance(std::chrono::milliseconds(20));
+    const auto ev = h.poll_event();
+    REQUIRE(ev.has_value());
+    CHECK(ev->kind == TurnClientEvent::Kind::Error);
+    // Regression: the client stayed Allocating forever after the timeout.
+    CHECK(!h.tc.allocated());
+    h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+    (void)h.drain_one();  // a fresh Allocate is accepted (REQUIRE inside)
+}

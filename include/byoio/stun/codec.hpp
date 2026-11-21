@@ -191,9 +191,11 @@ result<Bytes, Error> encode_frame(std::uint16_t method, MsgClass cls, const TxnI
             return Error{ErrorCategory::Buffer, 0, "attribute value exceeds 65535 bytes"};
         }
         // The message length field counts everything past the header,
-        // including each attribute's 4-byte padding.
+        // including each attribute's 4-byte padding -- the bound is on the
+        // body, not on header+body (the old comparison was 20 bytes too
+        // strict, capping the body at 65515).
         const std::size_t padded = (vbytes.size() + 3u) & ~std::size_t{3u};
-        if (w.size() + 4 + padded > 0xFFFFu) {
+        if (w.size() + 4 + padded > kStunHeaderLen + 0xFFFFu) {
             return Error{ErrorCategory::Buffer, 0, "message body exceeds 65535 bytes"};
         }
         w.write_be16(a.type);

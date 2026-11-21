@@ -77,11 +77,24 @@ inline void set_length(Bytes& msg, std::uint16_t len) noexcept {
 // Append MESSAGE-INTEGRITY (HMAC-SHA1, 20 bytes).  `key` is the HMAC key
 // (short-term: the password; long-term: ha1).  After this call the message
 // length field covers up to and including the integrity attribute.
+namespace detail {
+// Appending `attr_total` more bytes (TLV header + value, already 4-aligned)
+// must keep the 16-bit message length honest: refuse instead of wrapping it
+// (the old clamp reported success with a wire length that had wrapped to 0).
+inline result<void, Error> check_append_capacity(std::size_t msg_size, std::size_t attr_total) {
+    if (msg_size - kStunHeaderLen + attr_total > 0xFFFFu) {
+        return Error{ErrorCategory::Buffer, 0, "security attribute would exceed message length"};
+    }
+    return {};
+}
+}  // namespace detail
+
 inline result<void, Error> add_message_integrity(Bytes& msg, ByteSpan key,
                                                  const crypto::CryptoProvider auto& crypto) {
     if (msg.size() < kStunHeaderLen) {
         return Error{ErrorCategory::Buffer, 0, "message too short"};
     }
+    if (auto cap = detail::check_append_capacity(msg.size(), 24); !cap) return cap.error();
     const std::size_t value_off = msg.size() + 4;  // after we append the TLV header
     // Append TLV header (length patched after) + 20 zero bytes.
     Writer w{std::move(msg)};
@@ -117,6 +130,9 @@ inline result<void, Error> add_message_integrity_sha256(Bytes& msg, ByteSpan key
     if (msg.size() < kStunHeaderLen) {
         return Error{ErrorCategory::Buffer, 0, "message too short"};
     }
+    if (auto cap = detail::check_append_capacity(msg.size(), 4 + digest_len); !cap) {
+        return cap.error();
+    }
     const std::size_t value_off = msg.size() + 4;
     Writer w{std::move(msg)};
     w.write_be16(kAttrMessageIntegritySha256);
@@ -139,6 +155,7 @@ inline result<void, Error> add_fingerprint(Bytes& msg, const crypto::CryptoProvi
     if (msg.size() < kStunHeaderLen) {
         return Error{ErrorCategory::Buffer, 0, "message too short"};
     }
+    if (auto cap = detail::check_append_capacity(msg.size(), 8); !cap) return cap.error();
     const std::size_t value_off = msg.size() + 4;
     Writer w{std::move(msg)};
     w.write_be16(kAttrFingerprint);

@@ -973,3 +973,37 @@ TEST_SUITE("ERROR-CODE range validation (RFC 8489 §14.8)") {
         CHECK(!encode(m2).has_value());
     }
 }
+
+TEST_CASE("security attribute appends refuse to wrap the 16-bit message length") {
+    OpenSSLCrypto crypto;
+    // A body of 65,520 bytes leaves room for exactly 15 more: appending
+    // MESSAGE-INTEGRITY (24) would need 65544 -> the old clamp reported
+    // success with a wire length that had wrapped.
+    auto build = [](std::size_t body) {
+        StunMessage m;
+        m.method = kMethodBinding;
+        m.attrs.push_back(Attr{0xC057, RawAttr{Bytes(body, std::byte{0})}});
+        return unwrap(encode(m));
+    };
+    // Capacity math: total = 20 + 4 + pad4(value); appending A more bytes
+    // must keep total <= 65535, so pad4(value) <= 65511 - A.
+    auto fits = build(65504);  // body 4+65504+24 = 65532
+    CHECK(add_message_integrity(fits, to_span(short_term_key("k")), crypto).has_value());
+    auto overflows = build(65505);  // pads to 65508 -> body 65536
+    CHECK(!add_message_integrity(overflows, to_span(short_term_key("k")), crypto).has_value());
+    auto sha_fits = build(65492);  // body 4+65492+36 = 65532
+    CHECK(add_message_integrity_sha256(sha_fits, to_span(short_term_key("k")), crypto).has_value());
+    auto sha_over = build(65493);  // pads to 65496 -> body 65536
+    CHECK(
+        !add_message_integrity_sha256(sha_over, to_span(short_term_key("k")), crypto).has_value());
+    auto fp_fits = build(65520);  // body 4+65520+8 = 65532
+    CHECK(add_fingerprint(fp_fits, crypto).has_value());
+    auto fp_over = build(65521);  // pads to 65524 -> body 65536
+    CHECK(!add_fingerprint(fp_over, crypto).has_value());
+    // The encode->sign->fingerprint pipeline: a message that fits signing
+    // exactly leaves no room for FINGERPRINT and fails there.
+    auto pipeline = build(65504);
+    REQUIRE(add_message_integrity(pipeline, to_span(short_term_key("k")), crypto).has_value());
+    CHECK(pipeline.size() == 20 + 4 + 65504 + 24);
+    CHECK(!add_fingerprint(pipeline, crypto).has_value());
+}

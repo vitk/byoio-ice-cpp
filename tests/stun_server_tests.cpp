@@ -66,7 +66,7 @@ using Server = StunServerAgent<StubCrypto>;
 
 // Injectable clock.
 struct TestAccess {
-    static void set_now(TimePoint t) { Server::now() = t; }
+    static void set_now(TimePoint t) { Server::default_now() = t; }
 };
 
 const TransportAddress client = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
@@ -89,8 +89,8 @@ struct Harness {
     }
 
     void advance(Duration d) {
-        Server::now() += d;
-        (void)agent.handle_timeout(Server::now());
+        Server::default_now() += d;
+        (void)agent.handle_timeout(Server::default_now());
     }
 };
 
@@ -142,7 +142,7 @@ std::string issued_nonce(Agent& agent, TransportAddress source) {
 using RealServer = StunServerAgent<byoio::crypto::OpenSSLCrypto>;
 
 struct RealTestAccess {
-    static void set_now(TimePoint t) { RealServer::now() = t; }
+    static void set_now(TimePoint t) { RealServer::default_now() = t; }
 };
 
 // Credential policy: returns ha1 = MD5("alice:example.org:secret") for alice.
@@ -737,7 +737,7 @@ TEST_CASE("long-term Binding performs a real anonymous challenge then authentica
     RealServer binding(&credentials);
     using Transaction = StunClientTransaction<byoio::crypto::OpenSSLCrypto>;
     Transaction transaction;
-    RealServer::now() = TimePoint{};
+    RealServer::default_now() = TimePoint{};
     Transaction::default_now() = TimePoint{};
     const auto endpoint = TransportAddress::ipv4({198, 51, 100, 1}, 3478);
     StunClientCmd command;

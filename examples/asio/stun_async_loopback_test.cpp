@@ -63,7 +63,7 @@ void retransmission() {
                 receive();
                 return;
             }
-            byoio::stun::StunServerAgent<>::now() = byoio::stun::Clock::now();
+            byoio::stun::StunServerAgent<>::default_now() = byoio::stun::Clock::now();
             require(bool(server.handle_read({address(source), {input.begin(), input.begin() + n}})),
                     "server read failed");
             auto out = server.poll_write();

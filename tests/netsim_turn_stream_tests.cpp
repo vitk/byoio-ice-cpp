@@ -244,14 +244,14 @@ TEST_CASE("TURN over simulated TCP and TLS uses actual UDP relay sockets") {
         TurnClient<> client(server_addr, {"alice", "example.org", "secret", ""},
                             ReliableTransport{});
         TurnClient<>::default_now() = stream.now();
-        TurnServerAgent<>::now() = stream.now();
+        TurnServerAgent<>::default_now() = stream.now();
         TransportAddress relayed;
         auto pump = [&](TurnClientEvent::Kind expected) {
             for (int step = 0; step < 20000; ++step) {
                 stream.advance(1ms);
                 udp.advance_to(stream.now());
                 TurnClient<>::default_now() = stream.now();
-                TurnServerAgent<>::now() = stream.now();
+                TurnServerAgent<>::default_now() = stream.now();
                 REQUIRE(client.handle_timeout(stream.now()));
                 REQUIRE(server.handle_timeout(stream.now()));
                 while (auto out = client.poll_write()) REQUIRE(c.plain.push(std::move(out->bytes)));

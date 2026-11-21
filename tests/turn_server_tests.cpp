@@ -70,7 +70,7 @@ static_assert(byoio::core::Protocol<Server, TurnServerDatagram, std::monostate, 
 
 // Test access to the injectable clock.
 struct TestAccess {
-    static void set_now(TimePoint t) { Server::now() = t; }
+    static void set_now(TimePoint t) { Server::default_now() = t; }
 };
 
 const TransportAddress client = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
@@ -394,8 +394,8 @@ struct Harness {
     }
 
     void advance(Duration d) {
-        Server::now() += d;
-        (void)agent.handle_timeout(Server::now());
+        Server::default_now() += d;
+        (void)agent.handle_timeout(Server::default_now());
         drain_actions();
     }
 };
@@ -510,7 +510,7 @@ TEST_SUITE("TurnServerAgent: Allocate") {
             }
         } creds;
         byoio::crypto::OpenSSLCrypto crypto;
-        RealServer::now() = TimePoint{};
+        RealServer::default_now() = TimePoint{};
         RealServer server{&creds};
         server.set_allocation_quota(1);
 
@@ -1193,7 +1193,7 @@ TEST_SUITE("TurnServerAgent: SHA1/SHA256 sibling consistency") {
     // incorrect one, which these tests need).
     using RealServer = TurnServerAgent<byoio::crypto::OpenSSLCrypto>;
     struct RealTestAccess {
-        static void set_now(TimePoint t) { RealServer::now() = t; }
+        static void set_now(TimePoint t) { RealServer::default_now() = t; }
     };
     class RealCredsMd5 : public CredentialPolicy {
     public:
@@ -1433,7 +1433,7 @@ TEST_CASE("allocation owner remains fixed when another valid user reuses the cli
         }
     } creds;
     byoio::crypto::OpenSSLCrypto crypto;
-    RealServer::now() = TimePoint{};
+    RealServer::default_now() = TimePoint{};
     RealServer server{&creds};
     auto signed_request = [&](Bytes request, std::string user) {
         auto message = byoio::turn::decode(to_span(request));
@@ -1566,7 +1566,7 @@ TEST_CASE("TURN nonce validation rejects an authenticated request from a new sou
         }
     } policy;
     using RealServer = TurnServerAgent<byoio::crypto::OpenSSLCrypto>;
-    RealServer::now() = TimePoint{};
+    RealServer::default_now() = TimePoint{};
     RealServer agent(&policy);
     const auto nonce = issued_nonce(agent, client);
     auto message = byoio::turn::decode(to_span(make_allocate(random_txn_id())));
@@ -1594,7 +1594,7 @@ TEST_CASE("TURN authenticates only the configured realm and challenges without i
         }
     } policy;
     using RealServer = TurnServerAgent<byoio::crypto::OpenSSLCrypto>;
-    RealServer::now() = TimePoint{};
+    RealServer::default_now() = TimePoint{};
     RealServer agent(&policy, "configured.realm");
     const auto nonce = issued_nonce(agent, client);
     auto message = byoio::turn::decode(to_span(make_allocate(random_txn_id())));
@@ -1633,7 +1633,7 @@ TEST_CASE("a deferred TURN response retains the key that authenticated its reque
         }
     } policy;
     using RealServer = TurnServerAgent<byoio::crypto::OpenSSLCrypto>;
-    RealServer::now() = TimePoint{};
+    RealServer::default_now() = TimePoint{};
     RealServer agent(&policy);
     const auto nonce = issued_nonce(agent, client);
     auto message = byoio::turn::decode(to_span(make_allocate(random_txn_id())));
@@ -2023,4 +2023,61 @@ TEST_CASE("a late relay callback for an expired allocate cannot touch its succes
     const auto out = h.drain_one();
     const auto resp = decode_resp(to_span(out.bytes));
     CHECK(resp.cls == MsgClass::Success);
+}
+
+TEST_CASE("per-instance server clocks: two agents on separate time sources stay isolated") {
+    // The pre-injection statics were one process-wide mutable: one server's
+    // timeline moved every other server's nonce validation and expiry
+    // deadlines. With per-instance clocks, advancing B's time must not
+    // expire A's nonces.
+    using RealServer = TurnServerAgent<byoio::crypto::OpenSSLCrypto>;
+    class Creds : public CredentialPolicy {
+    public:
+        std::optional<Bytes> long_term_key(std::string_view user,
+                                           std::string_view realm) const override {
+            if (user != "alice") return std::nullopt;
+            return long_term_key_md5(user, realm, "secret", byoio::crypto::OpenSSLCrypto{});
+        }
+    } creds;
+    byoio::crypto::OpenSSLCrypto crypto;
+    TimePoint a_time{};
+    TimePoint b_time{};
+    RealServer a{&creds, "example.org", &a_time};
+    RealServer b{&creds, "example.org", &b_time};
+
+    const auto nonce = issued_nonce(a, client);  // issued at a_time = 0
+
+    // B's owner runs far past the 1h nonce window -- on the shared static
+    // this would have expired A's nonce too.
+    b_time += std::chrono::hours(2);
+
+    auto authed_allocate = [&](const std::string& n) {
+        TurnMessage m;
+        m.method = kMethodAllocate;
+        m.cls = MsgClass::Request;
+        m.txn_id = random_txn_id();
+        m.attrs.push_back({kAttrRequestedTransport, TurnAttrValue{RequestedTransport{kProtoUdp}}});
+        m.attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{"alice"}}));
+        m.attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{"example.org"}}));
+        m.attrs.push_back(shared_attr(kAttrNonce, AttrValue{TextAttr{n}}));
+        auto bytes = unwrap(byoio::turn::encode(m));
+        const auto key = creds.long_term_key("alice", "example.org");
+        REQUIRE(key);
+        REQUIRE(add_message_integrity(bytes, to_span(*key), crypto));
+        return bytes;
+    };
+    // An authenticated Allocate is deferred (no response until the relay
+    // binds), so "auth passed, not 438" is observable as the relay action.
+    REQUIRE(a.handle_read({client, authed_allocate(nonce)}));
+    auto action = a.poll_read();
+    REQUIRE(action);
+    CHECK(action->kind == ServerAction::Kind::AllocateRelaySocket);  // fresh on A
+
+    // And A's own clock expiring does not touch B's fresh nonce.
+    const auto nonce_b = issued_nonce(b, client2);
+    a_time += std::chrono::hours(2);
+    REQUIRE(b.handle_read({client2, authed_allocate(nonce_b)}));
+    action = b.poll_read();
+    REQUIRE(action);
+    CHECK(action->kind == ServerAction::Kind::AllocateRelaySocket);
 }

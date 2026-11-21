@@ -170,8 +170,9 @@ public:
     using time_type = TimePoint;
 
     TurnServerAgent() = default;
-    explicit TurnServerAgent(CredentialPolicy* creds, std::string realm = "example.org")
-        : creds_(creds), default_realm_(std::move(realm)) {
+    explicit TurnServerAgent(CredentialPolicy* creds, std::string realm = "example.org",
+                             TimePoint* shared_now = nullptr)
+        : creds_(creds), shared_now_(shared_now), default_realm_(std::move(realm)) {
         if (default_realm_.empty()) throw std::invalid_argument("empty authentication realm");
     }
 
@@ -313,12 +314,18 @@ public:
         maximum_lifetime_ = std::max(s, default_lifetime_);
     }
 
-    // Injectable clock for deterministic tests; defaults to steady_clock::now.
-    // Public so tests in another TU can set it without friendship gymnastics.
-    static TimePoint& now() {
+    // Clock: when a shared_now source was given at construction, this
+    // instance reads the owner's time (per-instance -- two owners on two
+    // threads no longer race on one process-wide mutable, and a generic
+    // adapter following the push/poll contract gets correct deadlines and
+    // nonce validation without externally mutating a static); otherwise it
+    // falls back to the process-wide default, which stays public so tests
+    // in another TU can set it without friendship gymnastics.
+    static TimePoint& default_now() {
         static TimePoint t = Clock::now();
         return t;
     }
+    [[nodiscard]] TimePoint now() const { return shared_now_ ? *shared_now_ : default_now(); }
 
 private:
     // ---- state ----
@@ -357,6 +364,7 @@ private:
     };
 
     CredentialPolicy* creds_ = nullptr;
+    TimePoint* shared_now_ = nullptr;  // owner-supplied clock, if any
     std::map<TransportAddress, Allocation> allocations_;
     byoio::stun::ServerNonces<CP> nonces_;
     std::map<TransportAddress, PendingAllocate> pending_allocates_;
@@ -800,8 +808,9 @@ private:
             return send_error(req, src, kErrPeerAddressFamilyMismatch,
                               "Peer Address Family Mismatch");
         }
+        const TimePoint now_v = now();
         std::erase_if(it->second.channels,
-                      [](const auto& entry) { return entry.second.expiry <= now(); });
+                      [&now_v](const auto& entry) { return entry.second.expiry <= now_v; });
         for (const auto& [number, binding] : it->second.channels) {
             if ((number == channel && binding.peer != peer) ||
                 (number != channel && binding.peer == peer))

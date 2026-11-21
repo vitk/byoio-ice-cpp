@@ -25,8 +25,8 @@ unit/integration tests; gaps are noted explicitly.
 | Client verifies FINGERPRINT on responses when the request used the extension (absent/corrupt → silently discarded) | §6.3/§7 | covered | — |
 | Shared response-validation pipeline (`stun/validate.hpp`) used by StunClientTransaction, TurnClient and CheckClientTransaction: class/method checks, FINGERPRINT, §9.2.5 re-authentication with the unsigned-401/438 exemption, and the long-term unsigned-Success discard | §6.3/§9.2.5 | covered | — |
 | "If all the responses received are discarded … MUST signal that the integrity protection was violated": all three clients report an Auth-category violation at the transaction's terminal timeout (reliable TURN fails immediately, as before) | §9.2.5 | covered | — |
-| Encoders reject attribute values / message bodies over 65535 bytes and ChannelData over 65535 bytes (`result` error instead of a silently wrapped 16-bit length field); STUN and TURN share one frame writer | §5/§14 | covered | — |
-| StunServerAgent: Binding, 40s txn-id cache (retransmission idempotency; size-capped, unauthenticated error responses uncached per §6.3.1's state-holding warning) | §6.3.1 | covered | M2 |
+| Encoders reject attribute values / message bodies over 65535 bytes and ChannelData over 65535 bytes (`result` error instead of a silently wrapped 16-bit length field); STUN and TURN share one frame writer; the integrity/fingerprint append helpers enforce the same bound (encode → sign → fingerprint fails clean at the boundary) | §5/§14 | covered | — |
+| StunServerAgent: Binding, 40s txn-id cache (retransmission idempotency; size-capped, unauthenticated error responses uncached per §6.3.1's state-holding warning); per-instance injectable clock | §6.3.1 | covered | M2 |
 | Server 420 on unknown comprehension-required attrs (scanned *after* authentication per §6.3); 400 unknown method | §6.3/§6.3.1 | covered | M2 |
 | `stun:`/`stuns:` URI parsing (RFC 7064), default ports 3478/5349 | §8 | covered | M2.5 |
 | Sans-IO DnsResolver interface + StunDiscovery machine | §8 | covered | M2.5 |
@@ -48,7 +48,7 @@ unit/integration tests; gaps are noted explicitly.
 | Permission (300s) / channel (600s) / allocation refresh+expiry timers | §8/§9/§12 | covered on client and server; client emits resource-expiry events and rejects expired ChannelData | M3 |
 | Send indications omit integrity; present zero-length DATA relays an empty UDP datagram | §11.1/§11.2 | covered | — |
 | Data indication vs ChannelData receive; prefer channels after bind | §11–§12 | covered | M3 |
-| TurnServerAgent: relay-action model (ServerAction/ServerEvent) | §7.5 | covered | M4 |
+| TurnServerAgent: relay-action model (ServerAction/ServerEvent); per-instance injectable clock | §7.5 | covered | M4 |
 | Allocate deferred until relay socket bound (RelaySocketBound); overlapping tuple requests rejected, pending binds count toward quota | §7 | covered | M4 |
 | Response cache and in-flight suppression isolated by source and transaction ID | RFC 8489 §6.3.1 | covered | M4 |
 | CreatePermission installs a permission for every XOR-PEER-ADDRESS in the request; any family mismatch rejects the whole request with 443 | §10.2 | covered | — |

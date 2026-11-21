@@ -10,6 +10,21 @@ as a dependency").
 
 ### Fixed
 
+- The security-attribute append helpers (`add_message_integrity`,
+  `add_message_integrity_sha256`, `add_fingerprint`) refuse to exceed the
+  16-bit message length instead of appending and clamping — a 65,520-byte
+  body previously "signed successfully" with a wire length that had wrapped
+  to 0. Also fixes `encode_frame`'s own capacity check, which bounded
+  header+body (capping the body at 65515 instead of 65535).
+- A timed-out Allocate returns `TurnClient` to Idle for reuse (the 437 and
+  error-response paths already did; the timeout path emitted Error but
+  stayed Allocating, wedging every subsequent Allocate).
+- `StunServerAgent` and `TurnServerAgent` accept an optional `TimePoint*`
+  at construction (per-instance clocks; the process-wide statics are now
+  `default_now()` — breaking for direct callers). Generic adapters
+  following the documented push/poll contract get correct deadlines and
+  nonce validation without externally mutating a static; concurrent
+  servers no longer share one mutable clock.
 - RFC 8656 §11.3: peer-to-client relaying (datagrams and ICMP) is gated by
   the permission set *before* channel selection — a channel outlives its
   permission (600s vs 300s), and the old channel-first order kept

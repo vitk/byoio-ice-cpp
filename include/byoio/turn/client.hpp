@@ -1140,6 +1140,13 @@ private:
     void drop_given_up() {
         for (auto it = pending_.begin(); it != pending_.end();) {
             if (it->second.retx.given_up()) {
+                // A timed-out Allocate is terminal like an error response:
+                // return to Idle so the client is reusable (the 437/error
+                // paths already did; the timeout path emitted Error but
+                // stayed Allocating, wedging every subsequent Allocate).
+                if (it->second.method == kMethodAllocate && state_ == State::Allocating) {
+                    state_ = State::Idle;
+                }
                 // RFC 8489 §9.2.5: a transaction whose every response failed
                 // integrity verification reports the violation rather than a
                 // plain timeout.

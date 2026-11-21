@@ -239,7 +239,7 @@ struct Driver {
     void step() {
         const auto now = Clock::now();
         TurnClient<>::now() = now;
-        TurnServerAgent<>::now() = now;
+        TurnServerAgent<>::default_now() = now;
         must(client.handle_timeout(now));
         while (auto out = client.poll_write()) client_stream.queue(std::move(out->bytes));
         client_stream.flush();
