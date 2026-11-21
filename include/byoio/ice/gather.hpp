@@ -230,25 +230,35 @@ public:
     }
 
     result<void, Error> handle_read(GatherInboundDatagram dg) {
+        // One endpoint can host both STUN and TURN -- coturn does exactly
+        // this on :3478 -- so deliver the datagram to *every* machine whose
+        // (interface, server) matches and let transaction-id correlation
+        // sort out ownership: each machine silently ignores responses for
+        // transactions it did not create. The old first-match-return
+        // routing starved TURN whenever both configurations shared an
+        // endpoint.
+        result<void, Error> out = {};
+        bool matched = false;
         for (auto& [key, txn] : stun_checks_) {
             if (interfaces_[key.iface_idx] != dg.local) continue;
             if (cfg_.stun_servers[key.server_idx].address != dg.from) continue;
-            byoio::stun::RawDatagram inner{dg.from, std::move(dg.data)};
+            matched = true;
+            byoio::stun::RawDatagram inner{dg.from, dg.data};
             auto r = txn.handle_read(std::move(inner));
             drain_stun(key);
-            maybe_signal_complete();
-            return r;
+            if (!r) out = r;
         }
         for (auto& [key, txn] : turn_allocs_) {
             if (interfaces_[key.iface_idx] != dg.local) continue;
             if (cfg_.turn_servers[key.server_idx].address != dg.from) continue;
-            byoio::turn::RawDatagram inner{dg.from, std::move(dg.data)};
+            matched = true;
+            byoio::turn::RawDatagram inner{dg.from, dg.data};
             auto r = txn.handle_read(std::move(inner));
             drain_turn(key);
-            maybe_signal_complete();
-            return r;
+            if (!r) out = r;
         }
-        return {};
+        if (matched) maybe_signal_complete();
+        return out;
     }
 
     result<void, Error> handle_event(std::monostate) { return {}; }
@@ -463,6 +473,10 @@ private:
         turn_allocs_.clear();
         stun_finished_.clear();
         turn_finished_.clear();
+        // Cancellation is terminal like close(): previously queued
+        // candidates, requests and datagrams must not remain observable.
+        results_.clear();
+        outbound_.clear();
     }
 
     enum class State { Idle, EnumeratingInterfaces, Gathering, Done } state_{State::Idle};

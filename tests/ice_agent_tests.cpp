@@ -1217,3 +1217,72 @@ TEST_CASE("ICE defaults to at most 100 pairs and normalizes a zero configured ca
     REQUIRE(agent.handle_write(start_ice_checks()));
     CHECK(agent.checklist().pairs().size() == expected);
 }
+
+// RFC 8445 §7.3.1.4: a triggered check replaces an in-flight one, but the
+// agent "retains the ability to accept its response until the transaction
+// times out". Regression: the replacement used to discard the old
+// transaction outright, so a response to the superseded check was dropped
+// and repeated triggers on a slow path could livelock the pair forever.
+TEST_CASE("a response to a superseded check still completes the pair") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26060);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26061);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlled;
+    Agent alice{cfg};
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    OpenSSLCrypto crypto;
+
+    auto inbound = [&]() {
+        const auto req = build_check_request(TxnId{}, "bob", cfg.local, 100, IceRole::Controlling,
+                                             7, false, crypto);
+        REQUIRE(req);
+        REQUIRE(alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, req.value()}));
+    };
+
+    // First inbound check -> triggered check #1. The agent also emits its
+    // success response to Bob's request, so filter for the Binding
+    // *request* (the triggered check itself) when capturing the id.
+    inbound();
+    Agent::time_type now{};
+    now += std::chrono::milliseconds(5);
+    REQUIRE(alice.handle_timeout(now));
+    TxnId first_txn{};
+    bool captured = false;
+    while (auto out = alice.poll_write()) {
+        auto m = byoio::stun::decode(to_span(out->bytes));
+        REQUIRE(m);
+        if (m.value().cls == MsgClass::Request) {
+            first_txn = m.value().txn_id;
+            captured = true;
+        }
+    }
+    REQUIRE(captured);
+
+    // Second inbound check re-triggers the pair; the next Ta tick (50ms
+    // pacing) dispatches a replacement check that retires transaction #1.
+    inbound();
+    now += std::chrono::milliseconds(60);
+    REQUIRE(alice.handle_timeout(now));
+    bool saw_replacement = false;
+    while (auto out = alice.poll_write()) {
+        auto m = byoio::stun::decode(to_span(out->bytes));
+        REQUIRE(m);
+        saw_replacement |= m.value().cls == MsgClass::Request && m.value().txn_id != first_txn;
+    }
+    REQUIRE(saw_replacement);
+
+    // A success answering the *superseded* transaction must still be
+    // accepted: the pair becomes valid (Succeeded).
+    auto resp = build_check_success_response(first_txn, alice_addr, "bob-password", crypto);
+    REQUIRE(resp);
+    REQUIRE(alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, resp.value()}));
+    bool succeeded = false;
+    for (const auto& pr : alice.checklist().pairs()) {
+        succeeded |= pr.state == CandidatePairState::Succeeded;
+    }
+    CHECK(succeeded);
+}

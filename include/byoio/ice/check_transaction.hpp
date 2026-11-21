@@ -201,6 +201,10 @@ public:
 
     [[nodiscard]] bool done() const noexcept { return done_; }
     [[nodiscard]] const TxnId& txn_id() const noexcept { return txn_id_; }
+    // Whether this transaction's request carried USE-CANDIDATE (a
+    // nomination, §7.2.5.3.4) -- lets a retired transaction's success be
+    // attributed correctly.
+    [[nodiscard]] bool nominating() const noexcept { return cmd_.use_candidate; }
 
     // Clock: when a shared_now source was given at construction, this
     // instance reads the owner's time (per-instance -- two owners on two

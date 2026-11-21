@@ -648,3 +648,85 @@ TEST_CASE("a srflx candidate equal to the interface address is not emitted (§5.
     REQUIRE(ev.has_value());
     CHECK(ev->kind == GatheredCandidate::Kind::Complete);  // no srflx Candidate in between
 }
+
+TEST_CASE("STUN and TURN on one shared endpoint both gather (coturn-style)") {
+    const auto iface = v4(10, 0, 0, 5, 5000);
+    const auto shared = v4(198, 51, 100, 2, 3478);
+    GatherConfig cfg;
+    cfg.stun_servers = {StunServerConfig{shared}};
+    cfg.turn_servers = {TurnServerConfig{shared, "alice", "secret"}};
+    CandidateGatherer<> gath{cfg};
+    CHECK(gath.handle_write(start_gathering()));
+    (void)gath.poll_event();
+    CHECK(gath.handle_write(supply_interfaces({InterfaceAddress{iface}})));
+    (void)gath.poll_read();  // host candidate
+
+    // Both a Binding request and an Allocate go to the same endpoint.
+    std::optional<Bytes> stun_req, turn_req;
+    while (auto out = gath.poll_write()) {
+        if (byoio::stun::decode(to_span(out->bytes)).value().method ==
+            byoio::stun::kMethodBinding) {
+            stun_req = out->bytes;
+        } else {
+            turn_req = out->bytes;
+        }
+    }
+    REQUIRE(stun_req.has_value());
+    REQUIRE(turn_req.has_value());
+
+    // Regression: routing was first-match-return, so the STUN transaction
+    // swallowed every datagram from the shared endpoint and TURN gathering
+    // starved.
+    const auto srflx_addr = v4(203, 0, 113, 9, 40000);
+    CHECK(gath.handle_read(GatherInboundDatagram{
+        iface, shared, make_binding_success(stun_txn_of(to_span(*stun_req)), srflx_addr)}));
+    auto ev = gath.poll_read();
+    REQUIRE(ev.has_value());
+    CHECK(ev->kind == GatheredCandidate::Kind::Candidate);
+    CHECK(ev->candidate.type == CandidateType::ServerReflexive);
+
+    // Full 401 dance for the TURN allocation on the same endpoint.
+    byoio::crypto::OpenSSLCrypto crypto;
+    {
+        byoio::turn::TurnMessage challenge;
+        challenge.method = byoio::turn::kMethodAllocate;
+        challenge.cls = byoio::stun::MsgClass::Error;
+        challenge.txn_id = turn_txn_of(to_span(*turn_req));
+        challenge.attrs.push_back(
+            shared_attr(byoio::stun::kAttrErrorCode,
+                        byoio::stun::AttrValue{byoio::stun::ErrorCode{401, "Unauthenticated"}}));
+        challenge.attrs.push_back(shared_attr(
+            byoio::stun::kAttrRealm, byoio::stun::AttrValue{byoio::stun::TextAttr{"example.org"}}));
+        challenge.attrs.push_back(shared_attr(
+            byoio::stun::kAttrNonce, byoio::stun::AttrValue{byoio::stun::TextAttr{"nonce-1"}}));
+        CHECK(gath.handle_read(
+            GatherInboundDatagram{iface, shared, byoio::turn::encode(challenge).value()}));
+    }
+    auto reissued = gath.poll_write();
+    REQUIRE(reissued.has_value());
+    const auto relayed = v4(203, 0, 113, 20, 50000);
+    auto ok = make_alloc_success(turn_txn_of(to_span(reissued->bytes)), relayed, srflx_addr, 600);
+    const auto key = byoio::stun::long_term_key_md5("alice", "example.org", "secret", crypto);
+    REQUIRE(byoio::stun::add_message_integrity(ok, to_span(key), crypto));
+    CHECK(gath.handle_read(GatherInboundDatagram{iface, shared, std::move(ok)}));
+    ev = gath.poll_read();
+    REQUIRE(ev.has_value());
+    CHECK(ev->kind == GatheredCandidate::Kind::Candidate);
+    CHECK(ev->candidate.type == CandidateType::Relay);
+}
+
+TEST_CASE("cancel() flushes queued candidates, requests and datagrams") {
+    const auto iface = v4(10, 0, 0, 5, 5000);
+    const auto stun_server = v4(198, 51, 100, 1, 3478);
+    GatherConfig cfg;
+    cfg.stun_servers = {StunServerConfig{stun_server}};
+    CandidateGatherer<> gath{cfg};
+    CHECK(gath.handle_write(start_gathering()));
+    (void)gath.poll_event();  // consume the EnumerateInterfaces request
+    CHECK(gath.handle_write(supply_interfaces({InterfaceAddress{iface}})));
+    // Host candidate + Binding request are queued but not yet consumed.
+    CHECK(gath.handle_write(cancel_gathering()));
+    CHECK(!gath.poll_read().has_value());
+    CHECK(!gath.poll_write().has_value());
+    CHECK(!gath.poll_event().has_value());
+}

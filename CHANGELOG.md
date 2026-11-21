@@ -10,6 +10,21 @@ as a dependency").
 
 ### Fixed
 
+- RFC 8445 §7.3.1.4: a triggered check that replaces an in-flight one now
+  *retires* the old transaction instead of discarding it -- retransmissions
+  cease, but its response is accepted until timeout. Discarding made
+  repeated triggers on slow (relay-routed) paths drop every in-flight
+  response and livelock the pair; the TURN-rescue netsim scenario no
+  longer needs its 1s pacing workaround and runs at the default 50ms ta.
+  A retired nomination's success completes the nomination (attributed via
+  the transaction's own USE-CANDIDATE flag).
+- CandidateGatherer routes inbound datagrams to *every* machine matching
+  the (interface, server) pair and lets transaction-id correlation decide
+  ownership: STUN and TURN on one shared endpoint (coturn-style :3478)
+  previously starved TURN, whose responses were swallowed by the STUN
+  transaction's first-match routing.
+- CandidateGatherer::cancel() flushes queued candidates, requests and
+  datagrams -- cancellation is terminal, nothing stays observable.
 - RFC 8445 §7.2.5.3.4 (correcting behavior shipped since v0.2.0): a failed
   nomination is terminal — the pair leaves the valid list, is set Failed,
   and the checklist is latched Failed, in both roles (a nomination the

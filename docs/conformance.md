@@ -243,30 +243,23 @@ test case for the full derivation and a machine-checked demonstration.
   still depends on that adapter; the new gatherer-to-agent test covers retention,
   not automatic forwarding.
 
-**Finding: an ICE check's RTO must stay comfortably below its actual round
-trip, or RFC 8445 §7.3.1.4's re-trigger can livelock it.**
+**Finding (fixed): repeated §7.3.1.4 re-triggers used to livelock slow paths.**
 
 - `checklist.hpp`'s `trigger()`/`pop_triggered()` restart an already-
-  `InProgress` pair's check from scratch (a fresh `begin_check()`,
-  discarding the in-flight `CheckClientTransaction`) whenever another copy
-  of the peer's request arrives for it -- itself correct per the RFC, and
-  documented as "IceAgent's job" in that header's own comment.
-- That restart dispatch happens at most once per `IceAgentConfig::ta`
-  pacing tick, independent of the check's own `RetxPolicy`.
-- Over a path whose round trip exceeds `ta` (routing through
-  `tests/ice_nat_sim_tests.cpp`'s simulated TURN relay costs several
-  "schedule now, deliver on the next `advance()`" hops each way -- around
-  120-200ms of virtual time even with zero configured link latency, well
-  over the default 50ms `ta`), each side can keep restarting the other's
-  in-flight attempt before a reply ever has a chance to land, livelocking
-  the pair indefinitely.
-- Observed directly: the pair sat `InProgress` for the entire 15s test
-  deadline instead of ever reaching `Succeeded` or even timing out to
-  `Failed`.
-- The fix applied in that test is a larger `ta` (1s) for the relay-routed
-  agents, comfortably above the relay path's round trip -- not a
-  protocol-header change; this is a legitimate tuning consideration for any
-  real deployment relaying ICE checks over a path with non-trivial latency.
+  `InProgress` pair's check with a fresh transaction whenever another copy
+  of the peer's request arrives. The replacement used to *discard* the
+  in-flight transaction, so over a path whose round trip exceeds the
+  pacing interval (routing ICE checks through a TURN relay costs several
+  schedule-then-deliver hops each way) each side kept restarting the
+  other's attempt before any response could land -- observed as a pair
+  stuck `InProgress` for the entire test deadline.
+- `IceAgent` now retires the superseded transaction instead: retransmissions
+  cease, but the response is still accepted until the transaction times
+  out (§7.3.1.4's "retains the ability to accept its response"). A retired
+  success makes the pair valid, and a retired *nomination's* success
+  completes the nomination (the transaction's own USE-CANDIDATE flag
+  attributes it), so slow relay paths converge at the default 50ms `ta` --
+  the TURN-rescue test no longer needs its old 1s pacing workaround.
 
 ## Optional / out of scope
 

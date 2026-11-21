@@ -101,7 +101,10 @@ RetxPolicy relay_retx() {
     return RetxPolicy{
         .rto = std::chrono::milliseconds(200), .max_retrans = 5, .final_wait_multiplier = 1.0};
 }
-constexpr auto kRelayTa = std::chrono::milliseconds(1000);
+// Default pacing: RFC 8445 §7.3.1.4's retire-but-still-answer semantics (see
+// IceAgent's retired_checks_) make repeated triggers on the slow relay path
+// safe, so the old 1s-workaround pacing is no longer needed.
+constexpr auto kRelayTa = std::chrono::milliseconds(50);
 
 SegmentId make_public(SimNetwork& net) {
     return net.add_segment("public", Ipv4{{203, 0, 113, 0}});

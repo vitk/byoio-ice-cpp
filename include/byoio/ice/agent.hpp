@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <optional>
 #include <random>
 #include <unordered_map>
@@ -270,6 +271,13 @@ public:
             drain_consent_transaction(component);
             return r;
         }
+        if (auto rit = retired_checks_.find(txn_id); rit != retired_checks_.end()) {
+            // §7.3.1.4: a response to a superseded check still counts.
+            RawDatagram inner{dg.from, std::move(dg.data)};
+            (void)rit->second.second.handle_read(std::move(inner));
+            drain_retired(txn_id);
+            return {};
+        }
         return {};
     }
 
@@ -293,6 +301,17 @@ public:
                 it = active_checks_.erase(it);
             } else if (it != active_checks_.end()) {
                 ++it;
+            }
+        }
+        if (!retired_checks_.empty()) {
+            std::vector<TxnId> retired_ids;
+            retired_ids.reserve(retired_checks_.size());
+            for (const auto& [id, entry] : retired_checks_) retired_ids.push_back(id);
+            for (const auto& id : retired_ids) {
+                if (auto it = retired_checks_.find(id); it != retired_checks_.end()) {
+                    (void)it->second.second.handle_timeout(now_time);
+                    drain_retired(id);
+                }
             }
         }
         if (started_) {
@@ -349,9 +368,12 @@ public:
         closed_ = true;
         for (auto& [idx, txn] : active_checks_) (void)txn.close();
         active_checks_.clear();
+        for (auto& [id, entry] : retired_checks_) (void)entry.second.close();
+        retired_checks_.clear();
         checked_pairs_.clear();
         nominating_.clear();
         pending_nomination_.clear();
+        pending_nom_txn_.clear();
         for (auto& [component, txn] : consent_checks_) (void)txn.close();
         consent_checks_.clear();
         // Nothing leaves a closed session: queued datagrams and events are
@@ -390,6 +412,7 @@ private:
         }
         if (!lowest || checklist_.pair(*lowest).priority >= pair.priority) return std::nullopt;
         pending_nomination_.erase(*lowest);
+        pending_nom_txn_.erase(*lowest);
         checklist_.replace_pair(*lowest, std::move(pair));
         return lowest;
     }
@@ -417,6 +440,7 @@ private:
         // themselves survive in local_candidates_/remote_candidates_.
         nominating_.clear();
         pending_nomination_.clear();
+        pending_nom_txn_.clear();
         checked_pairs_.clear();
         started_ = true;
         paced_ = false;
@@ -450,6 +474,7 @@ private:
         nominated_pair_.clear();
         nominating_.clear();
         pending_nomination_.clear();
+        pending_nom_txn_.clear();
         // checked_pairs_ is index-based against the (replaced) checklist and
         // would otherwise block admission of new peer-reflexive pairs into
         // recycled slots; outbound_/events_ may still hold datagrams and
@@ -510,8 +535,19 @@ private:
         cmd.use_candidate = use_candidate;
         if (use_candidate) nominating_.insert(idx);
 
+        if (auto prev = active_checks_.find(idx); prev != active_checks_.end()) {
+            // RFC 8445 §7.3.1.4: a triggered check replaces an in-flight one
+            // -- the agent "ceases the retransmissions" of the previous
+            // check "but retains the ability to accept its response until
+            // the transaction times out". Retire the old transaction
+            // (answerable, no longer retransmitted) instead of discarding
+            // it: discarding made repeated triggers on a slow path drop
+            // every in-flight response and livelock the pair.
+            retired_checks_.emplace(prev->second.txn_id(), std::pair{idx, std::move(prev->second)});
+        }
         CheckTxn txn{cfg_.retx_policy, &agent_now_};
         (void)txn.handle_write(cmd);
+        if (pending_nomination_.count(idx) != 0) pending_nom_txn_[idx] = txn.txn_id();
         active_checks_[idx] = std::move(txn);
         drain_check_transaction(idx);
     }
@@ -528,6 +564,45 @@ private:
             it = active_checks_.find(idx);
             if (it == active_checks_.end()) break;
         }
+    }
+
+    static bool is_txn(const std::unordered_map<std::size_t, TxnId>& txns, std::size_t idx,
+                       const TxnId& id) {
+        auto it = txns.find(idx);
+        return it != txns.end() && it->second == id;
+    }
+
+    // §7.3.1.4: drive a retired (superseded) transaction. Its retransmissions
+    // cease -- poll_write output is drained and discarded -- but its response
+    // is still accepted until it times out. A retired success makes the pair
+    // valid; retired errors/timeouts carry no state weight (the replacement
+    // transaction owns the pair's failure semantics). Attribution: the
+    // transaction's own request says whether it was a nomination (its
+    // success completes that nomination, §7.2.5.3.4), so an ordinary retired
+    // success must not consume a newer nomination's flag; the controlled-
+    // side latch is identified by dispatch identity (the transaction
+    // dispatched while the inbound USE-CANDIDATE was pending).
+    void drain_retired(const TxnId& id) {
+        auto it = retired_checks_.find(id);
+        if (it == retired_checks_.end()) return;
+        const std::size_t idx = it->second.first;
+        auto& txn = it->second.second;
+        while (txn.poll_write()) {
+        }
+        while (auto ev = txn.poll_event()) {
+            if (ev->kind != CheckEvent::Kind::Success &&
+                ev->kind != CheckEvent::Kind::RoleConflict) {
+                continue;
+            }
+            const bool is_nomination = txn.nominating();
+            const bool is_pending = is_txn(pending_nom_txn_, idx, id);
+            const bool stash_nomination = !is_nomination && nominating_.erase(idx) != 0;
+            const bool stash_pending = !is_pending && pending_nomination_.erase(idx) != 0;
+            handle_check_event(idx, *ev);
+            if (stash_nomination) nominating_.insert(idx);
+            if (stash_pending) pending_nomination_.insert(idx);
+        }
+        if (txn.done()) retired_checks_.erase(it);
     }
 
     void handle_check_event(std::size_t idx, const CheckEvent& ev) {
@@ -591,6 +666,7 @@ private:
             case CheckEvent::Kind::Timeout: {
                 const bool nomination_failed = nominating_.erase(idx) != 0;
                 const bool peer_nomination_failed = pending_nomination_.erase(idx) != 0;
+                pending_nom_txn_.erase(idx);
                 p.state = CandidatePairState::Failed;
                 if (nomination_failed || peer_nomination_failed) {
                     // RFC 8445 §7.2.5.3.4, both paragraphs: "If the request
@@ -949,6 +1025,11 @@ private:
     FoundationTable remote_foundations_;
     FoundationTable local_foundations_;
     std::unordered_map<std::size_t, CheckTxn> active_checks_;
+    // §7.3.1.4: superseded-but-answerable checks, keyed by transaction id.
+    std::map<TxnId, std::pair<std::size_t, CheckTxn>> retired_checks_;
+    // The transaction dispatched while an inbound USE-CANDIDATE was pending
+    // (controlled side): its success fulfills that pending nomination.
+    std::unordered_map<std::size_t, TxnId> pending_nom_txn_;
     std::unordered_set<std::size_t> checked_pairs_;  // never recycle slots that have sent a check
     std::unordered_set<std::size_t> nominating_;     // pairs with an in-flight nomination check
     std::unordered_set<std::size_t>
