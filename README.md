@@ -683,13 +683,18 @@ loopback peers enabled. Start coturn on an ephemeral port:
 turnserver --no-cli --no-tls --no-dtls \
   --listening-port=13478 --listening-ip=127.0.0.1 --relay-ip=127.0.0.1 \
   --external-ip=127.0.0.1 --realm=example.org --user=alice:secret \
-  --lt-cred-mech --min-port=49160 --max-port=49200 --allow-loopback-peers
+  --lt-cred-mech --min-port=49160 --max-port=49200 --allow-loopback-peers \
+  --pidfile=/tmp/turnserver-test.pid
+# (--pidfile keeps a userland run from warning about /var/run permissions;
+#  kill the server again afterwards.)
 ```
 
-Then run the test against it:
+Then run the test against it — note `BYOIO_COTURN_PORT`: ctest does not
+inherit the server's port, and the test defaults to 3478, so without the
+variable the test silently SKIPs even with the server running:
 
 ```sh
-ctest -R turn_coturn_test --output-on-failure
+BYOIO_COTURN_PORT=13478 ctest -R turn_coturn_test --output-on-failure
 # or directly:
 BYOIO_COTURN_PORT=13478 ./build/examples/turn_coturn_test
 ```
