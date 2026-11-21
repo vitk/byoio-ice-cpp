@@ -254,8 +254,10 @@ public:
     result<void, Error> handle_event(std::monostate) { return {}; }
 
     result<void, Error> handle_timeout(TimePoint now) {
-        StunTxn::now() = now;
-        TurnClientT::now() = now;
+        // Per-gatherer clock: the embedded STUN/TURN machines read
+        // gather_now_ instead of the process-wide statics -- two gatherers
+        // (or a gatherer next to an agent) no longer race on them.
+        gather_now_ = now;
         for (auto& [key, txn] : stun_checks_) {
             (void)txn.handle_timeout(now);
             drain_stun(key);
@@ -355,7 +357,7 @@ private:
                 const Key key{i, s};
                 byoio::stun::StunClientCmd cmd;
                 cmd.server = cfg_.stun_servers[s].address;
-                StunTxn txn{byoio::stun::StunClientCmd{}, cfg_.retx_policy};
+                StunTxn txn{byoio::stun::StunClientCmd{}, cfg_.retx_policy, &gather_now_};
                 (void)txn.handle_write(cmd);
                 stun_checks_.emplace(key, std::move(txn));
                 drain_stun(key);
@@ -370,7 +372,7 @@ private:
                 const auto& server = cfg_.turn_servers[s];
                 typename TurnClientT::Credentials creds{server.username, /*realm=*/"",
                                                         server.password, /*nonce=*/""};
-                TurnClientT client{server.address, creds, cfg_.retx_policy};
+                TurnClientT client{server.address, creds, cfg_.retx_policy, &gather_now_};
                 byoio::turn::TurnClientCmd cmd;
                 cmd.kind = byoio::turn::TurnClientCmd::Kind::Allocate;
                 (void)client.handle_write(cmd);
@@ -468,6 +470,8 @@ private:
     std::deque<GatherRequest> requests_;
     FoundationTable foundations_;
     std::vector<TransportAddress> interfaces_;  // post-filter interfaces, index-stable
+    // Gatherer-owned clock pushed into the embedded STUN/TURN machines.
+    TimePoint gather_now_{};
     std::map<Key, StunTxn> stun_checks_;
     std::map<Key, TurnClientT> turn_allocs_;
     std::set<Key> stun_finished_;

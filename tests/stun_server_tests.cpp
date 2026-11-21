@@ -738,7 +738,7 @@ TEST_CASE("long-term Binding performs a real anonymous challenge then authentica
     using Transaction = StunClientTransaction<byoio::crypto::OpenSSLCrypto>;
     Transaction transaction;
     RealServer::now() = TimePoint{};
-    Transaction::now() = TimePoint{};
+    Transaction::default_now() = TimePoint{};
     const auto endpoint = TransportAddress::ipv4({198, 51, 100, 1}, 3478);
     StunClientCmd command;
     command.server = endpoint;

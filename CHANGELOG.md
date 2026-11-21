@@ -8,7 +8,31 @@ as a dependency").
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- RFC 8656 §12 rebinding quarantine: after a channel binding expires, the
+  client rejects for five minutes any attempt to bind that channel number
+  to a different peer (or that peer to a different number); re-binding the
+  exact same pair remains a plain refresh.
+- `prune_pairs()` keeps same-base/same-remote pairs of *different*
+  components distinct (RTP/RTCP): the redundancy key omitted the component
+  and collapsed a component's pair away, which would leave the second
+  component checkless for hand-built checklists.
+- `IceAgent::bounded_pairs()` is now literally `form_pairs()` →
+  `prune_pairs()` → the new exported `cap_pairs()` — one §6.1.2 pipeline
+  instead of a private reimplementation that had already drifted from the
+  exported one.
+
+### Changed
+
+- Per-instance clocks: `StunClientTransaction`, `TurnClient`,
+  `CheckClientTransaction` and `CandidateGatherer` accept an optional
+  `TimePoint*` clock at construction; `IceAgent` and `CandidateGatherer`
+  feed their own clock to every machine they create, so two agents (or an
+  agent next to a gatherer) no longer share one process-wide mutable
+  static — that was a data race with concurrent agents on two threads.
+  The old statics remain as `default_now()` for standalone/test use.
+  Breaking for code that called the statics `now()` directly.
 
 ## [0.3.0] — 2026-11-21
 

@@ -245,12 +245,12 @@ bool pump(TurnClient<>& tc, UdpSocket& csock, UdpSocket& psock, TransportAddress
         return false;
     };
 
-    TurnClient<>::now() = Clock::now();
+    TurnClient<>::default_now() = Clock::now();
     drain_write(tc, csock, server);
     if (drain_events()) return true;
 
     while (Clock::now() < deadline) {
-        TurnClient<>::now() = Clock::now();
+        TurnClient<>::default_now() = Clock::now();
         tc.handle_timeout(Clock::now());
         drain_write(tc, csock, server);
         if (drain_events()) return true;

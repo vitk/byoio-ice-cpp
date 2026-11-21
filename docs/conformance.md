@@ -41,7 +41,7 @@ unit/integration tests; gaps are noted explicitly.
 | CHANNEL-NUMBER, LIFETIME, XOR-PEER-ADDRESS, DATA, XOR-RELAYED-ADDRESS | §18 | covered | M2.5 |
 | REQUESTED-TRANSPORT, REQUESTED-ADDRESS-FAMILY, EVEN-PORT, DONT-FRAGMENT, RESERVATION-TOKEN | §18 | covered | M2.5 |
 | CONNECTION-ID (RFC 6062), ADDITIONAL-ADDRESS-FAMILY, ADDRESS-ERROR-CODE, ICMP | §18 | covered | M2.5 |
-| ChannelData framing (0x4000–0x4FFF, 4-byte header, 4-byte padding) | §12.4 | covered | M2.5 |
+| ChannelData framing (0x4000–0x4FFF, 4-byte header, 4-byte padding); five-minute rebinding quarantine after a channel binding expires (same number→different peer and vice versa rejected; exact re-pair = refresh) | §12/§12.4 | covered | M2.5 |
 | TurnClient: Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data | §7–§12 | covered | M3 |
 | Client treats 437 as allocation-gone: delete answered by 437 succeeds (§8.3); other requests close the allocation; terminal Allocate errors return to Idle | §5/§8.2/§8.3 | covered | — |
 | Long-term auth retry on 401/438; 300 Try Alternate | §9 | partial: challenge retries bounded; 401 requires credential change, 438 preserves realm; 300 restores reusable Allocate state; automatic alternate-server retry remains absent | M3 |
@@ -95,7 +95,7 @@ unit/integration tests; gaps are noted explicitly.
 | Foundation assignment (`FoundationTable`, keyed by type+base+server) | §5.1.1.3 | covered | M6 |
 | Forming candidate pairs (component + address-family match) | §6.1.2.2 | covered | M6 |
 | Pair priority formula (2^32·MIN(G,D) + 2·MAX(G,D) + tiebreak) | §6.1.2.3 | covered | M6 |
-| Pruning redundant pairs (shared local base + remote candidate) | §6.1.2.4 | covered | M6 |
+| Pruning redundant pairs (per-component shared local base + remote candidate, via the shared form_pairs/prune_pairs/cap_pairs pipeline IceAgent also uses) | §6.1.2.4 | covered | M6 |
 | Redundant srflx candidates (mapping == base) eliminated at gather | §5.1.3 | covered | — |
 | PRIORITY, USE-CANDIDATE, ICE-CONTROLLED, ICE-CONTROLLING STUN attributes | §7.1.1–§7.1.3 | covered | M7 |
 | 487 Role Conflict error code | §19 | covered (via generic ERROR-CODE) | M7 |

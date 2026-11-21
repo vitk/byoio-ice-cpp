@@ -51,7 +51,7 @@ std::optional<StunClientEvent> run_binding(SimNetwork& net, StunClientTransactio
     const auto step = std::chrono::milliseconds(20);
     while (net.now() < deadline) {
         net.advance(step);
-        StunClientTransaction<>::now() = net.now();
+        StunClientTransaction<>::default_now() = net.now();
         (void)client.handle_timeout(net.now());
         drain_client_write();
         if (auto ev = client.poll_read()) return ev;

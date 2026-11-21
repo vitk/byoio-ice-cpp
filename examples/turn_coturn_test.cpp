@@ -143,14 +143,14 @@ bool pump(TurnClient<>& tc, UdpSocket& csock, UdpSocket& psock, TransportAddress
         return false;
     };
 
-    TurnClient<>::now() = Clock::now();
+    TurnClient<>::default_now() = Clock::now();
     drain_write(tc, csock, server);
     if (drain_events()) return true;
 
     while (Clock::now() < deadline) {
         // Keep the client's injectable clock synced with the wall clock so its
         // retransmission and refresh timers use real elapsed time.
-        TurnClient<>::now() = Clock::now();
+        TurnClient<>::default_now() = Clock::now();
         tc.handle_timeout(Clock::now());
         drain_write(tc, csock, server);
         if (drain_events()) return true;
@@ -310,7 +310,7 @@ int main() try {
         // No client event for ChannelData send — pump until peer_rx is non-empty.
         TimePoint dl = step_deadline();
         while (peer_rx.empty() && Clock::now() < dl) {
-            TurnClient<>::now() = Clock::now();
+            TurnClient<>::default_now() = Clock::now();
             drain_write(tc, csock, server);
             if (!psock.wait_readable(std::chrono::milliseconds(200))) continue;
             if (auto dg = psock.recvfrom(2048)) peer_rx = std::move(dg->second);

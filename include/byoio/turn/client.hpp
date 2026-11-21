@@ -186,8 +186,9 @@ public:
     };
 
     TurnClient(TransportAddress server, Credentials creds,
-               byoio::stun::RetxPolicy retx = byoio::stun::kDefaultRetxPolicy)
-        : server_(server), creds_(std::move(creds)), retx_(retx) {}
+               byoio::stun::RetxPolicy retx = byoio::stun::kDefaultRetxPolicy,
+               TimePoint* shared_now = nullptr)
+        : server_(server), creds_(std::move(creds)), retx_(retx), shared_now_(shared_now) {}
     TurnClient(TransportAddress server, Credentials creds, ReliableTransport transport)
         : TurnClient(server, std::move(creds),
                      byoio::stun::RetxPolicy{transport.timeout, 0, 1.0, {}, 1.0}) {
@@ -316,12 +317,16 @@ public:
         return std::nullopt;
     }
 
-    // Injectable clock for deterministic tests; defaults to steady_clock::now.
-    // Public so tests in another TU can set it without friendship gymnastics.
-    static TimePoint& now() {
+    // Clock: when a shared_now source was given at construction, this
+    // instance reads the owner's time (per-instance -- two owners on two
+    // threads no longer race on one process-wide mutable); otherwise it
+    // falls back to the process-wide default, which stays public so tests
+    // in another TU can set it without friendship gymnastics.
+    static TimePoint& default_now() {
         static TimePoint t = Clock::now();
         return t;
     }
+    [[nodiscard]] TimePoint now() const { return shared_now_ ? *shared_now_ : default_now(); }
 
 private:
     // ---- state ----
@@ -383,6 +388,32 @@ private:
     std::map<TxnId, Pending> pending_;
     std::map<TransportAddress, Permission> permissions_;
     std::map<std::uint16_t, Channel> channels_;
+
+    // ---- RFC 8656 §12 five-minute rebinding quarantine ----
+    struct ExpiredBinding {
+        std::uint16_t channel;
+        TransportAddress peer;
+        TimePoint until;
+    };
+    static constexpr Duration kRebindQuarantine{std::chrono::seconds{300}};
+
+    void record_expired_binding(std::uint16_t channel, TransportAddress peer, TimePoint now) {
+        expired_bindings_.push_back(ExpiredBinding{channel, peer, now + kRebindQuarantine});
+    }
+    // Non-null when (channel, peer) collides with a quarantined binding on
+    // exactly one side (same number to a different peer, or the same peer to
+    // a different number).
+    [[nodiscard]] const ExpiredBinding* rebinding_quarantine(std::uint16_t channel,
+                                                             const TransportAddress& peer) const {
+        const auto now = TurnClient::now();
+        for (const auto& b : expired_bindings_) {
+            if (now >= b.until) continue;
+            if (b.channel == channel && b.peer == peer) continue;  // plain refresh
+            if (b.channel == channel || b.peer == peer) return &b;
+        }
+        return nullptr;
+    }
+    std::vector<ExpiredBinding> expired_bindings_;
     std::deque<Outbound> outbound_;
     std::deque<TurnClientEvent> results_;
     std::optional<TransportAddress> alternate_server_;
@@ -548,6 +579,16 @@ private:
         // (the server side already checks).
         if (!byoio::turn::is_channel_number(cmd.channel)) {
             return Error{ErrorCategory::Invalid, 0, "channel number outside 0x4000-0x4FFF"};
+        }
+        // RFC 8656 §12: "To prevent race conditions, the client MUST wait 5
+        // minutes after the channel binding expires before attempting to
+        // bind the channel number to a different transport address or the
+        // transport address to a different channel number." Re-binding the
+        // same (number, peer) pair is a plain refresh and stays allowed.
+        if (auto clash = rebinding_quarantine(cmd.channel, cmd.peer); clash) {
+            return Error{ErrorCategory::Invalid, 0,
+                         "channel binding expired <5 minutes ago; RFC 8656 §12 forbids "
+                         "rebinding the number to a different peer (or vice versa) yet"};
         }
         TurnMessage m;
         m.method = kMethodChannelBind;
@@ -1063,6 +1104,8 @@ private:
                                      it->first,
                                      {},
                                      Error{}});
+                // RFC 8656 §12 rebinding quarantine (see start_channel_bind).
+                record_expired_binding(it->first, it->second.peer, now);
                 it = channels_.erase(it);
             } else
                 ++it;
@@ -1120,6 +1163,7 @@ private:
 
     // ---- crypto backend (injectable; default-constructed) ----
     CP crypto_provider_{};
+    TimePoint* shared_now_ = nullptr;  // owner-supplied clock, if any
 
     // Permission/channel timing constants (RFC 8656 §9 / §3.5 / §12).
     static constexpr Duration kPermissionLifetime = std::chrono::seconds(300);

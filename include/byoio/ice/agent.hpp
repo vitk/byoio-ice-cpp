@@ -274,7 +274,10 @@ public:
     result<void, Error> handle_event(std::monostate) { return {}; }
 
     result<void, Error> handle_timeout(TimePoint now_time) {
-        CheckTxn::now() = now_time;
+        // Per-agent clock: every CheckTxn this agent creates reads
+        // agent_now_ (see CheckClientTransaction's clock note) -- two
+        // agents on two threads no longer share one mutable static.
+        agent_now_ = now_time;
         for (auto it = active_checks_.begin(); it != active_checks_.end();) {
             const std::size_t idx = it->first;
             (void)it->second.handle_timeout(now_time);
@@ -355,33 +358,12 @@ public:
 private:
     std::vector<CandidatePair> bounded_pairs(const std::vector<Candidate>& locals,
                                              const std::vector<Candidate>& remotes) const {
-        std::vector<CandidatePair> out;
-        for (const auto& local : locals) {
-            for (const auto& remote : remotes) {
-                if (local.component != remote.component ||
-                    local.address.family != remote.address.family)
-                    continue;
-                CandidatePair pair;
-                pair.local = local;
-                pair.remote = remote;
-                pair.update_priority(role_);
-                auto existing = std::find_if(out.begin(), out.end(), [&](const auto& p) {
-                    return p.local.component == local.component && p.local.base == local.base &&
-                           p.remote.address == remote.address;
-                });
-                if (existing != out.end()) {
-                    if (pair.priority > existing->priority) *existing = std::move(pair);
-                } else if (out.size() < cfg_.max_candidate_pairs) {
-                    out.push_back(std::move(pair));
-                } else {
-                    auto lowest = std::min_element(
-                        out.begin(), out.end(),
-                        [](const auto& a, const auto& b) { return a.priority < b.priority; });
-                    if (pair.priority > lowest->priority) *lowest = std::move(pair);
-                }
-            }
-        }
-        return out;
+        // The exported §6.1.2 pipeline, plus the IceAgentConfig pair cap.
+        // This used to be a private reimplementation of form_pairs() +
+        // prune_pairs() with its own (component-aware!) dedup key -- the
+        // exported prune_pairs() was missing the component and had no cap,
+        // a textbook copy-drift bug (the private copy was the correct one).
+        return cap_pairs(prune_pairs(form_pairs(locals, remotes, role_)), cfg_.max_candidate_pairs);
     }
 
     std::optional<std::size_t> admit_pair(CandidatePair pair) {
@@ -520,7 +502,7 @@ private:
         cmd.use_candidate = use_candidate;
         if (use_candidate) nominating_.insert(idx);
 
-        CheckTxn txn{cfg_.retx_policy};
+        CheckTxn txn{cfg_.retx_policy, &agent_now_};
         (void)txn.handle_write(cmd);
         active_checks_[idx] = std::move(txn);
         drain_check_transaction(idx);
@@ -692,7 +674,7 @@ private:
         if (cfg_.consent && !cfg_.lite) {
             // RFC 7675 §5.1: consent is gained the moment a pair succeeds;
             // nomination implies a successful check, so start the clock now.
-            const auto now = CheckTxn::now();
+            const auto now = agent_now_;
             consent_last_ok_[component] = now;
             consent_next_send_[component] = now + next_consent_interval();
         }
@@ -776,7 +758,7 @@ private:
         cmd.tiebreaker = cfg_.tiebreaker;
         cmd.use_candidate = false;
 
-        CheckTxn txn{RetxPolicy{.max_retrans = 0, .final_wait_multiplier = 1.0}};
+        CheckTxn txn{RetxPolicy{.max_retrans = 0, .final_wait_multiplier = 1.0}, &agent_now_};
         (void)txn.handle_write(cmd);
         consent_checks_[component] = std::move(txn);
         drain_consent_transaction(component);
@@ -800,7 +782,7 @@ private:
             // since the last success, checked in run_consent().
             if (ev->kind == CheckEvent::Kind::Success &&
                 consent_lost_reported_.count(component) == 0) {
-                consent_last_ok_[component] = CheckTxn::now();
+                consent_last_ok_[component] = agent_now_;
             }
         }
     }
@@ -978,6 +960,8 @@ private:
     bool remote_done_ = false;  // RFC 8838 §14: peer signaled no more remote candidates
     TimePoint next_pace_{};
     CP crypto_{};
+    // The agent-owned clock pushed into every CheckTxn (see handle_timeout).
+    TimePoint agent_now_{};
 };
 
 static_assert(byoio::core::Protocol<IceAgent<byoio::crypto::OpenSSLCrypto>, IceInboundDatagram,

@@ -18,7 +18,7 @@
 //
 // Virtual clock: now() only ever changes via advance(Duration)/
 // advance_to(TimePoint), never real wall time -- the same fake-clock idiom
-// already used by StunClientTransaction::now()/TurnClient::now(), just
+// already used by StunClientTransaction/TurnClient clocks, just
 // centralized once per simulated network instead of duplicated per protocol
 // object.
 #pragma once

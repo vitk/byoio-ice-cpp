@@ -106,7 +106,8 @@ public:
     using time_type = TimePoint;
 
     CheckClientTransaction() = default;
-    explicit CheckClientTransaction(RetxPolicy rp) : retx_policy_(rp), retx_(retx_policy_) {}
+    explicit CheckClientTransaction(RetxPolicy rp, TimePoint* shared_now = nullptr)
+        : retx_policy_(rp), retx_(retx_policy_), shared_now_(shared_now) {}
 
     result<void, Error> handle_write(CheckCmd cmd) {
         cmd_ = std::move(cmd);
@@ -201,11 +202,16 @@ public:
     [[nodiscard]] bool done() const noexcept { return done_; }
     [[nodiscard]] const TxnId& txn_id() const noexcept { return txn_id_; }
 
-    // Injectable clock for deterministic tests; defaults to steady_clock::now.
-    static TimePoint& now() {
+    // Clock: when a shared_now source was given at construction, this
+    // instance reads the owner's time (per-instance -- two owners on two
+    // threads no longer race on one process-wide mutable); otherwise it
+    // falls back to the process-wide default, which stays public so tests
+    // in another TU can set it without friendship gymnastics.
+    static TimePoint& default_now() {
         static TimePoint t = Clock::now();
         return t;
     }
+    [[nodiscard]] TimePoint now() const { return shared_now_ ? *shared_now_ : default_now(); }
 
 private:
     void emit(CheckEvent e) { results_.push_back(std::move(e)); }
@@ -272,6 +278,7 @@ private:
     // RFC 8489 §9.2.5: set when a response failed integrity verification;
     // the terminal timeout reports the violation instead of a plain timeout.
     bool saw_integrity_violation_ = false;
+    TimePoint* shared_now_ = nullptr;  // owner-supplied clock, if any
     CP crypto_{};
 };
 

@@ -54,9 +54,15 @@ namespace byoio::ice {
 // 5-tuple. Keep only the highest-priority pair per (local base, remote
 // candidate) group.
 [[nodiscard]] inline std::vector<CandidatePair> prune_pairs(std::vector<CandidatePair> pairs) {
-    std::map<std::pair<TransportAddress, TransportAddress>, std::size_t> best_index;
+    // The redundancy key includes the component: pairs for different
+    // components of the same data stream (e.g. RTP and RTCP sharing a base
+    // and remote address) are distinct pairs -- each component needs its own
+    // valid pair to conclude ICE (§8.1.2). Collapsing across components
+    // (this function's old key) left the second component checkless.
+    std::map<std::tuple<std::uint16_t, TransportAddress, TransportAddress>, std::size_t> best_index;
     for (std::size_t i = 0; i < pairs.size(); ++i) {
-        auto key = std::make_pair(pairs[i].local.base, pairs[i].remote.address);
+        auto key =
+            std::make_tuple(pairs[i].local.component, pairs[i].local.base, pairs[i].remote.address);
         auto it = best_index.find(key);
         if (it == best_index.end() || pairs[i].priority > pairs[it->second].priority) {
             best_index[std::move(key)] = i;
@@ -66,6 +72,20 @@ namespace byoio::ice {
     pruned.reserve(best_index.size());
     for (const auto& [key, idx] : best_index) pruned.push_back(std::move(pairs[idx]));
     return pruned;
+}
+
+// Cap a pruned pair list to the `max` highest-priority pairs (the
+// max-candidate-pairs bound IceAgentConfig applies; ties keep insertion
+// order via a stable sort). Returned order is priority-descending.
+[[nodiscard]] inline std::vector<CandidatePair> cap_pairs(std::vector<CandidatePair> pairs,
+                                                          std::size_t max) {
+    if (max == 0) return {};
+    if (pairs.size() <= max) return pairs;
+    std::stable_sort(
+        pairs.begin(), pairs.end(),
+        [](const CandidatePair& a, const CandidatePair& b) { return a.priority > b.priority; });
+    pairs.resize(max);
+    return pairs;
 }
 
 // RFC 8445 §6.1.2.1 "Checklist State": Running (still has work to do),

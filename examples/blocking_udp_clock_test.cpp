@@ -37,7 +37,7 @@ int main() {
         // stale relative to the real clock at the moment this transaction
         // starts (run_blocking_client has not run yet, so nothing has
         // resynced it since process start / the last use).
-        StunClientTransaction<>::now() = Clock::now() - std::chrono::seconds(10);
+        StunClientTransaction<>::default_now() = Clock::now() - std::chrono::seconds(10);
 
         StunClientCmd cmd;
         cmd.server = unreachable;

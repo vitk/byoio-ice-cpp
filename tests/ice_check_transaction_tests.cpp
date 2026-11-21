@@ -39,8 +39,8 @@ using Txn = CheckClientTransaction<OpenSSLCrypto>;
 
 // Test access to the injectable clock, mirroring TurnClientTestAccess.
 struct CheckTxnTestAccess {
-    static void set_now(TimePoint t) { Txn::now() = t; }
-    static TimePoint get_now() { return Txn::now(); }
+    static void set_now(TimePoint t) { Txn::default_now() = t; }
+    static TimePoint get_now() { return Txn::default_now(); }
 };
 
 // Drive the sans-IO machine: push a command, drain outbound, optionally
@@ -64,7 +64,7 @@ struct Harness {
     std::optional<CheckEvent> poll_event() { return tx.poll_event(); }
 
     void advance(Duration d) {
-        auto& now = Txn::now();
+        auto& now = Txn::default_now();
         now += d;
         (void)tx.handle_timeout(now);
     }
@@ -401,4 +401,47 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         }
         CHECK(found);
     }
+}
+
+// The per-instance clock (TimePoint* at construction): a transaction bound
+// to an owner-supplied, heavily skewed time source must not disturb a
+// standalone transaction's schedule. Before the injectable clocks, every
+// CheckClientTransaction read one process-wide mutable static -- two agents
+// on two threads raced on it and each write re-armed the other's schedule.
+TEST_CASE("per-instance clocks isolate transactions from each other's time") {
+    const RetxPolicy fast{.rto = std::chrono::milliseconds(10),
+                          .max_retrans = 1,
+                          .backoff_factor = 1.0,
+                          .final_wait_multiplier = 1.0};
+    Txn::default_now() = TimePoint{};
+
+    // Owner "a" runs an hour ahead on its own clock source.
+    TimePoint skewed = TimePoint{} + std::chrono::hours(1);
+    Txn a{fast, &skewed};
+    CheckCmd ca = make_cmd();
+    ca.peer = IceCredentials{"carol", "carolpwd"};
+    (void)a.handle_write(ca);
+    REQUIRE(a.poll_write().has_value());
+
+    // Standalone "b" uses the default clock at t0.
+    Txn b{fast};
+    CheckCmd cb = make_cmd();
+    cb.peer = IceCredentials{"dave", "davepwd"};
+    (void)b.handle_write(cb);
+    REQUIRE(b.poll_write().has_value());
+
+    // b's retransmission fires at t0 + rto on the default timeline, no
+    // matter that a's clock source sits an hour ahead (a was also driven).
+    (void)a.handle_timeout(skewed + std::chrono::milliseconds(10));
+    Txn::default_now() += std::chrono::milliseconds(10);
+    (void)b.handle_timeout(Txn::default_now());
+    CHECK(b.poll_write().has_value());  // b retransmitted on schedule
+    CHECK(a.poll_write().has_value());  // a retransmitted on its own skew
+
+    // And b's give-up still lands at t0 + 2*rto, not anywhere near a's hour.
+    Txn::default_now() += std::chrono::milliseconds(10);
+    (void)b.handle_timeout(Txn::default_now());
+    const auto done = b.poll_event();
+    REQUIRE(done.has_value());
+    CHECK(done->kind == CheckEvent::Kind::Timeout);
 }

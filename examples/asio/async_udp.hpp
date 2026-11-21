@@ -159,7 +159,13 @@ private:
             timer_.async_wait([self = this->shared_from_this(), generation](auto ec) {
                 if (ec || self->stopped_ || generation != self->generation_) return;
                 const auto now = byoio::stun::Clock::now();
-                Machine::now() = now;
+                // Clients expose the clock as default_now() (their now() is
+                // a per-instance member); servers still use a plain static.
+                if constexpr (requires { Machine::default_now(); }) {
+                    Machine::default_now() = now;
+                } else {
+                    Machine::now() = now;
+                }
                 auto r = self->machine_.handle_timeout(now);
                 if (!r) {
                     self->fail(r.error().message.value_or("protocol timeout failed"));

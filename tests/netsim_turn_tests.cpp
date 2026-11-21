@@ -177,7 +177,7 @@ std::optional<TurnClientEvent> pump(SimNetwork& net, TurnClient<>& client, SimSo
     const auto step = std::chrono::milliseconds(20);
     while (net.now() < deadline) {
         net.advance(step);
-        TurnClient<>::now() = net.now();
+        TurnClient<>::default_now() = net.now();
         TurnServerAgent<>::now() = net.now();
         (void)client.handle_timeout(net.now());
         drain_client();

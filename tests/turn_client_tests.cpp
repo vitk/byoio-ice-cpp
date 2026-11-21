@@ -72,8 +72,8 @@ const Client::Credentials creds{"alice", "example.org", "secret", ""};
 
 // Test access to the injectable clock.
 struct TurnClientTestAccess {
-    static void set_now(TimePoint t) { Client::now() = t; }
-    static TimePoint get_now() { return Client::now(); }
+    static void set_now(TimePoint t) { Client::default_now() = t; }
+    static TimePoint get_now() { return Client::default_now(); }
 };
 
 // Drive the sans-IO machine: push a command, drain outbound, optionally deliver
@@ -98,7 +98,7 @@ struct Harness {
     std::optional<TurnClientEvent> poll_event() { return tc.poll_event(); }
 
     void advance(Duration d) {
-        auto& now = Client::now();
+        auto& now = Client::default_now();
         now += d;
         (void)tc.handle_timeout(now);
     }
@@ -1027,7 +1027,7 @@ TEST_SUITE("TurnClient sans-IO: SHA256 HMAC uses the MD5-derived key (no negotia
     using RealClient = TurnClient<byoio::crypto::OpenSSLCrypto>;
 
     TEST_CASE("a response signed with HMAC-SHA256 over the MD5 ha1 is accepted") {
-        RealClient::now() = TimePoint{};
+        RealClient::default_now() = TimePoint{};
         RealClient::Credentials realCreds{"alice", "example.org", "secret", ""};
         RealClient tc{server, realCreds};
         (void)tc.handle_write(make_cmd(TurnClientCmd::Kind::Allocate));
@@ -1059,7 +1059,7 @@ TEST_SUITE("TurnClient sans-IO: SHA256 HMAC uses the MD5-derived key (no negotia
     }
 
     TEST_CASE("a response signed with HMAC-SHA256 over the wrong key is rejected") {
-        RealClient::now() = TimePoint{};
+        RealClient::default_now() = TimePoint{};
         RealClient::Credentials realCreds{"alice", "example.org", "secret", ""};
         RealClient tc{server, realCreds};
         (void)tc.handle_write(make_cmd(TurnClientCmd::Kind::Allocate));
@@ -1089,7 +1089,7 @@ TEST_SUITE("TurnClient sans-IO: SHA256 HMAC uses the MD5-derived key (no negotia
 
 TEST_CASE("reliable transport immediately rejects unauthenticated responses except unsigned 400") {
     for (bool unsigned_400 : {false, true}) {
-        Client::now() = TimePoint{};
+        Client::default_now() = TimePoint{};
         Client client(server, creds, ReliableTransport{std::chrono::seconds(1)});
         REQUIRE(client.handle_write(make_cmd(TurnClientCmd::Kind::Allocate)));
         auto initial = client.poll_write();
@@ -1120,7 +1120,7 @@ TEST_CASE("reliable transport immediately rejects unauthenticated responses exce
 }
 
 TEST_CASE("reliable connection failure fails all requests and invalidates allocation") {
-    Client::now() = TimePoint{};
+    Client::default_now() = TimePoint{};
     Client client(server, {"alice", "example.org", "secret", "nonce123"}, ReliableTransport{});
     REQUIRE(client.handle_write(make_cmd(TurnClientCmd::Kind::Allocate)));
     auto request = client.poll_write();
@@ -1184,7 +1184,7 @@ TEST_CASE("TURN challenges cannot indefinitely restart a pending request") {
 
 TEST_CASE("TURN verifies integrity when a 438 challenge supplies it") {
     using RealClient = TurnClient<byoio::crypto::OpenSSLCrypto>;
-    RealClient::now() = TimePoint{};
+    RealClient::default_now() = TimePoint{};
     RealClient client(server, {"alice", "example.org", "secret", ""});
     REQUIRE(client.handle_write(make_cmd(TurnClientCmd::Kind::Allocate)));
     auto first = client.poll_write();
@@ -1213,7 +1213,7 @@ TEST_CASE("TURN verifies integrity when a 438 challenge supplies it") {
 
 TEST_CASE("one TURN challenge cannot change another transaction's verification key") {
     using RealClient = TurnClient<byoio::crypto::OpenSSLCrypto>;
-    RealClient::now() = TimePoint{};
+    RealClient::default_now() = TimePoint{};
     RealClient client(server, {"alice", "example.org", "secret", "nonce0"});
     byoio::crypto::OpenSSLCrypto crypto;
     const auto old_key = long_term_key_md5("alice", "example.org", "secret", crypto);
@@ -1294,7 +1294,7 @@ TEST_CASE("TURN channels reject unbound or expired sends and ignore expired inbo
     CHECK(!h.tc.handle_write(make_cmd(TurnClientCmd::Kind::SendDataChannel, peer, 0x4100)));
     h.deliver(make_channel_data(0x4100, from_hex("01")));
     CHECK(!h.poll_event().has_value());
-    REQUIRE(h.tc.handle_timeout(Client::now()));
+    REQUIRE(h.tc.handle_timeout(Client::default_now()));
     unsigned channel_events = 0;
     while (auto event = h.poll_event()) {
         if (event->kind == TurnClientEvent::Kind::ChannelExpired) {
@@ -1305,7 +1305,7 @@ TEST_CASE("TURN channels reject unbound or expired sends and ignore expired inbo
     }
     CHECK(channel_events == 1);
     CHECK(!h.tc.poll_write().has_value());  // expired resources aren't refreshed
-    REQUIRE(h.tc.handle_timeout(Client::now()));
+    REQUIRE(h.tc.handle_timeout(Client::default_now()));
     CHECK(!h.poll_event().has_value());
     bind_for_expiry(h, peer, 0x4100);
     CHECK(h.tc.handle_write(make_cmd(TurnClientCmd::Kind::SendDataChannel, peer, 0x4100)));
@@ -1350,4 +1350,48 @@ TEST_CASE("a Data indication without XOR-PEER-ADDRESS is discarded, not fabricat
     ind.attrs.push_back({kAttrData, TurnAttrValue{Data{from_hex("0102")}}});
     h.deliver(unwrap(byoio::turn::encode(ind)));
     CHECK(!h.poll_event().has_value());
+}
+
+TEST_CASE("RFC 8656 §12: five-minute quarantine on rebinding an expired channel") {
+    TurnClientTestAccess::set_now(TimePoint{});
+    Harness h;
+    allocate_ok(h, 3600);  // long-lived allocation; channel lifetime stays 600s
+    const auto peer = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
+    const auto other = TransportAddress::ipv4({203, 0, 113, 6}, 4001);
+
+    auto bind = [&](std::uint16_t ch, TransportAddress p) {
+        return h.tc.handle_write(make_cmd(TurnClientCmd::Kind::ChannelBind, p, ch));
+    };
+    REQUIRE(bind(0x4100, peer));
+    const auto req = h.drain_one();
+    h.deliver(sign(make_channelbind_success(txn_of(to_span(req.bytes)))));
+    bool bound = false;
+    while (auto ev = h.poll_event()) {
+        bound |= ev->kind == TurnClientEvent::Kind::ChannelBound;
+    }
+    REQUIRE(bound);
+    h.advance(std::chrono::seconds(601));
+    // The sweep emitted ChannelExpired and quarantined the (0x4100, peer)
+    // binding for 300s.
+    bool saw_expired = false;
+    while (auto ev = h.poll_event()) {
+        saw_expired |= ev->kind == TurnClientEvent::Kind::ChannelExpired;
+    }
+    REQUIRE(saw_expired);
+
+    // Same number to a different peer: forbidden for 5 minutes (§12).
+    CHECK(!bind(0x4100, other).has_value());
+    // Same peer to a different number: also forbidden.
+    CHECK(!bind(0x4101, peer).has_value());
+    // Unrelated bindings are unaffected.
+    REQUIRE(bind(0x4101, other).has_value());
+    (void)h.drain_one();
+    // Re-binding the exact same (number, peer) pair is a refresh, allowed.
+    REQUIRE(bind(0x4100, peer).has_value());
+    (void)h.drain_one();
+
+    // After the quarantine lapses, the rebinding is allowed again.
+    h.advance(std::chrono::seconds(301));
+    REQUIRE(bind(0x4100, other).has_value());
+    (void)h.drain_one();
 }

@@ -51,7 +51,7 @@ static_assert(Protocol<Client, RawDatagram, StunClientCmd, std::monostate>);
 
 // Injectable clock.
 struct TestAccess {
-    static void set_now(TimePoint t) { Client::now() = t; }
+    static void set_now(TimePoint t) { Client::default_now() = t; }
 };
 
 const TransportAddress server = TransportAddress::ipv4({198, 51, 100, 1}, 3478);
@@ -83,8 +83,8 @@ struct Harness {
     std::optional<StunClientEvent> poll_event() { return tc.poll_event(); }
 
     void advance(Duration d) {
-        Client::now() += d;
-        (void)tc.handle_timeout(Client::now());
+        Client::default_now() += d;
+        (void)tc.handle_timeout(Client::default_now());
     }
 };
 
@@ -348,7 +348,7 @@ TEST_SUITE("StunClientTransaction: SHA256 HMAC uses the MD5-derived key (no nego
     using RealClient = StunClientTransaction<byoio::crypto::OpenSSLCrypto>;
 
     TEST_CASE("a response signed with HMAC-SHA256 over the MD5 ha1 is accepted") {
-        RealClient::now() = TimePoint{};
+        RealClient::default_now() = TimePoint{};
         RealClient tc;
         (void)tc.handle_write(make_cmd("alice", "secret"));
         auto out = tc.poll_write();
@@ -378,7 +378,7 @@ TEST_SUITE("StunClientTransaction: SHA256 HMAC uses the MD5-derived key (no nego
     }
 
     TEST_CASE("a response signed with HMAC-SHA256 over the wrong key is rejected") {
-        RealClient::now() = TimePoint{};
+        RealClient::default_now() = TimePoint{};
         RealClient tc;
         (void)tc.handle_write(make_cmd("alice", "secret"));
         auto out = tc.poll_write();
@@ -669,7 +669,7 @@ TEST_CASE("a completed transaction ignores duplicate terminal responses and time
 
 TEST_CASE("signed nonce challenges are verified while unsigned renewal remains supported") {
     using RealClient = StunClientTransaction<byoio::crypto::OpenSSLCrypto>;
-    RealClient::now() = TimePoint{};
+    RealClient::default_now() = TimePoint{};
     RealClient client;
     REQUIRE(client.handle_write(make_cmd("alice", "secret")));
     auto first = client.poll_write();

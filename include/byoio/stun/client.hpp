@@ -105,8 +105,9 @@ public:
     using time_type = TimePoint;
 
     StunClientTransaction() = default;
-    explicit StunClientTransaction(StunClientCmd cmd, RetxPolicy rp = kDefaultRetxPolicy)
-        : cmd_(std::move(cmd)), retx_policy_(rp) {}
+    explicit StunClientTransaction(StunClientCmd cmd, RetxPolicy rp = kDefaultRetxPolicy,
+                                   TimePoint* shared_now = nullptr)
+        : cmd_(std::move(cmd)), retx_policy_(rp), shared_now_(shared_now) {}
 
     result<void, Error> handle_read(RawDatagram dg) {
         if (done_) return {};
@@ -217,12 +218,16 @@ public:
     [[nodiscard]] bool done() const noexcept { return done_; }
     [[nodiscard]] TxnId txn_id() const noexcept { return txn_id_; }
 
-    // Injectable clock for deterministic tests; defaults to steady_clock::now.
-    // Public so tests in another TU can set it without friendship gymnastics.
-    static TimePoint& now() {
+    // Clock: when a shared_now source was given at construction, this
+    // instance reads the owner's time (per-instance -- two owners on two
+    // threads no longer race on one process-wide mutable); otherwise it
+    // falls back to the process-wide default, which stays public so tests
+    // in another TU can set it without friendship gymnastics.
+    static TimePoint& default_now() {
         static TimePoint t = Clock::now();
         return t;
     }
+    [[nodiscard]] TimePoint now() const { return shared_now_ ? *shared_now_ : default_now(); }
 
 private:
     void emit(StunClientEvent e) { results_.push_back(std::move(e)); }
@@ -385,6 +390,7 @@ private:
     // (all responses discarded); the terminal timeout reports the violation
     // instead of a plain timeout.
     bool saw_integrity_violation_ = false;
+    TimePoint* shared_now_ = nullptr;  // owner-supplied clock, if any
     CP crypto_{};
 };
 

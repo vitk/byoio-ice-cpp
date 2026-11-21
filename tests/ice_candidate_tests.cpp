@@ -197,6 +197,56 @@ TEST_SUITE("ICE checklist forming and pruning (RFC 8445 §6.1.2.2/6.1.2.4)") {
         CHECK(pruned.front().local.type == CandidateType::Host);
     }
 
+    // RFC 8445 §6.1.2.4 + §8.1.2: redundancy is per (base, remote address)
+    // *within a component* -- RTP and RTCP pairs sharing a base and remote
+    // address are distinct pairs, each component needing its own valid pair.
+    // Regression: the prune key omitted the component and collapsed them.
+    TEST_CASE("pruning keeps same-base/same-remote pairs of different components") {
+        const TransportAddress shared_base = TransportAddress::ipv4({10, 0, 0, 1}, 1000);
+        const TransportAddress remote_addr = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
+        const auto l_rtp =
+            make_candidate(CandidateType::Host, shared_base, shared_base, kComponentRtp, "1");
+        const auto l_rtcp =
+            make_candidate(CandidateType::Host, shared_base, shared_base, kComponentRtcp, "2");
+        const auto r_rtp =
+            make_candidate(CandidateType::Host, remote_addr, remote_addr, kComponentRtp, "3");
+        const auto r_rtcp =
+            make_candidate(CandidateType::Host, remote_addr, remote_addr, kComponentRtcp, "4");
+
+        auto pairs = form_pairs({l_rtp, l_rtcp}, {r_rtp, r_rtcp}, IceRole::Controlling);
+        REQUIRE(pairs.size() == 2);
+        auto pruned = prune_pairs(std::move(pairs));
+        REQUIRE(pruned.size() == 2);  // the old key collapsed this to 1
+        bool saw_rtp = false, saw_rtcp = false;
+        for (const auto& p : pruned) {
+            saw_rtp |= p.local.component == kComponentRtp;
+            saw_rtcp |= p.local.component == kComponentRtcp;
+        }
+        CHECK(saw_rtp);
+        CHECK(saw_rtcp);
+    }
+
+    TEST_CASE("cap_pairs keeps the highest-priority pairs") {
+        std::vector<Candidate> remotes;
+        const auto base = TransportAddress::ipv4({10, 0, 0, 1}, 1000);
+        for (unsigned i = 0; i < 5; ++i) {
+            remotes.push_back(make_candidate(CandidateType::Host,
+                                             TransportAddress::ipv4({203, 0, 113, 5}, 4000 + i),
+                                             TransportAddress::ipv4({203, 0, 113, 5}, 4000 + i),
+                                             kComponentRtp, std::to_string(i)));
+            remotes.back().priority = 100 + i * 10;
+        }
+        const auto local = make_candidate(CandidateType::Host, base, base, kComponentRtp, "L");
+        auto pairs = form_pairs({local}, remotes, IceRole::Controlling);
+        REQUIRE(pairs.size() == 5);
+        auto capped = cap_pairs(std::move(pairs), 2);
+        REQUIRE(capped.size() == 2);
+        CHECK(capped[0].priority >= capped[1].priority);
+        CHECK(capped[0].remote.priority == 140);
+        CHECK(capped[1].remote.priority == 130);
+        CHECK(cap_pairs(form_pairs({local}, remotes, IceRole::Controlling), 0).empty());
+    }
+
     TEST_CASE("does not prune pairs with different local bases") {
         const auto l1 =
             make_candidate(CandidateType::Host, TransportAddress::ipv4({10, 0, 0, 1}, 1000),
