@@ -8,6 +8,10 @@ as a dependency").
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.5.0] — 2026-11-21
+
 ### Added
 
 - `byoio::ice::RelayBridge` (relay_bridge.hpp): the reusable sans-IO
