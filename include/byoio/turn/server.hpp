@@ -170,9 +170,8 @@ public:
     using time_type = TimePoint;
 
     TurnServerAgent() = default;
-    explicit TurnServerAgent(CredentialPolicy* creds, std::string realm = "example.org",
-                             TimePoint* shared_now = nullptr)
-        : creds_(creds), shared_now_(shared_now), default_realm_(std::move(realm)) {
+    explicit TurnServerAgent(CredentialPolicy* creds, std::string realm = "example.org")
+        : creds_(creds), default_realm_(std::move(realm)) {
         if (default_realm_.empty()) throw std::invalid_argument("empty authentication realm");
     }
 
@@ -247,6 +246,7 @@ public:
     }
 
     result<void, Error> handle_timeout(TimePoint now) {
+        now_ = now;
         expire_cache(now);
         expire_allocations(now);
         return expire_pending_allocates(now);
@@ -314,18 +314,15 @@ public:
         maximum_lifetime_ = std::max(s, default_lifetime_);
     }
 
-    // Clock: when a shared_now source was given at construction, this
-    // instance reads the owner's time (per-instance -- two owners on two
-    // threads no longer race on one process-wide mutable, and a generic
-    // adapter following the push/poll contract gets correct deadlines and
-    // nonce validation without externally mutating a static); otherwise it
-    // falls back to the process-wide default, which stays public so tests
-    // in another TU can set it without friendship gymnastics.
-    static TimePoint& default_now() {
-        static TimePoint t = Clock::now();
-        return t;
-    }
-    [[nodiscard]] TimePoint now() const { return shared_now_ ? *shared_now_ : default_now(); }
+    // Clock model (v0.6): each instance owns its time *by value*. The
+    // constructor seeds it from Clock::now() (no frozen epoch); every
+    // handle_timeout(t) advances it; set_now() is the explicit hook for
+    // tests and adapters that deliver inputs without a timeout drive.
+    // There are no pointers to owner members (moving the owner is safe)
+    // and no reads of process-wide state after construction.
+    static TimePoint seed_now() { return Clock::now(); }
+    void set_now(TimePoint t) noexcept { now_ = t; }
+    [[nodiscard]] TimePoint now() const noexcept { return now_; }
 
 private:
     // ---- state ----
@@ -364,7 +361,6 @@ private:
     };
 
     CredentialPolicy* creds_ = nullptr;
-    TimePoint* shared_now_ = nullptr;  // owner-supplied clock, if any
     std::map<TransportAddress, Allocation> allocations_;
     byoio::stun::ServerNonces<CP> nonces_;
     std::map<TransportAddress, PendingAllocate> pending_allocates_;
@@ -418,6 +414,7 @@ private:
     std::chrono::seconds cache_ttl_{40};
 
     CP crypto_{};
+    TimePoint now_{seed_now()};  // last-seen time (handle_timeout advances)
 
     // ---- helpers ----
     TxnId new_txn() noexcept {

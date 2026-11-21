@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "byoio/core/transport_address.hpp"
@@ -729,4 +730,60 @@ TEST_CASE("cancel() flushes queued candidates, requests and datagrams") {
     CHECK(!gath.poll_read().has_value());
     CHECK(!gath.poll_write().has_value());
     CHECK(!gath.poll_event().has_value());
+}
+
+// v0.6 value clocks: moving a CandidateGatherer must be safe. The v0.4/v0.5
+// design handed &gather_now_ to the embedded STUN/TURN machines; moving the
+// gatherer left them pointing into the dead original (ASan heap-use-after-
+// free on the first 401-driven reissue).
+TEST_CASE("a moved CandidateGatherer stays functional (no dangling clock)") {
+    const auto iface = v4(10, 0, 0, 5, 5000);
+    const auto stun_server = v4(198, 51, 100, 1, 3478);
+    GatherConfig cfg;
+    cfg.stun_servers = {StunServerConfig{stun_server}};
+    CandidateGatherer<> moved{[&] {
+        CandidateGatherer<> original{cfg};
+        CHECK(original.handle_write(start_gathering()));
+        (void)original.poll_event();
+        CHECK(original.handle_write(supply_interfaces({InterfaceAddress{iface}})));
+        (void)original.poll_read();  // host candidate
+        // Move-construct; `original` is destroyed at this scope's exit while
+        // the moved-to object must stay fully functional.
+        return CandidateGatherer<>{std::move(original)};
+    }()};
+
+    auto out = moved.poll_write();
+    REQUIRE(out.has_value());
+    const auto srflx_addr = v4(203, 0, 113, 9, 40000);
+    CHECK(moved.handle_read(GatherInboundDatagram{
+        iface, stun_server, make_binding_success(stun_txn_of(to_span(out->bytes)), srflx_addr)}));
+    auto ev = moved.poll_read();
+    REQUIRE(ev.has_value());
+    CHECK(ev->kind == GatheredCandidate::Kind::Candidate);
+    CHECK(ev->candidate.type == CandidateType::ServerReflexive);
+}
+
+// P1-3: the gatherer's clock is seeded at construction, so the first
+// retransmission deadline is in the future, not the epoch (one early
+// duplicate request, or an instant give-up under max_total_time).
+TEST_CASE("gatherer requests are armed on the construction-time clock") {
+    const auto iface = v4(10, 0, 0, 5, 5000);
+    const auto stun_server = v4(198, 51, 100, 1, 3478);
+    GatherConfig cfg;
+    cfg.stun_servers = {StunServerConfig{stun_server}};
+    cfg.retx_policy = RetxPolicy{.rto = std::chrono::seconds(1)};
+    CandidateGatherer<> gath{cfg};
+    const auto construction = byoio::stun::Clock::now();
+    CHECK(gath.handle_write(start_gathering()));
+    (void)gath.poll_event();
+    CHECK(gath.handle_write(supply_interfaces({InterfaceAddress{iface}})));
+    (void)gath.poll_read();
+
+    // The first retransmission sits ~one RTO after arming (which happened
+    // at/after construction), not at the epoch.
+    auto out = gath.poll_write();
+    REQUIRE(out.has_value());
+    const auto deadline = gath.poll_timeout();
+    REQUIRE(deadline.has_value());
+    CHECK(*deadline >= construction);
 }

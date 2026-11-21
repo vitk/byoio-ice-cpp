@@ -416,7 +416,7 @@ byoio::stun::StunClientTransaction<> client;
 byoio::stun::StunClientCmd cmd;
 cmd.server = server_addr;
 cmd.fingerprint = true;
-// run_blocking_client() resyncs the injectable clock and calls
+// run_blocking_client() resyncs the machine's value clock and calls
 // client.handle_write(cmd) itself (in that order, so the first request's
 // retransmit timer is armed from a fresh clock), then drains
 // client.poll_write() -> sendto(server), waits for a response ->

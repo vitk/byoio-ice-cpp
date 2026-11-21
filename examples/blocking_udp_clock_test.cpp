@@ -37,25 +37,59 @@ int main() {
         // stale relative to the real clock at the moment this transaction
         // starts (run_blocking_client has not run yet, so nothing has
         // resynced it since process start / the last use).
-        StunClientTransaction<>::default_now() = Clock::now() - std::chrono::seconds(10);
+        client.set_now(Clock::now() - std::chrono::seconds(10));
 
         StunClientCmd cmd;
         cmd.server = unreachable;
 
+        // Fast policy so the wire behavior is assertable in bounded time:
+        // with a 60ms RTO and a 50ms run only the initial request may be
+        // sent. A stale clock would fire retransmissions immediately and
+        // put several datagrams on the wire (the pre-v0.6 failure mode).
+        const RetxPolicy fast{.rto = std::chrono::milliseconds(60),
+                              .max_retrans = 2,
+                              .backoff_factor = 1.0,
+                              .final_wait_multiplier = 1.0};
+        StunClientTransaction<> timed{StunClientCmd{}, fast};
+        timed.set_now(Clock::now() - std::chrono::seconds(10));
+        StunClientCmd timed_cmd;
+        timed_cmd.server = unreachable;
+
+        int sent = 0;
         const auto before = Clock::now();
         const auto deadline = before + std::chrono::milliseconds(50);
-        (void)run_blocking_client(client, sock, unreachable, std::move(cmd), deadline);
-
-        // The retransmission deadline must have been computed from a
-        // resynced (current) clock, not the 10s-stale one -- i.e. it must
-        // not be in the past relative to when this call started.
-        auto pt = client.poll_timeout();
-        if (!pt) return fail("expected an active retransmission timer");
-        if (*pt < before) {
-            return fail("initial retransmit deadline is stale (already in the past)");
+        {
+            // Wrap the socket to count actual sendto() calls.
+            struct CountingSocket : UdpSocket {
+                int* count;
+                CountingSocket(int* c) : count(c) {}
+                void sendto(const TransportAddress& to, ByteSpan data) {
+                    ++*count;
+                    UdpSocket::sendto(to, data);
+                }
+            };
+            CountingSocket csock{&sent};
+            csock.open(Family::IPv4);
+            csock.bind(TransportAddress::ipv4({127, 0, 0, 1}, 0));
+            (void)run_blocking_client(timed, csock, unreachable, std::move(timed_cmd), deadline);
         }
 
-        std::printf("blocking-udp-clock-test PASS\n");
+        // Deadline math: arming at `before`, RTO 60ms > the 50ms budget, so
+        // exactly one datagram (the initial request) is legitimate.
+        if (sent == 0) {
+            return fail("no datagram sent at all (initial request missing)");
+        }
+        if (sent != 1) {
+            std::printf("expected exactly 1 datagram in 50ms with 60ms RTO, got %d\n", sent);
+            return fail("stale-clock retransmission burst");
+        }
+        auto pt = timed.poll_timeout();
+        if (!pt) return fail("expected an active retransmission timer");
+        if (*pt < before) {
+            return fail("retransmit deadline is stale (already in the past)");
+        }
+
+        std::printf("blocking-udp-clock-test PASS (1 datagram in 50ms window)\n");
         return 0;
     } catch (const std::exception& e) {
         return fail(e.what());

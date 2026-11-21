@@ -142,7 +142,7 @@ void run_blocking_turn_server(UdpSocket& listen, TurnServerAgent<>& agent, Relay
         while (auto o = agent.poll_write()) listen.sendto(o->to, to_span(o->bytes));
     };
     while (!stop.load(std::memory_order_relaxed) && Clock::now() < deadline) {
-        TurnServerAgent<>::default_now() = Clock::now();
+        agent.set_now(Clock::now());
         std::vector<pollfd> pfds;
         pollfd lp{};
         lp.fd = listen.fd();
@@ -188,7 +188,7 @@ void run_blocking_turn_server(UdpSocket& listen, TurnServerAgent<>& agent, Relay
                 break;
             }
         }
-        TurnServerAgent<>::default_now() = Clock::now();
+        agent.set_now(Clock::now());
         (void)agent.handle_timeout(Clock::now());
         drain();
     }
@@ -245,12 +245,12 @@ bool pump(TurnClient<>& tc, UdpSocket& csock, UdpSocket& psock, TransportAddress
         return false;
     };
 
-    TurnClient<>::default_now() = Clock::now();
+    tc.set_now(Clock::now());
     drain_write(tc, csock, server);
     if (drain_events()) return true;
 
     while (Clock::now() < deadline) {
-        TurnClient<>::default_now() = Clock::now();
+        tc.set_now(Clock::now());
         tc.handle_timeout(Clock::now());
         drain_write(tc, csock, server);
         if (drain_events()) return true;

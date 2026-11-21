@@ -134,6 +134,7 @@ jobs:
       - name: Configure
         run: >
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBYOIO_BUILD_ASIO_TESTS=ON
+          -DBYOIO_BUILD_ASIO_EXAMPLES=ON
       - name: Build
         run: cmake --build build -j 4
       - name: Test

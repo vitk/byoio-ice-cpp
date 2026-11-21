@@ -41,7 +41,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     static bool started = false;
     if (!started) {
         started = true;
-        StunClientTransaction<byoio::crypto::OpenSSLCrypto>::default_now() = TimePoint{};
+        txn.set_now(TimePoint{});
         (void)txn.handle_write(make_cmd());
     }
 
@@ -62,9 +62,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             ms = (ms << 8) | payload[i];
         }
         ms %= 10'000;
-        auto& now = StunClientTransaction<byoio::crypto::OpenSSLCrypto>::default_now();
-        now += std::chrono::milliseconds(ms);
-        (void)txn.handle_timeout(now);
+        txn.set_now(txn.now() + std::chrono::milliseconds(ms));
+        (void)txn.handle_timeout(txn.now());
     }
 
     // Drain everything; a terminal event ends one transaction and the next

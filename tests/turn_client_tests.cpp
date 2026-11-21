@@ -71,16 +71,22 @@ TransportAddress server = TransportAddress::ipv4({198, 51, 100, 1}, 3478);
 const Client::Credentials creds{"alice", "example.org", "secret", ""};
 
 // Test access to the injectable clock.
+namespace {
+TimePoint test_now{};
+}
+
 struct TurnClientTestAccess {
-    static void set_now(TimePoint t) { Client::default_now() = t; }
-    static TimePoint get_now() { return Client::default_now(); }
+    static void set_now(TimePoint t) { test_now = t; }
+    static TimePoint get_now() { return test_now; }
 };
 
 // Drive the sans-IO machine: push a command, drain outbound, optionally deliver
 // a canned server response, advance the fake clock, drain results.
 struct Harness {
     Client tc;
-    explicit Harness(RetxPolicy rp = kDefaultRetxPolicy) : tc(server, creds, rp) {}
+    explicit Harness(RetxPolicy rp = kDefaultRetxPolicy) : tc(server, creds, rp) {
+        tc.set_now(test_now);
+    }
 
     void send(TurnClientCmd cmd) { (void)tc.handle_write(std::move(cmd)); }
 
@@ -98,9 +104,8 @@ struct Harness {
     std::optional<TurnClientEvent> poll_event() { return tc.poll_event(); }
 
     void advance(Duration d) {
-        auto& now = Client::default_now();
-        now += d;
-        (void)tc.handle_timeout(now);
+        test_now += d;
+        (void)tc.handle_timeout(test_now);
     }
 
     void deliver(Bytes bytes) {
@@ -1027,9 +1032,9 @@ TEST_SUITE("TurnClient sans-IO: SHA256 HMAC uses the MD5-derived key (no negotia
     using RealClient = TurnClient<byoio::crypto::OpenSSLCrypto>;
 
     TEST_CASE("a response signed with HMAC-SHA256 over the MD5 ha1 is accepted") {
-        RealClient::default_now() = TimePoint{};
         RealClient::Credentials realCreds{"alice", "example.org", "secret", ""};
         RealClient tc{server, realCreds};
+        tc.set_now(TimePoint{});
         (void)tc.handle_write(make_cmd(TurnClientCmd::Kind::Allocate));
         auto out = tc.poll_write();
         REQUIRE(out.has_value());
@@ -1059,9 +1064,9 @@ TEST_SUITE("TurnClient sans-IO: SHA256 HMAC uses the MD5-derived key (no negotia
     }
 
     TEST_CASE("a response signed with HMAC-SHA256 over the wrong key is rejected") {
-        RealClient::default_now() = TimePoint{};
         RealClient::Credentials realCreds{"alice", "example.org", "secret", ""};
         RealClient tc{server, realCreds};
+        tc.set_now(TimePoint{});
         (void)tc.handle_write(make_cmd(TurnClientCmd::Kind::Allocate));
         auto out = tc.poll_write();
         REQUIRE(out.has_value());
@@ -1089,8 +1094,8 @@ TEST_SUITE("TurnClient sans-IO: SHA256 HMAC uses the MD5-derived key (no negotia
 
 TEST_CASE("reliable transport immediately rejects unauthenticated responses except unsigned 400") {
     for (bool unsigned_400 : {false, true}) {
-        Client::default_now() = TimePoint{};
         Client client(server, creds, ReliableTransport{std::chrono::seconds(1)});
+        client.set_now(TimePoint{});
         REQUIRE(client.handle_write(make_cmd(TurnClientCmd::Kind::Allocate)));
         auto initial = client.poll_write();
         REQUIRE(initial);
@@ -1120,8 +1125,8 @@ TEST_CASE("reliable transport immediately rejects unauthenticated responses exce
 }
 
 TEST_CASE("reliable connection failure fails all requests and invalidates allocation") {
-    Client::default_now() = TimePoint{};
     Client client(server, {"alice", "example.org", "secret", "nonce123"}, ReliableTransport{});
+    client.set_now(TimePoint{});
     REQUIRE(client.handle_write(make_cmd(TurnClientCmd::Kind::Allocate)));
     auto request = client.poll_write();
     REQUIRE(request);
@@ -1184,7 +1189,6 @@ TEST_CASE("TURN challenges cannot indefinitely restart a pending request") {
 
 TEST_CASE("TURN verifies integrity when a 438 challenge supplies it") {
     using RealClient = TurnClient<byoio::crypto::OpenSSLCrypto>;
-    RealClient::default_now() = TimePoint{};
     RealClient client(server, {"alice", "example.org", "secret", ""});
     REQUIRE(client.handle_write(make_cmd(TurnClientCmd::Kind::Allocate)));
     auto first = client.poll_write();
@@ -1213,7 +1217,6 @@ TEST_CASE("TURN verifies integrity when a 438 challenge supplies it") {
 
 TEST_CASE("one TURN challenge cannot change another transaction's verification key") {
     using RealClient = TurnClient<byoio::crypto::OpenSSLCrypto>;
-    RealClient::default_now() = TimePoint{};
     RealClient client(server, {"alice", "example.org", "secret", "nonce0"});
     byoio::crypto::OpenSSLCrypto crypto;
     const auto old_key = long_term_key_md5("alice", "example.org", "secret", crypto);
@@ -1248,6 +1251,7 @@ TEST_CASE("one TURN challenge cannot change another transaction's verification k
 namespace {
 void allocate_for_expiry(Harness& h) {
     TurnClientTestAccess::set_now(TimePoint{});
+    h.tc.set_now(TimePoint{});
     allocate_ok(h, 2400);
 }
 void bind_for_expiry(Harness& h, TransportAddress peer, std::uint16_t channel) {
@@ -1291,10 +1295,11 @@ TEST_CASE("TURN channels reject unbound or expired sends and ignore expired inbo
     bind_for_expiry(h, peer, 0x4100);
     // A late adapter drive must not permit use beyond the channel deadline.
     TurnClientTestAccess::set_now(TimePoint{} + std::chrono::seconds(600));
+    h.tc.set_now(TimePoint{} + std::chrono::seconds(600));
     CHECK(!h.tc.handle_write(make_cmd(TurnClientCmd::Kind::SendDataChannel, peer, 0x4100)));
     h.deliver(make_channel_data(0x4100, from_hex("01")));
     CHECK(!h.poll_event().has_value());
-    REQUIRE(h.tc.handle_timeout(Client::default_now()));
+    REQUIRE(h.tc.handle_timeout(TurnClientTestAccess::get_now()));
     unsigned channel_events = 0;
     while (auto event = h.poll_event()) {
         if (event->kind == TurnClientEvent::Kind::ChannelExpired) {
@@ -1305,7 +1310,7 @@ TEST_CASE("TURN channels reject unbound or expired sends and ignore expired inbo
     }
     CHECK(channel_events == 1);
     CHECK(!h.tc.poll_write().has_value());  // expired resources aren't refreshed
-    REQUIRE(h.tc.handle_timeout(Client::default_now()));
+    REQUIRE(h.tc.handle_timeout(TurnClientTestAccess::get_now()));
     CHECK(!h.poll_event().has_value());
     bind_for_expiry(h, peer, 0x4100);
     CHECK(h.tc.handle_write(make_cmd(TurnClientCmd::Kind::SendDataChannel, peer, 0x4100)));
@@ -1317,6 +1322,7 @@ TEST_CASE("TURN permission refresh on another port extends the same IP-wide expi
     const auto peer = TransportAddress::ipv4({203, 0, 113, 1}, 9000);
     bind_for_expiry(h, peer, 0x4100);
     TurnClientTestAccess::set_now(TimePoint{} + std::chrono::seconds(200));
+    h.tc.set_now(TimePoint{} + std::chrono::seconds(200));
     auto other_port = peer;
     other_port.port = 9001;
     bind_for_expiry(h, other_port, 0x4101);

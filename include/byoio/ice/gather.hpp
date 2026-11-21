@@ -367,7 +367,7 @@ private:
                 const Key key{i, s};
                 byoio::stun::StunClientCmd cmd;
                 cmd.server = cfg_.stun_servers[s].address;
-                StunTxn txn{byoio::stun::StunClientCmd{}, cfg_.retx_policy, &gather_now_};
+                StunTxn txn{byoio::stun::StunClientCmd{}, cfg_.retx_policy, gather_now_};
                 (void)txn.handle_write(cmd);
                 stun_checks_.emplace(key, std::move(txn));
                 drain_stun(key);
@@ -382,7 +382,7 @@ private:
                 const auto& server = cfg_.turn_servers[s];
                 typename TurnClientT::Credentials creds{server.username, /*realm=*/"",
                                                         server.password, /*nonce=*/""};
-                TurnClientT client{server.address, creds, cfg_.retx_policy, &gather_now_};
+                TurnClientT client{server.address, creds, cfg_.retx_policy, gather_now_};
                 byoio::turn::TurnClientCmd cmd;
                 cmd.kind = byoio::turn::TurnClientCmd::Kind::Allocate;
                 (void)client.handle_write(cmd);
@@ -485,7 +485,8 @@ private:
     FoundationTable foundations_;
     std::vector<TransportAddress> interfaces_;  // post-filter interfaces, index-stable
     // Gatherer-owned clock pushed into the embedded STUN/TURN machines.
-    TimePoint gather_now_{};
+    TimePoint gather_now_{byoio::stun::Clock::now()};  // seeded: arming before the first
+                                                       // handle_timeout is on the real clock
     std::map<Key, StunTxn> stun_checks_;
     std::map<Key, TurnClientT> turn_allocs_;
     std::set<Key> stun_finished_;

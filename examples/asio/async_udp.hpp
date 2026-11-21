@@ -38,7 +38,7 @@ inline unsigned short port(const char* text) {
 }
 
 // Example adapter, not installed library API. All calls and completions must run
-// on the same io_context thread: Machine::now() is shared between instances.
+// with the v0.6 value-clock model, each machine tracks its own time.
 template <class Machine>
 class AsyncUdp : public std::enable_shared_from_this<AsyncUdp<Machine>> {
 public:
@@ -62,7 +62,7 @@ public:
     void write(typename Machine::win_type cmd, udp::endpoint peer) {
         if (stopped_) return;
         peer_ = peer;
-        Machine::now() = byoio::stun::Clock::now();
+        machine_.set_now(byoio::stun::Clock::now());
         auto r = machine_.handle_write(std::move(cmd));
         if (!r) {
             fail(r.error().message.value_or("protocol write failed"));
@@ -120,7 +120,7 @@ private:
                     self->receive();
                     return;
                 }
-                Machine::now() = byoio::stun::Clock::now();
+                self->machine_.set_now(byoio::stun::Clock::now());
                 auto r = self->machine_.handle_read(
                     {address(self->source_),
                      byoio::core::Bytes(self->input_.begin(), self->input_.begin() + size)});
@@ -159,13 +159,7 @@ private:
             timer_.async_wait([self = this->shared_from_this(), generation](auto ec) {
                 if (ec || self->stopped_ || generation != self->generation_) return;
                 const auto now = byoio::stun::Clock::now();
-                // Clients expose the clock as default_now() (their now() is
-                // a per-instance member); servers still use a plain static.
-                if constexpr (requires { Machine::default_now(); }) {
-                    Machine::default_now() = now;
-                } else {
-                    Machine::now() = now;
-                }
+                self->machine_.set_now(now);
                 auto r = self->machine_.handle_timeout(now);
                 if (!r) {
                     self->fail(r.error().message.value_or("protocol timeout failed"));

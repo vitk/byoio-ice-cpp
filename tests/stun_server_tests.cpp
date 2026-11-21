@@ -64,9 +64,12 @@ static_assert(byoio::crypto::CryptoProvider<StubCrypto>);
 
 using Server = StunServerAgent<StubCrypto>;
 
-// Injectable clock.
+// Injectable clock: file-scope time; Harness seeds each instance.
+namespace {
+TimePoint test_now{};
+}
 struct TestAccess {
-    static void set_now(TimePoint t) { Server::default_now() = t; }
+    static void set_now(TimePoint t) { test_now = t; }
 };
 
 const TransportAddress client = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
@@ -75,7 +78,7 @@ const TransportAddress client = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
 // advance the fake clock for cache expiry.
 struct Harness {
     Server agent;
-    Harness() : agent() {}
+    Harness() : agent() { agent.set_now(test_now); }
 
     void deliver(TransportAddress from, Bytes bytes) {
         ServerDatagram dg{from, std::move(bytes)};
@@ -89,8 +92,8 @@ struct Harness {
     }
 
     void advance(Duration d) {
-        Server::default_now() += d;
-        (void)agent.handle_timeout(Server::default_now());
+        test_now += d;
+        (void)agent.handle_timeout(test_now);
     }
 };
 
@@ -142,7 +145,9 @@ std::string issued_nonce(Agent& agent, TransportAddress source) {
 using RealServer = StunServerAgent<byoio::crypto::OpenSSLCrypto>;
 
 struct RealTestAccess {
-    static void set_now(TimePoint t) { RealServer::default_now() = t; }
+    // Servers have per-instance clocks; construct then set_now(t). Kept for
+    // call-shape compatibility: a no-op that documents the migration.
+    static void set_now(TimePoint) {}
 };
 
 // Credential policy: returns ha1 = MD5("alice:example.org:secret") for alice.
@@ -414,9 +419,9 @@ TEST_SUITE("StunServerAgent: transaction cache expiry") {
 
 TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
     TEST_CASE("Authed request + creds set -> response carries MESSAGE-INTEGRITY") {
-        RealTestAccess::set_now(TimePoint{});
         TestCreds creds;
         RealServer agent{&creds};
+        agent.set_now(TimePoint{});
         TxnId txn{};
         txn[0] = std::byte{0x01};
         const auto req = make_authed_binding_request(txn, "alice", "example.org", "secret",
@@ -437,8 +442,8 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
     }
 
     TEST_CASE("Authed request + no creds -> response has no MESSAGE-INTEGRITY") {
-        RealTestAccess::set_now(TimePoint{});
         RealServer agent;  // no credential policy
+        agent.set_now(TimePoint{});
         TxnId txn{};
         txn[0] = std::byte{0x02};
         const auto req =
@@ -453,9 +458,9 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
     }
 
     TEST_CASE("Unauthed request + creds set -> 401 Unauthenticated with REALM + NONCE") {
-        RealTestAccess::set_now(TimePoint{});
         TestCreds creds;
         RealServer agent{&creds};
+        agent.set_now(TimePoint{});
         TxnId txn{};
         txn[0] = std::byte{0x03};
         (void)agent.handle_read({client, make_binding_request(txn)});
@@ -484,9 +489,9 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
     }
 
     TEST_CASE("Authed request with unknown user -> 401 Unauthenticated") {
-        RealTestAccess::set_now(TimePoint{});
         TestCreds creds;
         RealServer agent{&creds};
+        agent.set_now(TimePoint{});
         TxnId txn{};
         txn[0] = std::byte{0x04};
         const auto req = make_authed_binding_request(txn, "bob", "example.org", "secret",
@@ -511,9 +516,9 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
     }
 
     TEST_CASE("Authed request with wrong MESSAGE-INTEGRITY -> 401 Unauthenticated") {
-        RealTestAccess::set_now(TimePoint{});
         TestCreds creds;
         RealServer agent{&creds};
+        agent.set_now(TimePoint{});
         TxnId txn{};
         txn[0] = std::byte{0x05};
         // Signed with the wrong password -> verify_message_integrity fails even
@@ -541,9 +546,9 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
     TEST_CASE(
         "SHA256-only authed request -> accepted; response always signed with SHA1 (no "
         "negotiation)") {
-        RealTestAccess::set_now(TimePoint{});
         TestCredsSha256 creds;
         RealServer agent{&creds};
+        agent.set_now(TimePoint{});
         TxnId txn{};
         txn[0] = std::byte{0x07};
         const auto req = make_sha256_authed_binding_request(txn, "alice", "example.org", "secret",
@@ -568,9 +573,9 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
     }
 
     TEST_CASE("Dual-integrity (SHA1 + SHA256) authed request -> verified via SHA256, signed SHA1") {
-        RealTestAccess::set_now(TimePoint{});
         TestCredsSha256 creds;
         RealServer agent{&creds};
+        agent.set_now(TimePoint{});
         TxnId txn{};
         txn[0] = std::byte{0x08};
         const auto req = make_dual_integrity_binding_request(txn, "alice", "example.org", "secret",
@@ -590,9 +595,9 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
     }
 
     TEST_CASE("Request with MESSAGE-INTEGRITY but missing REALM/NONCE -> 400 Bad Request") {
-        RealTestAccess::set_now(TimePoint{});
         TestCreds creds;
         RealServer agent{&creds};
+        agent.set_now(TimePoint{});
         TxnId txn{};
         txn[0] = std::byte{0x06};
 
@@ -626,9 +631,9 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
 }
 
 TEST_CASE("issued nonces fit the RFC 8489 §14.10 length budget and round-trip") {
-    RealTestAccess::set_now(TimePoint{});
     TestCreds creds;
     RealServer agent{&creds};
+    agent.set_now(TimePoint{});
     const auto nonce = issued_nonce(agent, client);
     // §14.10: "The NONCE attribute MUST be fewer than 128 characters."
     // Regression: the hex encoding produced 149.
@@ -637,9 +642,9 @@ TEST_CASE("issued nonces fit the RFC 8489 §14.10 length budget and round-trip")
 }
 
 TEST_CASE("long-term server rejects expired, tampered and cross-source nonces") {
-    RealTestAccess::set_now(TimePoint{});
     TestCreds creds;
     RealServer agent{&creds};
+    agent.set_now(TimePoint{});
     auto nonce = issued_nonce(agent, client);
     TransportAddress source = client;
     SUBCASE("source address changes") {
@@ -649,7 +654,7 @@ TEST_CASE("long-term server rejects expired, tampered and cross-source nonces") 
         ++source.port;
     }
     SUBCASE("nonce expires") {
-        RealTestAccess::set_now(TimePoint{} + std::chrono::hours(1));
+        agent.set_now(TimePoint{} + std::chrono::hours(1));
     }
     SUBCASE("nonce MAC tampered") {
         // Corrupt a mid-nonce character: with base64url the *last* character
@@ -704,8 +709,8 @@ TEST_CASE("STUN challenge and key selection use the configured realm") {
             return long_term_key_md5(user, realm, "secret", byoio::crypto::OpenSSLCrypto{});
         }
     } policy;
-    RealTestAccess::set_now(TimePoint{});
     RealServer agent(&policy, "configured.realm");
+    agent.set_now(TimePoint{});
     auto nonce = issued_nonce(agent, client);
     REQUIRE(agent.handle_read(
         {client, make_authed_binding_request(random_txn_id(), "alice", "attacker.realm", "secret",
@@ -737,8 +742,7 @@ TEST_CASE("long-term Binding performs a real anonymous challenge then authentica
     RealServer binding(&credentials);
     using Transaction = StunClientTransaction<byoio::crypto::OpenSSLCrypto>;
     Transaction transaction;
-    RealServer::default_now() = TimePoint{};
-    Transaction::default_now() = TimePoint{};
+
     const auto endpoint = TransportAddress::ipv4({198, 51, 100, 1}, 3478);
     StunClientCmd command;
     command.server = endpoint;
@@ -790,9 +794,9 @@ TEST_CASE(
     // agent checks for unknown attributes" -- the 420 scan runs after auth.
     // Regression: the old order handed a free 420 oracle to unsigned
     // requests.
-    RealTestAccess::set_now(TimePoint{});
     TestCreds creds;
     RealServer agent{&creds};
+    agent.set_now(TimePoint{});
     TxnId txn{};
     txn[0] = std::byte{0xEE};
     REQUIRE(agent.handle_read({client, make_binding_request_unknown_attr(txn, 0x001F)}));

@@ -49,9 +49,13 @@ static_assert(byoio::crypto::CryptoProvider<StubCrypto>);
 using Client = StunClientTransaction<StubCrypto>;
 static_assert(Protocol<Client, RawDatagram, StunClientCmd, std::monostate>);
 
-// Injectable clock.
+// Injectable clock: a file-scope time the Harness seeds each instance
+// from (per-instance value clocks since v0.6; no process-wide static).
+namespace {
+TimePoint test_now{};
+}
 struct TestAccess {
-    static void set_now(TimePoint t) { Client::default_now() = t; }
+    static void set_now(TimePoint t) { test_now = t; }
 };
 
 const TransportAddress server = TransportAddress::ipv4({198, 51, 100, 1}, 3478);
@@ -62,6 +66,7 @@ struct Harness {
     Client tc;
     explicit Harness(StunClientCmd cmd = {}, RetxPolicy rp = kDefaultRetxPolicy)
         : tc(StunClientCmd{}, rp) {
+        tc.set_now(test_now);
         // Move `cmd` exactly once: the ctor only stores an (empty) cmd; handle_write
         // sets the real command and sends.  (Moving cmd into the ctor AND into
         // handle_write was a use-after-move, previously masked because
@@ -83,8 +88,8 @@ struct Harness {
     std::optional<StunClientEvent> poll_event() { return tc.poll_event(); }
 
     void advance(Duration d) {
-        Client::default_now() += d;
-        (void)tc.handle_timeout(Client::default_now());
+        test_now += d;
+        (void)tc.handle_timeout(test_now);
     }
 };
 
@@ -348,8 +353,8 @@ TEST_SUITE("StunClientTransaction: SHA256 HMAC uses the MD5-derived key (no nego
     using RealClient = StunClientTransaction<byoio::crypto::OpenSSLCrypto>;
 
     TEST_CASE("a response signed with HMAC-SHA256 over the MD5 ha1 is accepted") {
-        RealClient::default_now() = TimePoint{};
         RealClient tc;
+        tc.set_now(TimePoint{});
         (void)tc.handle_write(make_cmd("alice", "secret"));
         auto out = tc.poll_write();
         REQUIRE(out.has_value());
@@ -378,8 +383,8 @@ TEST_SUITE("StunClientTransaction: SHA256 HMAC uses the MD5-derived key (no nego
     }
 
     TEST_CASE("a response signed with HMAC-SHA256 over the wrong key is rejected") {
-        RealClient::default_now() = TimePoint{};
         RealClient tc;
+        tc.set_now(TimePoint{});
         (void)tc.handle_write(make_cmd("alice", "secret"));
         auto out = tc.poll_write();
         REQUIRE(out.has_value());
@@ -605,6 +610,7 @@ TEST_CASE("default Binding transaction fails at the RFC UDP deadline") {
     for (const int milliseconds : {500, 1500, 3500, 7500, 15500, 31500}) {
         const auto now = TimePoint{} + std::chrono::milliseconds(milliseconds);
         TestAccess::set_now(now);
+        h.tc.set_now(now);
         REQUIRE(h.tc.handle_timeout(now));
         CHECK(h.tc.poll_write().has_value());
         CHECK_FALSE(h.poll_event());
@@ -669,8 +675,8 @@ TEST_CASE("a completed transaction ignores duplicate terminal responses and time
 
 TEST_CASE("signed nonce challenges are verified while unsigned renewal remains supported") {
     using RealClient = StunClientTransaction<byoio::crypto::OpenSSLCrypto>;
-    RealClient::default_now() = TimePoint{};
     RealClient client;
+    client.set_now(TimePoint{});
     REQUIRE(client.handle_write(make_cmd("alice", "secret")));
     auto first = client.poll_write();
     REQUIRE(first);

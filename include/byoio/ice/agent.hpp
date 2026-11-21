@@ -582,7 +582,7 @@ private:
                                     Retired{checklist_generation_, idx, p.local.base,
                                             p.remote.address, std::move(prev->second)});
         }
-        CheckTxn txn{cfg_.retx_policy, &agent_now_};
+        CheckTxn txn{cfg_.retx_policy, agent_now_};
         (void)txn.handle_write(cmd);
         if (pending_nomination_.count(idx) != 0) pending_nom_txn_[idx] = txn.txn_id();
         active_checks_[idx] = std::move(txn);
@@ -910,7 +910,7 @@ private:
         cmd.tiebreaker = cfg_.tiebreaker;
         cmd.use_candidate = false;
 
-        CheckTxn txn{RetxPolicy{.max_retrans = 0, .final_wait_multiplier = 1.0}, &agent_now_};
+        CheckTxn txn{RetxPolicy{.max_retrans = 0, .final_wait_multiplier = 1.0}, agent_now_};
         (void)txn.handle_write(cmd);
         consent_checks_[component] = std::move(txn);
         drain_consent_transaction(component);

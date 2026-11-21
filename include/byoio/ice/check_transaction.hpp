@@ -106,8 +106,9 @@ public:
     using time_type = TimePoint;
 
     CheckClientTransaction() = default;
-    explicit CheckClientTransaction(RetxPolicy rp, TimePoint* shared_now = nullptr)
-        : retx_policy_(rp), retx_(retx_policy_), shared_now_(shared_now) {}
+    explicit CheckClientTransaction(RetxPolicy rp) : retx_policy_(rp), retx_(retx_policy_) {}
+    explicit CheckClientTransaction(RetxPolicy rp, TimePoint now)
+        : retx_policy_(rp), retx_(retx_policy_), now_(now) {}
 
     result<void, Error> handle_write(CheckCmd cmd) {
         cmd_ = std::move(cmd);
@@ -158,6 +159,7 @@ public:
     result<void, Error> handle_event(std::monostate) { return {}; }
 
     result<void, Error> handle_timeout(TimePoint t) {
+        now_ = t;
         if (done_) return {};
         if (retx_.on_timeout(t)) {
             outbound_.push_back(CheckOutbound{encoded_, cmd_.target});
@@ -210,16 +212,15 @@ public:
     // opposite of what the *request* claimed, not a toggle of current role.
     [[nodiscard]] byoio::ice::IceRole request_role() const noexcept { return cmd_.role; }
 
-    // Clock: when a shared_now source was given at construction, this
-    // instance reads the owner's time (per-instance -- two owners on two
-    // threads no longer race on one process-wide mutable); otherwise it
-    // falls back to the process-wide default, which stays public so tests
-    // in another TU can set it without friendship gymnastics.
-    static TimePoint& default_now() {
-        static TimePoint t = Clock::now();
-        return t;
-    }
-    [[nodiscard]] TimePoint now() const { return shared_now_ ? *shared_now_ : default_now(); }
+    // Clock model (v0.6): each instance owns its time *by value*. The
+    // constructor seeds it from Clock::now() (no frozen epoch); every
+    // handle_timeout(t) advances it; set_now() is the explicit hook for
+    // tests and adapters that deliver inputs without a timeout drive.
+    // There are no pointers to owner members (moving the owner is safe)
+    // and no reads of process-wide state after construction.
+    static TimePoint seed_now() { return Clock::now(); }
+    void set_now(TimePoint t) noexcept { now_ = t; }
+    [[nodiscard]] TimePoint now() const noexcept { return now_; }
 
 private:
     void emit(CheckEvent e) { results_.push_back(std::move(e)); }
@@ -280,13 +281,13 @@ private:
     TxnId txn_id_{};
     Bytes encoded_;
     RetxState retx_{retx_policy_};
+    TimePoint now_{seed_now()};  // last-seen time (handle_timeout advances)
     std::deque<CheckOutbound> outbound_;
     std::deque<CheckEvent> results_;
     bool done_ = false;
     // RFC 8489 §9.2.5: set when a response failed integrity verification;
     // the terminal timeout reports the violation instead of a plain timeout.
     bool saw_integrity_violation_ = false;
-    TimePoint* shared_now_ = nullptr;  // owner-supplied clock, if any
     CP crypto_{};
 };
 

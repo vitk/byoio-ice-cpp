@@ -186,9 +186,13 @@ public:
     };
 
     TurnClient(TransportAddress server, Credentials creds,
-               byoio::stun::RetxPolicy retx = byoio::stun::kDefaultRetxPolicy,
-               TimePoint* shared_now = nullptr)
-        : server_(server), creds_(std::move(creds)), retx_(retx), shared_now_(shared_now) {}
+               byoio::stun::RetxPolicy retx = byoio::stun::kDefaultRetxPolicy)
+        : server_(server), creds_(std::move(creds)), retx_(retx) {}
+    TurnClient(TransportAddress server, Credentials creds, byoio::stun::RetxPolicy retx,
+               TimePoint now)
+        : server_(server), creds_(std::move(creds)), retx_(retx) {
+        now_ = now;
+    }
     TurnClient(TransportAddress server, Credentials creds, ReliableTransport transport)
         : TurnClient(server, std::move(creds),
                      byoio::stun::RetxPolicy{transport.timeout, 0, 1.0, {}, 1.0}) {
@@ -253,6 +257,7 @@ public:
     }
 
     result<void, Error> handle_timeout(TimePoint now) {
+        now_ = now;
         // Fire retransmissions.
         for (auto& [id, pen] : pending_) {
             if (pen.retx.on_timeout(now)) enqueue_outbound(pen.encoded);
@@ -317,16 +322,15 @@ public:
         return std::nullopt;
     }
 
-    // Clock: when a shared_now source was given at construction, this
-    // instance reads the owner's time (per-instance -- two owners on two
-    // threads no longer race on one process-wide mutable); otherwise it
-    // falls back to the process-wide default, which stays public so tests
-    // in another TU can set it without friendship gymnastics.
-    static TimePoint& default_now() {
-        static TimePoint t = Clock::now();
-        return t;
-    }
-    [[nodiscard]] TimePoint now() const { return shared_now_ ? *shared_now_ : default_now(); }
+    // Clock model (v0.6): each instance owns its time *by value*. The
+    // constructor seeds it from Clock::now() (no frozen epoch); every
+    // handle_timeout(t) advances it; set_now() is the explicit hook for
+    // tests and adapters that deliver inputs without a timeout drive.
+    // There are no pointers to owner members (moving the owner is safe)
+    // and no reads of process-wide state after construction.
+    static TimePoint seed_now() { return Clock::now(); }
+    void set_now(TimePoint t) noexcept { now_ = t; }
+    [[nodiscard]] TimePoint now() const noexcept { return now_; }
 
 private:
     // ---- state ----
@@ -1170,7 +1174,7 @@ private:
 
     // ---- crypto backend (injectable; default-constructed) ----
     CP crypto_provider_{};
-    TimePoint* shared_now_ = nullptr;  // owner-supplied clock, if any
+    TimePoint now_{seed_now()};  // last-seen time (handle_timeout advances)
 
     // Permission/channel timing constants (RFC 8656 §9 / §3.5 / §12).
     static constexpr Duration kPermissionLifetime = std::chrono::seconds(300);

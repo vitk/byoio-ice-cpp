@@ -105,9 +105,12 @@ public:
     using time_type = TimePoint;
 
     StunClientTransaction() = default;
-    explicit StunClientTransaction(StunClientCmd cmd, RetxPolicy rp = kDefaultRetxPolicy,
-                                   TimePoint* shared_now = nullptr)
-        : cmd_(std::move(cmd)), retx_policy_(rp), shared_now_(shared_now) {}
+    explicit StunClientTransaction(StunClientCmd cmd, RetxPolicy rp = kDefaultRetxPolicy)
+        : cmd_(std::move(cmd)), retx_policy_(rp) {}
+    explicit StunClientTransaction(StunClientCmd cmd, RetxPolicy rp, TimePoint now)
+        : cmd_(std::move(cmd)), retx_policy_(rp) {
+        now_ = now;
+    }
 
     result<void, Error> handle_read(RawDatagram dg) {
         if (done_) return {};
@@ -163,6 +166,7 @@ public:
     result<void, Error> handle_event(std::monostate) { return {}; }
 
     result<void, Error> handle_timeout(TimePoint now) {
+        now_ = now;
         if (done_) return {};
         if (!done_ && retx_.on_timeout(now)) {
             // Retransmit: re-enqueue the original encoded request.
@@ -218,16 +222,15 @@ public:
     [[nodiscard]] bool done() const noexcept { return done_; }
     [[nodiscard]] TxnId txn_id() const noexcept { return txn_id_; }
 
-    // Clock: when a shared_now source was given at construction, this
-    // instance reads the owner's time (per-instance -- two owners on two
-    // threads no longer race on one process-wide mutable); otherwise it
-    // falls back to the process-wide default, which stays public so tests
-    // in another TU can set it without friendship gymnastics.
-    static TimePoint& default_now() {
-        static TimePoint t = Clock::now();
-        return t;
-    }
-    [[nodiscard]] TimePoint now() const { return shared_now_ ? *shared_now_ : default_now(); }
+    // Clock model (v0.6): each instance owns its time *by value*. The
+    // constructor seeds it from Clock::now() (no frozen epoch); every
+    // handle_timeout(t) advances it; set_now() is the explicit hook for
+    // tests and adapters that deliver inputs without a timeout drive.
+    // There are no pointers to owner members (moving the owner is safe)
+    // and no reads of process-wide state after construction.
+    static TimePoint seed_now() { return Clock::now(); }
+    void set_now(TimePoint t) noexcept { now_ = t; }
+    [[nodiscard]] TimePoint now() const noexcept { return now_; }
 
 private:
     void emit(StunClientEvent e) { results_.push_back(std::move(e)); }
@@ -377,6 +380,7 @@ private:
 
     StunClientCmd cmd_;
     RetxPolicy retx_policy_;
+    TimePoint now_{seed_now()};  // last-seen time (handle_timeout advances)
     TxnId txn_id_{};
     Bytes encoded_;
     std::string request_realm_;
@@ -390,7 +394,6 @@ private:
     // (all responses discarded); the terminal timeout reports the violation
     // instead of a plain timeout.
     bool saw_integrity_violation_ = false;
-    TimePoint* shared_now_ = nullptr;  // owner-supplied clock, if any
     CP crypto_{};
 };
 

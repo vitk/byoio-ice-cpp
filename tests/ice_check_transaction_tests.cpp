@@ -38,15 +38,22 @@ TransportAddress other = TransportAddress::ipv4({198, 51, 100, 8}, 12345);
 using Txn = CheckClientTransaction<OpenSSLCrypto>;
 
 // Test access to the injectable clock, mirroring TurnClientTestAccess.
+namespace {
+TimePoint test_now{};
+}
+
 struct CheckTxnTestAccess {
-    static void set_now(TimePoint t) { Txn::default_now() = t; }
-    static TimePoint get_now() { return Txn::default_now(); }
+    static void set_now(TimePoint t) { test_now = t; }
+    static TimePoint get_now() { return test_now; }
 };
 
 // Drive the sans-IO machine: push a command, drain outbound, optionally
 // deliver a canned peer response, advance the fake clock, drain results.
 struct Harness {
     Txn tx;
+
+    Harness() { tx.set_now(test_now); }
+    explicit Harness(Txn t) : tx{std::move(t)} { tx.set_now(test_now); }
 
     void send(CheckCmd cmd) { (void)tx.handle_write(std::move(cmd)); }
 
@@ -64,9 +71,8 @@ struct Harness {
     std::optional<CheckEvent> poll_event() { return tx.poll_event(); }
 
     void advance(Duration d) {
-        auto& now = Txn::default_now();
-        now += d;
-        (void)tx.handle_timeout(now);
+        test_now += d;
+        (void)tx.handle_timeout(test_now);
     }
 
     void deliver(TransportAddress from, Bytes bytes) {
@@ -99,6 +105,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
     TEST_CASE("success round-trip: request sent, response correlated, mapped address emitted") {
         Harness h;
         CheckTxnTestAccess::set_now(TimePoint{});
+        h.tx.set_now(TimePoint{});
         h.send(make_cmd());
 
         auto out = h.drain_one();
@@ -121,6 +128,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
     TEST_CASE("response from a non-symmetric address is discarded") {
         Harness h;
         CheckTxnTestAccess::set_now(TimePoint{});
+        h.tx.set_now(TimePoint{});
         h.send(make_cmd());
         auto out = h.drain_one();
 
@@ -138,6 +146,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
     TEST_CASE("response with a mismatched transaction id is ignored") {
         Harness h;
         CheckTxnTestAccess::set_now(TimePoint{});
+        h.tx.set_now(TimePoint{});
         h.send(make_cmd());
         (void)h.drain_one();
 
@@ -156,6 +165,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
     TEST_CASE("role conflict (487) response is surfaced distinctly from a generic error") {
         Harness h;
         CheckTxnTestAccess::set_now(TimePoint{});
+        h.tx.set_now(TimePoint{});
         h.send(make_cmd());
         auto out = h.drain_one();
 
@@ -173,6 +183,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
     TEST_CASE("a non-487 error response is a generic Error event") {
         Harness h;
         CheckTxnTestAccess::set_now(TimePoint{});
+        h.tx.set_now(TimePoint{});
         h.send(make_cmd());
         auto out = h.drain_one();
 
@@ -196,6 +207,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
     TEST_CASE("no response before the RTO elapses: retransmits the identical request") {
         Harness h;
         CheckTxnTestAccess::set_now(TimePoint{});
+        h.tx.set_now(TimePoint{});
         h.send(make_cmd());
         auto first = h.drain_one();
 
@@ -212,6 +224,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
                         .final_wait_multiplier = 1.0};
         Harness h{Txn(fast)};
         CheckTxnTestAccess::set_now(TimePoint{});
+        h.tx.set_now(TimePoint{});
         h.send(make_cmd());
         h.drain_outbound();
 
@@ -228,6 +241,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
     TEST_CASE("a datagram delivered after the transaction is already done is ignored") {
         Harness h;
         CheckTxnTestAccess::set_now(TimePoint{});
+        h.tx.set_now(TimePoint{});
         h.send(make_cmd());
         auto out = h.drain_one();
 
@@ -249,6 +263,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
     TEST_CASE("non-STUN garbage and undecodable STUN-shaped bytes are ignored") {
         Harness h;
         CheckTxnTestAccess::set_now(TimePoint{});
+        h.tx.set_now(TimePoint{});
         h.send(make_cmd());
         (void)h.drain_one();
 
@@ -271,6 +286,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
     TEST_CASE("a matching-txn-id message that is neither Success nor Error is ignored") {
         Harness h;
         CheckTxnTestAccess::set_now(TimePoint{});
+        h.tx.set_now(TimePoint{});
         h.send(make_cmd());
         auto out = h.drain_one();
 
@@ -302,6 +318,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
     TEST_CASE("a response with missing or wrong MESSAGE-INTEGRITY is discarded") {
         Harness h;
         CheckTxnTestAccess::set_now(TimePoint{});
+        h.tx.set_now(TimePoint{});
         h.send(make_cmd());
         auto out = h.drain_one();
         const auto txn = txn_of(to_span(out.bytes));
@@ -349,6 +366,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
                               .final_wait_multiplier = 1.0};
         Harness h{Txn(fast)};
         CheckTxnTestAccess::set_now(TimePoint{});
+        h.tx.set_now(TimePoint{});
         h.send(make_cmd());
         auto out = h.drain_one();
         const auto txn = txn_of(to_span(out.bytes));
@@ -378,6 +396,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
     TEST_CASE("close() cancels retransmission and marks the transaction done") {
         Harness h;
         CheckTxnTestAccess::set_now(TimePoint{});
+        h.tx.set_now(TimePoint{});
         h.send(make_cmd());
         (void)h.drain_one();
         CHECK_FALSE(h.tx.done());
@@ -390,6 +409,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
     TEST_CASE("USE-CANDIDATE is set on a nominating check") {
         Harness h;
         CheckTxnTestAccess::set_now(TimePoint{});
+        h.tx.set_now(TimePoint{});
         h.send(make_cmd(remote, /*use_candidate=*/true));
         auto out = h.drain_one();
 
@@ -403,44 +423,40 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
     }
 }
 
-// The per-instance clock (TimePoint* at construction): a transaction bound
-// to an owner-supplied, heavily skewed time source must not disturb a
-// standalone transaction's schedule. Before the injectable clocks, every
-// CheckClientTransaction read one process-wide mutable static -- two agents
-// on two threads raced on it and each write re-armed the other's schedule.
+// The v0.6 value-clock model: each transaction owns its time. A
+// transaction seeded an hour ahead must not disturb a standalone
+// transaction's schedule (the pre-v0.4 single static made agents on two
+// threads race and re-arm each other's schedules).
 TEST_CASE("per-instance clocks isolate transactions from each other's time") {
     const RetxPolicy fast{.rto = std::chrono::milliseconds(10),
                           .max_retrans = 1,
                           .backoff_factor = 1.0,
                           .final_wait_multiplier = 1.0};
-    Txn::default_now() = TimePoint{};
 
-    // Owner "a" runs an hour ahead on its own clock source.
-    TimePoint skewed = TimePoint{} + std::chrono::hours(1);
-    Txn a{fast, &skewed};
+    // Owner "a" runs an hour ahead on its own clock value.
+    const TimePoint skewed = TimePoint{} + std::chrono::hours(1);
+    Txn a{fast, skewed};
     CheckCmd ca = make_cmd();
     ca.peer = IceCredentials{"carol", "carolpwd"};
     (void)a.handle_write(ca);
     REQUIRE(a.poll_write().has_value());
 
-    // Standalone "b" uses the default clock at t0.
-    Txn b{fast};
+    // Standalone "b" starts at the epoch.
+    Txn b{fast, TimePoint{}};
     CheckCmd cb = make_cmd();
     cb.peer = IceCredentials{"dave", "davepwd"};
     (void)b.handle_write(cb);
     REQUIRE(b.poll_write().has_value());
 
-    // b's retransmission fires at t0 + rto on the default timeline, no
-    // matter that a's clock source sits an hour ahead (a was also driven).
+    // b's retransmission fires at t0 + rto on the epoch timeline, no matter
+    // that a's clock sits an hour ahead (a was also driven).
     (void)a.handle_timeout(skewed + std::chrono::milliseconds(10));
-    Txn::default_now() += std::chrono::milliseconds(10);
-    (void)b.handle_timeout(Txn::default_now());
+    (void)b.handle_timeout(TimePoint{} + std::chrono::milliseconds(10));
     CHECK(b.poll_write().has_value());  // b retransmitted on schedule
     CHECK(a.poll_write().has_value());  // a retransmitted on its own skew
 
     // And b's give-up still lands at t0 + 2*rto, not anywhere near a's hour.
-    Txn::default_now() += std::chrono::milliseconds(10);
-    (void)b.handle_timeout(Txn::default_now());
+    (void)b.handle_timeout(TimePoint{} + std::chrono::milliseconds(20));
     const auto done = b.poll_event();
     REQUIRE(done.has_value());
     CHECK(done->kind == CheckEvent::Kind::Timeout);

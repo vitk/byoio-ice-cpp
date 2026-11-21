@@ -62,14 +62,15 @@ using TimePoint = Clock::time_point;
 // `P` that exposes such a clock, without requiring it (the Protocol concept
 // itself does not).
 template <class P>
-concept HasInjectableClock = requires {
-    { P::now() } -> std::same_as<typename P::time_type&>;
-};
+concept HasInstanceClock = requires(P& p) { p.set_now(std::declval<typename P::time_type>()); };
 
+// v0.6 value clocks: sync the machine's own clock to the real one before an
+// input it will arm timers from (its last-seen time may be stale if the
+// adapter gap before this drive exceeded the machine's granularity).
 template <class P>
-void resync_injectable_clock() {
-    if constexpr (HasInjectableClock<P>) {
-        P::now() = Clock::now();
+void resync_instance_clock(P& machine) {
+    if constexpr (HasInstanceClock<P>) {
+        machine.set_now(Clock::now());
     }
 }
 
@@ -156,7 +157,7 @@ inline TransportAddress resolve(std::string_view host, std::uint16_t port, Famil
 class UdpSocket {
 public:
     UdpSocket() = default;
-    ~UdpSocket() { close(); }
+    virtual ~UdpSocket() { close(); }
     UdpSocket(const UdpSocket&) = delete;
     UdpSocket& operator=(const UdpSocket&) = delete;
     UdpSocket(UdpSocket&& o) noexcept : fd_(o.fd_) { o.fd_ = -1; }
@@ -227,7 +228,7 @@ public:
         }
     }
 
-    void sendto(const TransportAddress& to, ByteSpan data) {
+    virtual void sendto(const TransportAddress& to, ByteSpan data) {
         sockaddr_storage ss{};
         const socklen_t len = to_sockaddr(to, ss);
         // A signal delivered mid-send must not kill the loop driver: retry
@@ -291,14 +292,14 @@ std::optional<typename Client::rout_type> run_blocking_client(Client& client, Ud
     };
     auto poll_result = [&]() -> Result { return client.poll_read(); };
 
-    resync_injectable_clock<Client>();
+    resync_instance_clock(client);
     (void)client.handle_write(std::move(cmd));
     drain_write();  // send the initial request
     if (auto r = poll_result()) return r;
 
     while (Clock::now() < deadline) {
         // Fire any due retransmissions with the real clock.
-        resync_injectable_clock<Client>();
+        resync_instance_clock(client);
         client.handle_timeout(Clock::now());
         drain_write();
         if (auto r = poll_result()) return r;
@@ -315,7 +316,7 @@ std::optional<typename Client::rout_type> run_blocking_client(Client& client, Ud
         }
     }
     // Deadline exceeded: flush a final timeout, if any.
-    resync_injectable_clock<Client>();
+    resync_instance_clock(client);
     client.handle_timeout(Clock::now());
     drain_write();
     return poll_result();
@@ -336,7 +337,7 @@ void run_blocking_server(UdpSocket& sock, Server& server, TimePoint deadline,
         }
     };
     while (!stop.load(std::memory_order_relaxed) && Clock::now() < deadline) {
-        resync_injectable_clock<Server>();
+        resync_instance_clock(server);
         TimePoint wake = deadline;
         if (auto pt = server.poll_timeout(); pt && *pt < wake) wake = *pt;
         auto wait = wake - Clock::now();
@@ -347,7 +348,7 @@ void run_blocking_server(UdpSocket& sock, Server& server, TimePoint deadline,
                 drain();
             }
         }
-        resync_injectable_clock<Server>();
+        resync_instance_clock(server);
         server.handle_timeout(Clock::now());
         drain();
     }

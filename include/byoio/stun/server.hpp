@@ -112,9 +112,8 @@ public:
     using time_type = TimePoint;
 
     StunServerAgent() = default;
-    explicit StunServerAgent(CredentialPolicy* creds, std::string realm = "example.org",
-                             TimePoint* shared_now = nullptr)
-        : creds_(creds), default_realm_(std::move(realm)), shared_now_(shared_now) {
+    explicit StunServerAgent(CredentialPolicy* creds, std::string realm = "example.org")
+        : creds_(creds), default_realm_(std::move(realm)) {
         if (default_realm_.empty()) throw std::invalid_argument("empty authentication realm");
     }
 
@@ -143,6 +142,7 @@ public:
     result<void, Error> handle_event(std::monostate) { return {}; }
 
     result<void, Error> handle_timeout(TimePoint now) {
+        now_ = now;
         // Evict expired (source, txn id) cache entries (older than 40s).
         for (auto it = txn_cache_.begin(); it != txn_cache_.end();) {
             if (now >= it->second.expiry) {
@@ -177,18 +177,15 @@ public:
 
     result<void, Error> close() { return {}; }
 
-    // Clock: when a shared_now source was given at construction, this
-    // instance reads the owner's time (per-instance -- two owners on two
-    // threads no longer race on one process-wide mutable, and a generic
-    // adapter following the push/poll contract gets correct deadlines and
-    // nonce validation without externally mutating a static); otherwise it
-    // falls back to the process-wide default, which stays public so tests
-    // in another TU can set it without friendship gymnastics.
-    static TimePoint& default_now() {
-        static TimePoint t = Clock::now();
-        return t;
-    }
-    [[nodiscard]] TimePoint now() const { return shared_now_ ? *shared_now_ : default_now(); }
+    // Clock model (v0.6): each instance owns its time *by value*. The
+    // constructor seeds it from Clock::now() (no frozen epoch); every
+    // handle_timeout(t) advances it; set_now() is the explicit hook for
+    // tests and adapters that deliver inputs without a timeout drive.
+    // There are no pointers to owner members (moving the owner is safe)
+    // and no reads of process-wide state after construction.
+    static TimePoint seed_now() { return Clock::now(); }
+    void set_now(TimePoint t) noexcept { now_ = t; }
+    [[nodiscard]] TimePoint now() const noexcept { return now_; }
 
     // Register a handler for a method (replaces default Binding handler).
     void set_method_handler(
@@ -426,7 +423,6 @@ private:
 
     CredentialPolicy* creds_ = nullptr;
     std::string default_realm_{"example.org"};
-    TimePoint* shared_now_ = nullptr;  // owner-supplied clock, if any
     ServerNonces<CP> nonces_;
     // Keyed by (source, txn id), not txn id alone -- see send_response()/
     // handle_read() for why.
@@ -436,6 +432,7 @@ private:
         handlers_;
     std::deque<ServerOutbound> outbound_;
     CP crypto_{};
+    TimePoint now_{seed_now()};  // last-seen time (handle_timeout advances)
 };
 
 // Compile-time check that the default instantiation satisfies the sans-IO Protocol

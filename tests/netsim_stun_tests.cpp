@@ -51,7 +51,6 @@ std::optional<StunClientEvent> run_binding(SimNetwork& net, StunClientTransactio
     const auto step = std::chrono::milliseconds(20);
     while (net.now() < deadline) {
         net.advance(step);
-        StunClientTransaction<>::default_now() = net.now();
         (void)client.handle_timeout(net.now());
         drain_client_write();
         if (auto ev = client.poll_read()) return ev;
@@ -186,6 +185,7 @@ TEST_SUITE("SimNetwork + STUN: Binding exchange through real NAT configurations 
         cmd.server = server_internal_addr;
         cmd.fingerprint = true;
         StunClientTransaction<> fast_client{StunClientCmd{}, fast};
+        fast_client.set_now(net.now());  // drive the virtual clock, not the seed
         (void)fast_client.handle_write(cmd);
         StunServerAgent<> server;
 

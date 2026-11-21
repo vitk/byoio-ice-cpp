@@ -133,8 +133,8 @@ TEST_CASE("write queue retains tails and bounds storage") {
 }
 TEST_CASE("reliable TURN does not retransmit and reports timeout and connection failure") {
     using namespace byoio::turn;
-    TurnClient<>::default_now() = TimePoint{};
     TurnClient<> client(addr, {"alice", "realm", "secret", ""}, ReliableTransport{100ms});
+    client.set_now(TimePoint{});
     TurnClientCmd cmd{};
     cmd.kind = TurnClientCmd::Kind::Allocate;
     REQUIRE(client.handle_write(cmd));

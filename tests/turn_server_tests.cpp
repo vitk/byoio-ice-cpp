@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -65,12 +66,16 @@ public:
 };
 static_assert(byoio::crypto::CryptoProvider<StubCrypto>);
 
+namespace {
+TimePoint test_now{};
+}
+
 using Server = TurnServerAgent<StubCrypto>;
 static_assert(byoio::core::Protocol<Server, TurnServerDatagram, std::monostate, TurnServerEvent>);
 
 // Test access to the injectable clock.
 struct TestAccess {
-    static void set_now(TimePoint t) { Server::default_now() = t; }
+    static void set_now(TimePoint t) { test_now = t; }
 };
 
 const TransportAddress client = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
@@ -341,6 +346,8 @@ struct Harness {
     Server agent;
     std::vector<ServerAction> actions;
 
+    Harness() { agent.set_now(test_now); }
+
     void deliver(TransportAddress from, Bytes bytes) {
         (void)agent.handle_read({from, std::move(bytes)});
         drain_actions();
@@ -394,8 +401,8 @@ struct Harness {
     }
 
     void advance(Duration d) {
-        Server::default_now() += d;
-        (void)agent.handle_timeout(Server::default_now());
+        test_now += d;
+        (void)agent.handle_timeout(test_now);
         drain_actions();
     }
 };
@@ -510,8 +517,8 @@ TEST_SUITE("TurnServerAgent: Allocate") {
             }
         } creds;
         byoio::crypto::OpenSSLCrypto crypto;
-        RealServer::default_now() = TimePoint{};
         RealServer server{&creds};
+        server.set_now(TimePoint{});
         server.set_allocation_quota(1);
 
         auto signed_allocate = [&](TransportAddress who, const std::string& user) {
@@ -1193,7 +1200,7 @@ TEST_SUITE("TurnServerAgent: SHA1/SHA256 sibling consistency") {
     // incorrect one, which these tests need).
     using RealServer = TurnServerAgent<byoio::crypto::OpenSSLCrypto>;
     struct RealTestAccess {
-        static void set_now(TimePoint t) { RealServer::default_now() = t; }
+        static void set_now(TimePoint) {}  // per-instance clocks: set after construction
     };
     class RealCredsMd5 : public CredentialPolicy {
     public:
@@ -1433,8 +1440,8 @@ TEST_CASE("allocation owner remains fixed when another valid user reuses the cli
         }
     } creds;
     byoio::crypto::OpenSSLCrypto crypto;
-    RealServer::default_now() = TimePoint{};
     RealServer server{&creds};
+    server.set_now(TimePoint{});
     auto signed_request = [&](Bytes request, std::string user) {
         auto message = byoio::turn::decode(to_span(request));
         REQUIRE(message);
@@ -1494,6 +1501,7 @@ TEST_CASE("allocation owner remains fixed when another valid user reuses the cli
 TEST_CASE("colliding transaction IDs remain isolated between clients and pending binds") {
     Harness h;
     TestAccess::set_now(TimePoint{});
+    h.agent.set_now(TimePoint{});
     TxnId id{};
     h.deliver(client, make_allocate(id));
     REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket));
@@ -1519,6 +1527,7 @@ TEST_CASE("colliding transaction IDs remain isolated between clients and pending
 TEST_CASE("overlapping allocations preserve the original pending bind") {
     Harness h;
     TestAccess::set_now(TimePoint{});
+    h.agent.set_now(TimePoint{});
     TxnId first{}, second{};
     second[0] = std::byte{1};
     h.deliver(client, make_allocate(first));
@@ -1546,6 +1555,7 @@ TEST_CASE("overlapping allocations preserve the original pending bind") {
 TEST_CASE("pending relay binds count against the allocation quota") {
     Harness h;
     TestAccess::set_now(TimePoint{});
+    h.agent.set_now(TimePoint{});
     h.agent.set_allocation_quota(1);
     TxnId id{};
     h.deliver(client, make_allocate(id));
@@ -1566,8 +1576,8 @@ TEST_CASE("TURN nonce validation rejects an authenticated request from a new sou
         }
     } policy;
     using RealServer = TurnServerAgent<byoio::crypto::OpenSSLCrypto>;
-    RealServer::default_now() = TimePoint{};
     RealServer agent(&policy);
+    agent.set_now(TimePoint{});
     const auto nonce = issued_nonce(agent, client);
     auto message = byoio::turn::decode(to_span(make_allocate(random_txn_id())));
     REQUIRE(message);
@@ -1594,8 +1604,8 @@ TEST_CASE("TURN authenticates only the configured realm and challenges without i
         }
     } policy;
     using RealServer = TurnServerAgent<byoio::crypto::OpenSSLCrypto>;
-    RealServer::default_now() = TimePoint{};
     RealServer agent(&policy, "configured.realm");
+    agent.set_now(TimePoint{});
     const auto nonce = issued_nonce(agent, client);
     auto message = byoio::turn::decode(to_span(make_allocate(random_txn_id())));
     REQUIRE(message);
@@ -1633,8 +1643,8 @@ TEST_CASE("a deferred TURN response retains the key that authenticated its reque
         }
     } policy;
     using RealServer = TurnServerAgent<byoio::crypto::OpenSSLCrypto>;
-    RealServer::default_now() = TimePoint{};
     RealServer agent(&policy);
+    agent.set_now(TimePoint{});
     const auto nonce = issued_nonce(agent, client);
     auto message = byoio::turn::decode(to_span(make_allocate(random_txn_id())));
     REQUIRE(message);
@@ -1765,6 +1775,7 @@ TEST_CASE("TURN ChannelBind permits reuse after binding expiry without a timer d
     h.deliver(client, make_channel_bind(random_txn_id(), 0x4001, peer));
     (void)h.drain_one();
     TestAccess::set_now(TimePoint{} + std::chrono::seconds(600));
+    h.agent.set_now(TimePoint{} + std::chrono::seconds(600));
     h.actions.clear();
     h.deliver(client, make_channel_bind(random_txn_id(), 0x4002, peer));
     CHECK(decode_resp(to_span(h.drain_one().bytes)).cls == MsgClass::Success);
@@ -2040,16 +2051,16 @@ TEST_CASE("per-instance server clocks: two agents on separate time sources stay 
         }
     } creds;
     byoio::crypto::OpenSSLCrypto crypto;
-    TimePoint a_time{};
-    TimePoint b_time{};
-    RealServer a{&creds, "example.org", &a_time};
-    RealServer b{&creds, "example.org", &b_time};
+    RealServer a{&creds, "example.org"};
+    RealServer b{&creds, "example.org"};
+    a.set_now(TimePoint{});
+    b.set_now(TimePoint{});
 
     const auto nonce = issued_nonce(a, client);  // issued at a_time = 0
 
     // B's owner runs far past the 1h nonce window -- on the shared static
     // this would have expired A's nonce too.
-    b_time += std::chrono::hours(2);
+    b.set_now(b.now() + std::chrono::hours(2));
 
     auto authed_allocate = [&](const std::string& n) {
         TurnMessage m;
@@ -2075,7 +2086,7 @@ TEST_CASE("per-instance server clocks: two agents on separate time sources stay 
 
     // And A's own clock expiring does not touch B's fresh nonce.
     const auto nonce_b = issued_nonce(b, client2);
-    a_time += std::chrono::hours(2);
+    a.set_now(a.now() + std::chrono::hours(2));
     REQUIRE(b.handle_read({client2, authed_allocate(nonce_b)}));
     action = b.poll_read();
     REQUIRE(action);
