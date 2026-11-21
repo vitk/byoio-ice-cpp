@@ -8,6 +8,10 @@ as a dependency").
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.3.0] — 2026-11-21
+
 ### Fixed
 
 - Server request processing order per RFC 8489 §6.3: the unknown-attribute
