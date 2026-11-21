@@ -8,6 +8,10 @@ as a dependency").
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.4.0] — 2026-11-21
+
 ### Fixed
 
 - RFC 8656 §12 rebinding quarantine: after a channel binding expires, the
