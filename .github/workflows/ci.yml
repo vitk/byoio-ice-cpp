@@ -9,6 +9,7 @@
 #   clang-tidy- advisory lint pass (see .clang-tidy for the rule set).
 #   coverage  - Clang source-based coverage; uploads the HTML report artifact.
 #   msvc      - MSVC build+test on windows-latest (floating toolchain), blocking.
+#   coturn   - Boost.Asio TCP/TLS streams against a provisioned coturn.
 name: CI
 
 on:
@@ -117,6 +118,26 @@ jobs:
         with:
           name: coverage-report
           path: build/coverage-report/
+
+  # Real-socket interop: Boost.Asio TCP/TLS streams against a real coturn
+  # provisioned by tests/run_coturn_stream.py (turnserver + self-signed
+  # certs, skip-77 if absent). libnice interop needs the sdp-example binary
+  # and stays out of CI.
+  coturn-interop:
+    name: coturn interop (asio)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y libboost-dev coturn
+      - name: Configure
+        run: >
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBYOIO_BUILD_ASIO_TESTS=ON
+      - name: Build
+        run: cmake --build build -j 4
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
 
   msvc:
     # windows-latest floats: the image's MSVC has moved from VS 2022 (when

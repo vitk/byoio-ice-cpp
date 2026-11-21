@@ -767,15 +767,19 @@ is the committed, curated list of RFCs this project cares about.
   receiver's filtering table never saw. It's that combination -- not a bare absence of
   any mapping -- that breaks unassisted ICE, which is also exactly why a TURN relay
   (not a smarter STUN-only trick) is the standard fix.
-- **Routing ICE checks through a TURN relay candidate needs explicit adapter bridging.**
-  A gathered Relay candidate has `base == address` (RFC 8445 §3; see
+- **Routing ICE checks through a TURN relay candidate needs adapter bridging —
+  `byoio::ice::RelayBridge` ([relay_bridge.hpp](include/byoio/ice/relay_bridge.hpp))
+  ships it.** A gathered Relay candidate has `base == address` (RFC 8445 §3; see
   [docs/conformance.md](docs/conformance.md)'s "Relay candidate bases and adapter
   routing"). `IceOutboundDatagram::local` carries the relay address for a relay pair,
   so a generic adapter that sends every datagram as a plain `sendto()` from the
-  candidate's base cannot serve relay pairs: the adapter must map that address to the
-  `TurnClient` allocation and send via `SendTo`/`SendDataChannel`. The
-  `tests/ice_nat_sim_tests.cpp` TURN-rescue scenario demonstrates the explicit
-  `RelayPeer` bridge; automatic relay forwarding is not shipped.
+  candidate's base cannot serve relay pairs. `RelayBridge` is the reusable sans-IO
+  translation: agent outbounds with a relay-local base become `SendTo` (or
+  `SendDataChannel` for peers you registered via `bind_channel`), other outbounds
+  pass through for direct `sendto()`, and the TURN client's `DataFromPeer` events
+  become agent inbound datagrams stamped with the relay base. The
+  `tests/ice_nat_sim_tests.cpp` TURN-rescue scenario demonstrates the same bridging
+  inline; `tests/ice_relay_bridge_tests.cpp` covers the shipped version.
 - **An ICE check's RTO must stay below its actual round trip**, or RFC 8445 §7.3.1.4's
   re-trigger (documented in `checklist.hpp` as restarting an already-`InProgress`
   pair's check from scratch, at most once per `IceAgentConfig::ta` pacing tick) can

@@ -8,6 +8,23 @@ as a dependency").
 
 ## [Unreleased]
 
+### Added
+
+- `byoio::ice::RelayBridge` (relay_bridge.hpp): the reusable sans-IO
+  translation between an IceAgent and the TurnClient behind one of its
+  relay candidates — relay-local agent outbounds become SendTo (or
+  ChannelData via `bind_channel`), others pass through for direct
+  sendto(), and DataFromPeer becomes an agent inbound datagram. This
+  was previously "reconstruct the RelayPeer pattern from the netsim
+  test yourself".
+- Stateful fuzz target (`stun_client_stateful_fuzz`): one long-lived
+  StunClientTransaction driven by arbitrary datagrams and timer jumps,
+  exercising the shared response validator and retransmission machinery
+  on hostile bytes end-to-end, beyond the decoder-only fuzzers.
+- CI: a coturn interop job builds the Boost.Asio TCP/TLS stream tests
+  against a real provisioned coturn (`BYOIO_BUILD_ASIO_TESTS=ON`), so
+  the interop suites can no longer silently skip.
+
 ### Fixed
 
 - The security-attribute append helpers (`add_message_integrity`,
