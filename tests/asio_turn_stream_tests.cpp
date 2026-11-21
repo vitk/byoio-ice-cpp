@@ -238,7 +238,7 @@ struct Driver {
     TransportAddress server_address;
     void step() {
         const auto now = Clock::now();
-        TurnClient<>::now() = now;
+        TurnClient<>::default_now() = now;
         TurnServerAgent<>::default_now() = now;
         must(client.handle_timeout(now));
         while (auto out = client.poll_write()) client_stream.queue(std::move(out->bytes));
@@ -289,7 +289,7 @@ struct Driver {
                                  ")");
     }
     void send(TurnClientCmd cmd) {
-        TurnClient<>::now() = Clock::now();
+        TurnClient<>::default_now() = Clock::now();
         must(client.handle_write(std::move(cmd)));
     }
     void lifecycle() {
@@ -397,7 +397,7 @@ TEST_CASE("real TLS rejects certificates and hostname; socket disconnect fails T
             REQUIRE(c.tls->state() == TlsStream::State::Open);
         }
         TurnClient<> client(remote, {"alice", "example.org", "secret", ""}, ReliableTransport{});
-        TurnClient<>::now() = Clock::now();
+        TurnClient<>::default_now() = Clock::now();
         must(client.handle_write(command(TurnClientCmd::Kind::Allocate)));
         auto request = client.poll_write();
         must(request);
@@ -434,7 +434,7 @@ TEST_CASE("real socket EOF during TLS handshake fails the pending request") {
     const auto remote = address(ep.address(), ep.port());
     Stream stream(std::move(pair.client), ctx.client);
     TurnClient<> client(remote, {"alice", "example.org", "secret", ""}, ReliableTransport{});
-    TurnClient<>::now() = Clock::now();
+    TurnClient<>::default_now() = Clock::now();
     must(client.handle_write(command(TurnClientCmd::Kind::Allocate)));
     pair.server.shutdown(tcp::socket::shutdown_send);
     const auto until = Clock::now() + 3s;
