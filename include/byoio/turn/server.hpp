@@ -114,6 +114,12 @@ struct TurnServerEvent {
     TransportAddress peer;     // PeerDatagram/PeerIcmp: the peer's address
     Bytes data;                // PeerDatagram: the peer's data
     Icmp icmp;                 // PeerIcmp: the ICMP details
+    // RelaySocketBound/Error: the operation token copied from the
+    // AllocateRelaySocket action (0 = untokenized/legacy). A callback whose
+    // token no longer matches the pending allocate is stale and is
+    // rejected -- a late completion for an expired request must not
+    // complete (or fail) its successor on the same 5-tuple.
+    std::uint32_t operation = 0;
 };
 
 // ---- Types pulled out by the adapter ----
@@ -130,14 +136,15 @@ struct ServerAction {
         RefreshAllocation,    // allocation refreshed (new lifetime)
         AllocationExpired,    // allocation expired (emitted before FreeRelaySocket)
     } kind;
-    TransportAddress client;     // the 5-tuple client addr
-    TransportAddress relayed;    // the relayed transport address
-    TransportAddress peer;       // InstallPermission/RemovePermission/BindChannel/SendToPeer
-    std::uint16_t channel = 0;   // BindChannel
-    std::uint8_t family = 0;     // AllocateRelaySocket: requested address family
-    Bytes data;                  // SendToPeer
-    std::uint32_t lifetime = 0;  // RefreshAllocation
-    bool df = false;             // SendToPeer: send with the DF bit set (§11.2)
+    TransportAddress client;      // the 5-tuple client addr
+    TransportAddress relayed;     // the relayed transport address
+    TransportAddress peer;        // InstallPermission/RemovePermission/BindChannel/SendToPeer
+    std::uint16_t channel = 0;    // BindChannel
+    std::uint8_t family = 0;      // AllocateRelaySocket: requested address family
+    Bytes data;                   // SendToPeer
+    std::uint32_t lifetime = 0;   // RefreshAllocation
+    bool df = false;              // SendToPeer: send with the DF bit set (§11.2)
+    std::uint32_t operation = 0;  // AllocateRelaySocket: correlation token
 };
 
 // Outbound response bytes to send to a client.
@@ -227,9 +234,9 @@ public:
     result<void, Error> handle_event(TurnServerEvent ev) {
         switch (ev.kind) {
             case TurnServerEvent::Kind::RelaySocketBound:
-                return handle_relay_bound(ev.client, ev.relayed);
+                return handle_relay_bound(ev.client, ev.relayed, ev.operation);
             case TurnServerEvent::Kind::RelaySocketError:
-                return handle_relay_error(ev.client);
+                return handle_relay_error(ev.client, ev.operation);
             case TurnServerEvent::Kind::PeerDatagram:
                 return handle_peer_datagram(ev.relayed, ev.peer, std::move(ev.data));
             case TurnServerEvent::Kind::PeerIcmp:
@@ -284,6 +291,12 @@ public:
     // ---- configuration (for tests / deployment) ----
     void set_allocation_quota(std::uint32_t q) noexcept { allocation_quota_ = q; }
 
+    // Defense in depth on top of the per-username quota (§7.2 step 10
+    // concerns fairness; this concerns total server capacity).
+    void set_global_allocation_limit(std::uint32_t limit) noexcept {
+        global_allocation_limit_ = limit;
+    }
+
     // RFC 8656 §7.2 step 4 / §11.2: whether this adapter can send UDP with
     // the DF bit set. Off by default: a plain sendto() adapter cannot honor
     // DONT-FRAGMENT, and silently fragmenting behind the client's back (the
@@ -331,6 +344,7 @@ private:
         std::uint8_t family = kFamilyIpv4;
         std::uint32_t lifetime = 600;
         TimePoint created_at{};
+        std::uint32_t generation = 0;  // matches the emitted action's token
     };
     // If the adapter never reports the relay-bind result, the pending entry
     // (which 437-locks the 5-tuple, suppresses retransmissions via in_flight_
@@ -384,6 +398,8 @@ private:
     std::deque<TurnServerOutbound> outbound_;
 
     std::uint32_t allocation_quota_{1000};
+    std::uint32_t global_allocation_limit_{10000};
+    std::uint32_t relay_generation_{0};  // AllocateRelaySocket correlation tokens
     bool df_supported_ = false;
     bool supports_ipv6_{false};
     std::uint32_t default_lifetime_{600};
@@ -411,8 +427,10 @@ private:
     static ServerAction act(ServerAction::Kind k, TransportAddress client = {},
                             TransportAddress relayed = {}, TransportAddress peer = {},
                             std::uint16_t channel = 0, std::uint8_t family = 0, Bytes data = {},
-                            std::uint32_t lifetime = 0, bool df = false) {
-        return {k, client, relayed, peer, channel, family, std::move(data), lifetime, df};
+                            std::uint32_t lifetime = 0, bool df = false,
+                            std::uint32_t operation = 0) {
+        return {k,      client,          relayed,  peer, channel,
+                family, std::move(data), lifetime, df,   operation};
     }
 
     [[nodiscard]] bool supports_family(std::uint8_t f) const noexcept {
@@ -647,10 +665,14 @@ private:
         // "SHOULD define this allocation quota ... based on the username used
         // to authenticate the request and not on the client's transport
         // address" -- one heavy (or hostile) user must not exhaust the quota
-        // for everyone else. Unauthenticated allocations (no credential
-        // policy configured) share a single anonymous bucket.
-        const auto quota_username = text_attr(req, kAttrUsername);
-        if (username_allocations(quota_username) >= allocation_quota_) {
+        // for everyone else. The username only counts when it was actually
+        // authenticated: without a credential policy every allocation shares
+        // one anonymous bucket (an unverified USERNAME attribute must not
+        // mint quota buckets -- varying it bypassed the limit).
+        const auto quota_username =
+            creds_ != nullptr ? text_attr(req, kAttrUsername) : std::optional<std::string>{};
+        if (username_allocations(quota_username) >= allocation_quota_ ||
+            allocations_.size() + pending_allocates_.size() >= global_allocation_limit_) {
             return send_error(req, src, kErrAllocationQuotaReached, "Allocation Quota Reached");
         }
         // Defer: ask the adapter for a relay socket on the requested family.
@@ -663,9 +685,11 @@ private:
         pa.request_key = std::move(request_key);
         pa.lifetime = desired_lifetime(req, false);
         pa.created_at = now();
+        pa.generation = ++relay_generation_;
         pending_allocates_[src] = std::move(pa);
         in_flight_.insert({src, req.txn_id});
-        emit_action(act(ServerAction::Kind::AllocateRelaySocket, src, {}, {}, 0, family));
+        emit_action(act(ServerAction::Kind::AllocateRelaySocket, src, {}, {}, 0, family, {}, 0,
+                        false, pending_allocates_[src].generation));
         return {};
     }
 
@@ -848,12 +872,20 @@ private:
 
     // ---- relay event handlers ----
 
-    result<void, Error> handle_relay_bound(TransportAddress client, TransportAddress relayed) {
+    result<void, Error> handle_relay_bound(TransportAddress client, TransportAddress relayed,
+                                           std::uint32_t operation) {
         auto it = pending_allocates_.find(client);
         if (it == pending_allocates_.end()) {
             auto active = allocations_.find(client);
             if (active == allocations_.end() || active->second.relayed != relayed)
                 emit_action(act(ServerAction::Kind::FreeRelaySocket, client, relayed));
+            return {};
+        }
+        if (operation != 0 && it->second.generation != operation) {
+            // Stale generation: this callback belongs to an already-expired
+            // allocate. Release the socket it bound; do not complete (or
+            // fail) the current pending request with it.
+            emit_action(act(ServerAction::Kind::FreeRelaySocket, client, relayed));
             return {};
         }
         PendingAllocate pa = std::move(it->second);
@@ -879,9 +911,10 @@ private:
                                pa.request_key);
     }
 
-    result<void, Error> handle_relay_error(TransportAddress client) {
+    result<void, Error> handle_relay_error(TransportAddress client, std::uint32_t operation) {
         auto it = pending_allocates_.find(client);
         if (it == pending_allocates_.end()) return {};
+        if (operation != 0 && it->second.generation != operation) return {};  // stale
         PendingAllocate pa = std::move(it->second);
         pending_allocates_.erase(it);
         in_flight_.erase({client, pa.txn_id});
@@ -899,7 +932,14 @@ private:
                                              Bytes data) {
         for (auto& [client, alloc] : allocations_) {
             if (alloc.relayed == relayed) {
-                // A bound channel for this peer -> forward as ChannelData.
+                // RFC 8656 §11.3: the permission set gates relaying first --
+                // a channel only decides the *formatting* (ChannelData vs
+                // Data indication). A channel outlives its permission
+                // (600s vs 300s), so checking the channel first kept
+                // forwarding peer traffic for 300s after authorization
+                // expired. (Client-to-peer ChannelData is deliberately
+                // unaffected: that direction follows §12's own rules.)
+                if (alloc.permissions.count(permission_key(peer)) == 0) return {};
                 for (auto& [ch, binding] : alloc.channels) {
                     if (binding.peer == peer) {
                         ChannelData cd;
@@ -911,8 +951,8 @@ private:
                         return {};
                     }
                 }
-                // Otherwise, if a permission exists -> forward as a Data indication.
-                if (alloc.permissions.count(permission_key(peer)) != 0) {
+                // No channel for this peer -> forward as a Data indication.
+                {
                     TurnMessage ind;
                     ind.method = kMethodData;
                     ind.cls = MsgClass::Indication;
@@ -933,9 +973,9 @@ private:
                                          Icmp icmp) {
         for (auto& [client, alloc] : allocations_) {
             if (alloc.relayed == relayed) {
-                // Relay the ICMP error only if a permission or channel exists.
-                if (alloc.permissions.count(permission_key(peer)) == 0 &&
-                    !has_channel_for(alloc, peer)) {
+                // RFC 8656 §11.3 applies to ICMP relaying too: the
+                // permission set gates it (a channel alone no longer does).
+                if (alloc.permissions.count(permission_key(peer)) == 0) {
                     return {};
                 }
                 TurnMessage ind;

@@ -10,6 +10,22 @@ as a dependency").
 
 ### Fixed
 
+- RFC 8656 §11.3: peer-to-client relaying (datagrams and ICMP) is gated by
+  the permission set *before* channel selection — a channel outlives its
+  permission (600s vs 300s), and the old channel-first order kept
+  forwarding peer traffic for 300s after authorization expired.
+  Client-to-peer ChannelData is deliberately unchanged (§12 governs that
+  direction).
+- TURN allocation quota in anonymous mode (no credential policy) uses one
+  shared bucket instead of the request's unverified USERNAME — varying the
+  attribute minted fresh buckets and bypassed the limit. A global
+  allocation limit (default 10000, `set_global_allocation_limit`) backs
+  the per-username quota as defense in depth.
+- TURN relay-bind callbacks carry an operation token (copied from the
+  `AllocateRelaySocket` action into `RelaySocketBound`/`RelaySocketError`;
+  0 = legacy untokenized). A late callback for an expired allocate is
+  rejected and its socket freed instead of completing — or 508-failing —
+  the successor request on the same 5-tuple.
 - RFC 8445 §7.3.1.4: a triggered check that replaces an in-flight one now
   *retires* the old transaction instead of discarding it -- retransmissions
   cease, but its response is accepted until timeout. Discarding made

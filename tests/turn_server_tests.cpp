@@ -120,6 +120,16 @@ std::string issued_nonce(Agent& agent, TransportAddress source) {
     return {};
 }
 
+Bytes make_allocate_with_username(TxnId txn, std::string username) {
+    TurnMessage m;
+    m.method = kMethodAllocate;
+    m.cls = MsgClass::Request;
+    m.txn_id = txn;
+    m.attrs.push_back({kAttrRequestedTransport, TurnAttrValue{RequestedTransport{kProtoUdp}}});
+    m.attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{std::move(username)}}));
+    return byoio::turn::encode(m).value();
+}
+
 Bytes make_refresh(TxnId txn, std::uint32_t lifetime) {
     TurnMessage m;
     m.method = kMethodRefresh;
@@ -1906,4 +1916,111 @@ TEST_CASE("DONT-FRAGMENT: 420 when DF is unsupported, honored when enabled (§7.
         h.deliver(client, unwrap(byoio::turn::encode(send)));
         CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);  // §11.2 discard
     }
+}
+
+TEST_CASE("peer->client relaying stops at permission expiry even with a bound channel (§11.3)") {
+    TestAccess::set_now(TimePoint{});
+    Harness h;
+    complete_allocate(h, client, relayed);
+    TxnId cb{};
+    cb[0] = std::byte{0xE5};
+    h.deliver(client, make_channel_bind(cb, 0x4000, peer));
+    (void)h.drain_one();
+    h.actions.clear();
+
+    // True while a datagram from the peer is forwarded (as ChannelData:
+    // first byte 0x4x per RFC 7983 demux).
+    auto forwarded = [&]() -> bool {
+        h.peer_datagram(relayed, peer, from_hex("01020304"));
+        auto out = h.try_write();
+        while (h.try_write()) {
+        }
+        return out.has_value() && (std::to_integer<unsigned>(out->bytes[0]) & 0xF0u) == 0x40u;
+    };
+    CHECK(forwarded());  // live permission + bound channel
+
+    // Permission expires at 300s; the channel lives until 600s. Regression:
+    // the channel path kept forwarding peer traffic for another 300s after
+    // authorization was gone.
+    h.advance(std::chrono::seconds(301));
+    CHECK(find_action(h.actions, ServerAction::Kind::RemovePermission) != nullptr);
+    CHECK(!forwarded());
+
+    // Re-permitting the peer restores forwarding (the channel is still
+    // bound, so it resumes as ChannelData).
+    TxnId cp{};
+    cp[0] = std::byte{0xE6};
+    h.deliver(client, make_create_permission(cp, peer));
+    (void)h.drain_one();
+    h.actions.clear();
+    CHECK(forwarded());
+}
+
+TEST_CASE("anonymous quota: unverified USERNAMEs share one bucket (486)") {
+    TestAccess::set_now(TimePoint{});
+    Harness h;  // no credential policy: anonymous mode
+    h.agent.set_allocation_quota(1);
+    // First unsigned Allocate with an arbitrary USERNAME gets its relay.
+    TxnId t1{};
+    t1[0] = std::byte{0xE7};
+    h.deliver(client, make_allocate_with_username(t1, "mallory"));
+    REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) != nullptr);
+    h.relay_bound(client, relayed);
+    (void)h.drain_one();
+
+    // A second unsigned Allocate varying the USERNAME must NOT mint a new
+    // bucket (regression: it did, bypassing the quota).
+    TxnId t2{};
+    t2[0] = std::byte{0xE8};
+    h.deliver(client2, make_allocate_with_username(t2, "someone-else"));
+    const auto out = h.drain_one();
+    CHECK(error_code_of(decode_resp(to_span(out.bytes))) == 486);
+}
+
+TEST_CASE("a late relay callback for an expired allocate cannot touch its successor") {
+    TestAccess::set_now(TimePoint{});
+    Harness h;
+    TxnId a{};
+    a[0] = std::byte{0xE9};
+    h.deliver(client, make_allocate(a));
+    const auto* act1 = find_action(h.actions, ServerAction::Kind::AllocateRelaySocket);
+    REQUIRE(act1 != nullptr);
+    const auto stale_token = act1->operation;
+    REQUIRE(stale_token != 0);
+
+    // Request A expires (508); request B starts on the same tuple.
+    h.advance(std::chrono::seconds(40));
+    (void)h.drain_one();  // A's 508
+    h.actions.clear();
+    TxnId b{};
+    b[0] = std::byte{0xEA};
+    h.deliver(client, make_allocate(b));
+    const auto* act2 = find_action(h.actions, ServerAction::Kind::AllocateRelaySocket);
+    REQUIRE(act2 != nullptr);
+    REQUIRE(act2->operation != stale_token);
+    h.actions.clear();
+
+    // Late bound-callback for A's generation: rejected, socket released,
+    // B's pending untouched (no response emitted).
+    TurnServerEvent late{};
+    late.kind = TurnServerEvent::Kind::RelaySocketBound;
+    late.client = client;
+    late.relayed = relayed;
+    late.operation = stale_token;
+    REQUIRE(h.agent.handle_event(late));
+    h.drain_actions();
+    CHECK(find_action(h.actions, ServerAction::Kind::FreeRelaySocket) != nullptr);
+    CHECK(!h.try_write().has_value());  // B neither completed nor failed
+
+    // The correct generation completes B.
+    TurnServerEvent ok_ev{};
+    ok_ev.kind = TurnServerEvent::Kind::RelaySocketBound;
+    ok_ev.client = client;
+    ok_ev.relayed = relayed;
+    ok_ev.operation = act2->operation;
+    REQUIRE(h.agent.handle_event(ok_ev));
+    h.drain_actions();
+    const auto out = h.drain_one();
+    const auto resp = decode_resp(to_span(out.bytes));
+    CHECK(resp.cls == MsgClass::Success);
 }
