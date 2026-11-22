@@ -51,3 +51,22 @@ byoio_add_fuzz(turn_stream_fuzz byoio::turn)
 byoio_add_fuzz(stun_client_stateful_fuzz byoio::stun)
 byoio_add_fuzz(ice_agent_stateful_fuzz byoio::ice)
 byoio_add_fuzz(turn_server_stateful_fuzz byoio::turn)
+
+# Deterministic reachability checks next to the crash-smoke gates: replay
+# the committed seeds in sorted order and assert the observable-effect
+# counters the fuzz targets maintain. A short libFuzzer run only proves the
+# target exits cleanly; these prove the advertised states were entered.
+# Built WITHOUT the fuzzer runtime (they provide their own main).
+foreach(reach_pair "turn;turn_server_stateful_fuzz" "ice;ice_agent_stateful_fuzz")
+    list(GET reach_pair 0 reach_name)
+    list(GET reach_pair 1 fuzz_name)
+    add_executable(seed_reachability_${reach_name} seed_reachability_${reach_name}.cpp)
+    target_compile_options(seed_reachability_${reach_name} PRIVATE -fsanitize=address,undefined
+                                                                   -fno-omit-frame-pointer)
+    target_link_options(seed_reachability_${reach_name} PRIVATE -fsanitize=address,undefined)
+    target_link_libraries(seed_reachability_${reach_name} PRIVATE byoio::crypto::openssl)
+    target_compile_features(seed_reachability_${reach_name} PRIVATE cxx_std_20)
+    add_test(NAME seed_reachability_${reach_name}
+             COMMAND seed_reachability_${reach_name}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/seeds/${fuzz_name})
+endforeach()

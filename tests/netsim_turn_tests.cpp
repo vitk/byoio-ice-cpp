@@ -183,14 +183,17 @@ std::optional<TurnClientEvent> pump(SimNetwork& net, TurnClient<>& client, SimSo
         if (auto ev = poll_terminal()) return ev;
 
         while (auto pkt = server_sock.recvfrom()) {
+            server.set_now(net.now());
             (void)server.handle_read({pkt->first, std::move(pkt->second)});
         }
+        server.set_now(net.now());  // peer datagrams are relay events: they arm expiry
         relay.drain_peers(server);
         (void)server.handle_timeout(net.now());
         drain_server();
         reflect_echo();
 
         while (auto pkt = client_sock.recvfrom()) {
+            client.set_now(net.now());
             (void)client.handle_read({pkt->first, std::move(pkt->second)});
             drain_client();
             if (auto ev = poll_terminal()) return ev;

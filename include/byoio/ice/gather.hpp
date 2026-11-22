@@ -240,13 +240,14 @@ public:
                     return Error{ErrorCategory::Invalid, 0, "interfaces supplied out of order"};
                 }
                 // Arming time: the STUN checks and TURN allocations created
-                // by on_interfaces() schedule from gather_now_. Without this
-                // (the v0.6.0 state) they armed from the construction-time
-                // clock, so an enumeration that took longer than the RTO
-                // produced an already-past first retransmit deadline (an
-                // early duplicate request; instant give-up under
-                // max_total_time).
-                gather_now_ = byoio::stun::Clock::now();
+                // by on_interfaces() schedule from gather_now_ -- the
+                // adapter's set_now() (per the README clock contract) has
+                // already advanced it to real arrival time, so an
+                // enumeration that took longer than the RTO still arms a
+                // fresh deadline. (v0.6.0 armed from the construction-time
+                // clock; v0.7.0 briefly read Clock::now() here, which broke
+                // virtual-time operation by silently switching clock
+                // domains mid-session.)
                 on_interfaces(std::move(cmd.interfaces));
                 return {};
             case GatherCmd::Kind::Cancel:
@@ -306,6 +307,19 @@ public:
         }
         maybe_signal_complete();
         return {};
+    }
+
+    // The README clock contract for composite machines: adapters call this
+    // before every input (reads included), like they do for the plain
+    // STUN/TURN machines. Sets the gatherer's clock and propagates it to
+    // every embedded STUN check and TURN client; never dispatches timeouts
+    // or emits output. Virtual-time drivers anchor the gatherer wherever
+    // their fake clock lives -- no hidden real-clock reads exist after
+    // construction.
+    void set_now(TimePoint t) {
+        gather_now_ = t;
+        for (auto& [key, txn] : stun_checks_) txn.set_now(t);
+        for (auto& [key, txn] : turn_allocs_) txn.set_now(t);
     }
 
     std::optional<GatherRequest> poll_event() {

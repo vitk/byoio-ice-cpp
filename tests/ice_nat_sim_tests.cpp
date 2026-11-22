@@ -216,6 +216,7 @@ struct TurnServer {
     }
 
     void tick(TimePoint now) {
+        agent.set_now(now);
         while (auto pkt = sock.recvfrom()) {
             (void)agent.handle_read({pkt->first, std::move(pkt->second)});
         }
@@ -287,15 +288,19 @@ struct Peer {
         }
     }
 
-    void drain_socket() {
+    void drain_socket(TimePoint now) {
         while (auto pkt = sock.recvfrom()) {
             const bool from_server = std::find(server_addrs.begin(), server_addrs.end(),
                                                pkt->first) != server_addrs.end();
             if (from_server) {
+                // Clock contract: a challenge response re-arms the TURN
+                // transaction from arrival time.
+                gatherer.set_now(now);
                 (void)gatherer.handle_read(
                     GatherInboundDatagram{local_addr, pkt->first, std::move(pkt->second)});
                 drain_gather();
             } else {
+                agent.set_now(now);
                 (void)agent.handle_read(
                     IceInboundDatagram{local_addr, pkt->first, std::move(pkt->second)});
             }
@@ -322,7 +327,7 @@ void run_gathering(SimNetwork& net, std::vector<Peer*> peers, std::vector<StunSe
         for (auto* t : turns) t->tick(net.now());
         for (auto* p : peers) {
             p->tick_gather(net.now());
-            p->drain_socket();
+            p->drain_socket(net.now());
         }
     }
 }
@@ -369,7 +374,7 @@ void run_ice(SimNetwork& net, std::vector<Peer*> peers, std::vector<StunServer*>
         for (auto* t : turns) t->tick(net.now());
         for (auto* p : peers) {
             p->tick_gather(net.now());
-            p->drain_socket();
+            p->drain_socket(net.now());
             p->tick_ice(net.now());
         }
     }
@@ -462,6 +467,7 @@ struct RelayPeer {
                     break;
                 }
                 case TurnClientEvent::Kind::DataFromPeer:
+                    agent.set_now(turn.now());  // peer data arrived at the TURN layer's time
                     (void)agent.handle_read(
                         IceInboundDatagram{relay_candidate.base, ev->peer, ev->data});
                     break;
@@ -493,12 +499,14 @@ struct RelayPeer {
         }
     }
 
-    void drain_socket() {
+    void drain_socket(TimePoint now) {
         while (auto pkt = sock.recvfrom()) {
             if (pkt->first == server_addr) {
+                turn.set_now(now);  // clock contract: challenge reissues arm from arrival
                 (void)turn.handle_read({pkt->first, std::move(pkt->second)});
                 drain_turn();
             } else {
+                agent.set_now(now);
                 (void)agent.handle_read(
                     IceInboundDatagram{host_candidate.base, pkt->first, std::move(pkt->second)});
             }
@@ -515,7 +523,7 @@ void run_relay_allocate(SimNetwork& net, std::vector<RelayPeer*> peers, TurnServ
     while (!all_allocated() && net.now() < deadline) {
         net.advance(kStep);
         server.tick(net.now());
-        for (auto* p : peers) p->drain_socket();
+        for (auto* p : peers) p->drain_socket(net.now());
     }
 }
 
@@ -531,7 +539,7 @@ void pump_relay_for(SimNetwork& net, std::vector<RelayPeer*> peers, TurnServer& 
     while (net.now() < deadline) {
         net.advance(kStep);
         server.tick(net.now());
-        for (auto* p : peers) p->drain_socket();
+        for (auto* p : peers) p->drain_socket(net.now());
     }
 }
 
@@ -546,7 +554,7 @@ void run_relay_ice(SimNetwork& net, std::vector<RelayPeer*> peers, TurnServer& s
         net.advance(kStep);
         server.tick(net.now());
         for (auto* p : peers) {
-            p->drain_socket();
+            p->drain_socket(net.now());
             p->tick(net.now());
         }
     }
@@ -890,9 +898,9 @@ TEST_SUITE("ICE over SimNetwork: full NAT-traversal scenario matrix (M12d)") {
                 net.advance(kStep);
                 stun.tick();
                 alice.tick_ice(net.now());
-                alice.drain_socket();
+                alice.drain_socket(net.now());
                 bob.tick_ice(net.now());
-                bob.drain_socket();
+                bob.drain_socket(net.now());
             }
 
             const NatBox* box = net.nat_box(lan);

@@ -699,8 +699,9 @@ private:
                 // Copy what recovery needs before erasing the node `p`
                 // lives in.
                 const auto method = p.method;
+                const auto lifetime = p.lifetime;
                 pending_.erase(msg.txn_id);
-                terminal_recover(method);
+                terminal_recover(method, lifetime);
             }
             return {};
         }
@@ -885,7 +886,7 @@ private:
                 // Allocate returns to Idle (same as the auth-challenge
                 // failure path) so it can be retried, and a failed delete
                 // leaves the still-live allocation usable.
-                terminal_recover(p.method);
+                terminal_recover(p.method, p.lifetime);
                 // Pick the event kind from the request method: CreatePermission
                 // failures surface as PermissionError; others as generic Error.
                 auto ek = (p.method == kMethodCreatePermission)
@@ -925,7 +926,7 @@ private:
         if (creds_.username.empty() || creds_.password.empty() ||
             !byoio::stun::retry_authentication_challenge(code, p.auth_realm, realm, nonce,
                                                          p.auth_rounds)) {
-            terminal_recover(p.method);
+            terminal_recover(p.method, p.lifetime);
             auto event = TurnClientEvent{};
             event.kind = p.method == kMethodCreatePermission
                              ? TurnClientEvent::Kind::PermissionError
@@ -1005,7 +1006,7 @@ private:
                 }
             }
         }
-        terminal_recover(p.method);
+        terminal_recover(p.method, p.lifetime);
         pending_.erase(msg.txn_id);
         emit(TurnClientEvent{TurnClientEvent::Kind::Error,
                              {},
@@ -1149,40 +1150,88 @@ private:
     // recovery on Refresh alone wedged the state when some other request
     // was the one that failed). Wedged states left every later command
     // rejected.
-    void terminal_recover(std::uint16_t method) {
+    void terminal_recover(std::uint16_t method, std::optional<std::uint32_t> lifetime) {
         if (method == kMethodAllocate && state_ == State::Allocating) {
             state_ = State::Idle;
         }
-        if (state_ == State::Deleting) {
+        // Transaction ownership: only the Delete transaction itself
+        // (Refresh with lifetime 0) maps a terminal failure back to
+        // Allocated -- "the delete failed, the allocation is still live".
+        // Recovering Deleting -> Allocated for *any* method (the v0.7.0
+        // consolidation) let an unrelated sibling failure undo an
+        // in-flight Delete, whose later success then read as an ordinary
+        // refresh (allocated=1, no AllocationClosed).
+        if (method == kMethodRefresh && lifetime == 0 && state_ == State::Deleting) {
             state_ = State::Allocated;
         }
+    }
+
+    // Worst-case elapsed time from a request's first transmission to
+    // give-up under the configured policy -- the budget a retry must fit
+    // inside to reliably finish before its resource expires.
+    [[nodiscard]] Duration give_up_estimate() const {
+        if (retx_.max_total_time) return *retx_.max_total_time;
+        Duration total = retx_.rto;
+        auto ms = std::chrono::duration<double, std::milli>(retx_.rto);
+        for (std::size_t i = 0; i < retx_.max_retrans; ++i) {
+            ms *= retx_.backoff_factor;
+            total += std::chrono::duration_cast<Duration>(ms);
+        }
+        return total + std::chrono::duration_cast<Duration>(
+                           std::chrono::duration<double, std::milli>(retx_.rto) *
+                           retx_.final_wait_multiplier);
+    }
+
+    // Retry a maintenance request no later than one full retransmission
+    // schedule before the resource expires; earlier than the fixed backoff
+    // when the remaining lifetime is short (the default policy's 39.5 s
+    // give-up window plus a fixed 30 s overran the 60 s refresh margin and
+    // the resource died unmaintained). If even the earliest reliable start
+    // has passed, one last-chance attempt goes out immediately -- a fast
+    // response still renews the resource, and a slow one simply loses to
+    // the expiry sweep.
+    [[nodiscard]] TimePoint maintenance_retry_at(TimePoint now, TimePoint expiry) const {
+        const auto latest_start = expiry - give_up_estimate() - std::chrono::seconds(1);
+        if (latest_start <= now) return now + std::chrono::seconds(1);
+        const Duration backoff = std::min<Duration>(kRefreshRetry, latest_start - now);
+        return now + std::max<Duration>(backoff, std::chrono::seconds(1));
     }
 
     void drop_given_up() {
         for (auto it = pending_.begin(); it != pending_.end();) {
             if (it->second.retx.given_up()) {
                 const auto method = it->second.method;
+                const auto lifetime = it->second.lifetime;
                 const auto peer = it->second.peer;
                 const auto channel = it->second.channel;
-                terminal_recover(method);
+                terminal_recover(method, lifetime);
                 // The one-shot maintenance timers (alloc_refresh_at_ and the
                 // per-resource refresh_at) were consumed when the request
                 // started, and only a success re-arms them. Without this, a
                 // timed-out Refresh/CreatePermission/ChannelBind silently
                 // stopped maintaining that resource until expiry dropped it.
-                // The give-up window already waited a full retransmission
-                // schedule, so retrying from now is not a hot loop.
+                // The retry deadline is bounded by the resource's remaining
+                // lifetime and the retransmission budget (a fixed 30 s delay
+                // overran the refresh margin under the default policy); a
+                // timed-out Delete arms nothing -- re-arming an allocation
+                // refresh for it would silently start extending an
+                // allocation the caller asked to close. The application
+                // learns of the failed delete from the Error event and may
+                // re-issue it.
                 const auto now = TurnClient::now();
-                if (method == kMethodRefresh && state_ == State::Allocated) {
-                    alloc_refresh_at_ = now + kRefreshRetry;
+                const bool is_delete = method == kMethodRefresh && lifetime == 0;
+                if (method == kMethodRefresh && !is_delete && state_ == State::Allocated &&
+                    alloc_expiry_at_) {
+                    alloc_refresh_at_ = maintenance_retry_at(now, *alloc_expiry_at_);
                 } else if (method == kMethodCreatePermission) {
                     if (auto pit = permissions_.find(permission_key(peer));
-                        pit != permissions_.end()) {
-                        pit->second.refresh_at = now + kRefreshRetry;
+                        pit != permissions_.end() && pit->second.expiry_at) {
+                        pit->second.refresh_at = maintenance_retry_at(now, *pit->second.expiry_at);
                     }
                 } else if (method == kMethodChannelBind) {
-                    if (auto cit = channels_.find(channel); cit != channels_.end()) {
-                        cit->second.refresh_at = now + kRefreshRetry;
+                    if (auto cit = channels_.find(channel);
+                        cit != channels_.end() && cit->second.expiry_at) {
+                        cit->second.refresh_at = maintenance_retry_at(now, *cit->second.expiry_at);
                     }
                 }
                 // RFC 8489 §9.2.5: a transaction whose every response failed

@@ -46,6 +46,11 @@ byoio::crypto::OpenSSLCrypto crypto;
 IceCredentials me{"peer", "peer-password"};
 IceCredentials them{"fuzz", "fuzz-password"};
 
+// Observable-effect counters for fuzz/reachability regression checks: the
+// crash-smoke CTest gate cannot tell a do-nothing target from a real one,
+// so the reachability test replays the committed seeds and asserts these.
+unsigned ev_nominated = 0, ev_completed = 0, ev_failed = 0, ev_checks_answered = 0;
+
 // Addresses real candidates used (local bases and remote targets), so the
 // feedback loop speaks from places the checklist actually knows about.
 std::vector<TransportAddress> local_addrs, remote_addrs;
@@ -74,6 +79,7 @@ void answer(const IceOutboundDatagram& dg, const std::uint8_t* p, std::size_t n)
     }
     const auto bits = p[0 % n];
     if (bits % 3u == 2u) return;  // silence: exercise the retransmit path
+    ++ev_checks_answered;
     if (bits % 3u == 1u) {
         auto resp = build_role_conflict_response(m.value().txn_id, me.pwd, crypto);
         if (resp) {
@@ -193,16 +199,56 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             }
             break;
         }
-        case 7:
+        case 7: {
+            // Self-contained session bootstrap: candidates, done flags,
+            // Start and one timeout drive in ONE input, so seed replay
+            // reaches nomination/completion deterministically regardless
+            // of libFuzzer's seed shuffling (the feedback loop below
+            // answers the resulting check within the same input).
+            Candidate lc;
+            lc.type = CandidateType::Host;
+            lc.address = lc.base = TransportAddress::ipv4(
+                {10, 1, payload[0 % n], payload[1 % n]},
+                static_cast<std::uint16_t>(payload[2 % n] << 8 | payload[3 % n]));
+            lc.component = 1;
+            lc.foundation = "f";
+            lc.priority = compute_priority(CandidateType::Host, 65535, 1);
+            remember(local_addrs, lc.base);
+            (void)agent.handle_write(IceAgentCmd{IceAgentCmd::Kind::AddLocalCandidate, lc});
+            Candidate rc = lc;
+            rc.address = rc.base = TransportAddress::ipv4(
+                {10, 2, payload[0 % n], payload[1 % n]},
+                static_cast<std::uint16_t>(payload[2 % n] << 8 | payload[4 % n]));
+            rc.foundation = "r";
+            remember(remote_addrs, rc.address);
+            (void)agent.handle_write(IceAgentCmd{IceAgentCmd::Kind::AddRemoteCandidate, rc});
+            (void)agent.handle_write(IceAgentCmd{IceAgentCmd::Kind::LocalCandidatesDone});
+            (void)agent.handle_write(IceAgentCmd{IceAgentCmd::Kind::RemoteCandidatesDone});
             (void)agent.handle_write(IceAgentCmd{IceAgentCmd::Kind::Start});
+            fuzz_now += std::chrono::milliseconds(50);
+            (void)agent.handle_timeout(fuzz_now);
             break;
+        }
     }
 
     // Feedback loop: answer what this op made the agent send, then (every
     // other input) inject an authenticated check of our own.
     while (auto dg = agent.poll_write()) answer(*dg, payload, n);
     if (op & 0x80u) inject_check(payload, n);
-    while (agent.poll_event()) {
+    while (auto ev = agent.poll_event()) {
+        switch (ev->kind) {
+            case IceAgentEvent::Kind::Nominated:
+                ++ev_nominated;
+                break;
+            case IceAgentEvent::Kind::Completed:
+                ++ev_completed;
+                break;
+            case IceAgentEvent::Kind::Failed:
+                ++ev_failed;
+                break;
+            default:
+                break;
+        }
     }
     return 0;
 }

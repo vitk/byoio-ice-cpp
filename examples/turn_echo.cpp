@@ -167,6 +167,7 @@ void run_blocking_turn_server(UdpSocket& listen, TurnServerAgent<>& agent, Relay
         }
         if (pfds[0].revents & POLLIN) {
             if (auto dg = listen.recvfrom(2048)) {
+                resync_instance_clock(agent);
                 (void)agent.handle_read({dg->first, std::move(dg->second)});
             }
         }
@@ -184,6 +185,7 @@ void run_blocking_turn_server(UdpSocket& listen, TurnServerAgent<>& agent, Relay
                     ev.relayed = relayed;
                     ev.peer = dg->first;
                     ev.data = std::move(dg->second);
+                    resync_instance_clock(agent);
                     (void)agent.handle_event(ev);
                 }
                 break;
@@ -281,6 +283,7 @@ bool pump(TurnClient<>& tc, UdpSocket& csock, UdpSocket& psock, TransportAddress
         }
         if (pfds[0].revents & POLLIN) {
             if (auto dg = csock.recvfrom(2048)) {
+                resync_instance_clock(tc);
                 tc.handle_read({dg->first, std::move(dg->second)});
                 drain_write(tc, csock, server);
                 if (drain_events()) return true;

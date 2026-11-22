@@ -390,7 +390,7 @@ private:
         const std::optional<std::string>& username) const {
         std::size_t n = 0;
         for (const auto& [addr, alloc] : allocations_) {
-            if (alloc.username == username) ++n;
+            if (alloc.username == username && allocation_live(alloc, now())) ++n;
         }
         for (const auto& [addr, pa] : pending_allocates_) {
             if (pa.username == username) ++n;
@@ -466,6 +466,26 @@ private:
     // must not act on (or resurrect) an expired allocation.
     [[nodiscard]] static bool allocation_live(const Allocation& alloc, TimePoint now) {
         return now < alloc.expiry;
+    }
+
+    // One-shot retirement, shared by the timer sweep and every use-time
+    // check (client methods, peer datagrams, ICMP, admission, quota):
+    // emits AllocationExpired + FreeRelaySocket exactly once and removes
+    // the allocation, so an expired-but-unswept entry can neither forward,
+    // block a fresh Allocate, nor count against a quota.
+    std::map<TransportAddress, Allocation>::iterator retire_allocation(
+        std::map<TransportAddress, Allocation>::iterator it) {
+        emit_action(act(ServerAction::Kind::AllocationExpired, it->first, it->second.relayed));
+        emit_action(act(ServerAction::Kind::FreeRelaySocket, it->first, it->second.relayed));
+        return allocations_.erase(it);
+    }
+
+    [[nodiscard]] std::size_t live_allocation_count() const {
+        std::size_t n = 0;
+        for (const auto& [addr, alloc] : allocations_) {
+            if (allocation_live(alloc, now())) ++n;
+        }
+        return n;
     }
 
     // Defense in depth: the permission map is only swept on timer drives;
@@ -604,11 +624,9 @@ private:
         if (req.method != kMethodAllocate) {
             auto it = allocations_.find(src);
             if (it != allocations_.end() && !allocation_live(it->second, now())) {
-                // Expired but not yet swept: drop it now so the request
+                // Expired but not yet swept: retire it now so the request
                 // sees "no allocation" (437/441) instead of acting on it.
-                emit_action(act(ServerAction::Kind::AllocationExpired, src, it->second.relayed));
-                emit_action(act(ServerAction::Kind::FreeRelaySocket, src, it->second.relayed));
-                allocations_.erase(it);
+                retire_allocation(it);
             }
         }
         switch (req.method) {
@@ -646,7 +664,14 @@ private:
 
     result<void, Error> handle_allocate(const TurnMessage& req, TransportAddress src,
                                         std::optional<Bytes> request_key) {
-        // 437 Allocation Mismatch: a 5-tuple already has an allocation.
+        // 437 Allocation Mismatch: a 5-tuple already has an allocation. An
+        // expired-but-unswept one is retired instead -- a fresh Allocate is
+        // exactly how the client replaces it, and the 437 was for the live
+        // case only.
+        if (auto it = allocations_.find(src);
+            it != allocations_.end() && !allocation_live(it->second, now())) {
+            retire_allocation(it);
+        }
         if (allocations_.count(src) != 0 || pending_allocates_.count(src) != 0) {
             return send_error(req, src, kErrAllocationMismatch, "Allocation Mismatch");
         }
@@ -709,7 +734,7 @@ private:
         const auto quota_username =
             creds_ != nullptr ? text_attr(req, kAttrUsername) : std::optional<std::string>{};
         if (username_allocations(quota_username) >= allocation_quota_ ||
-            allocations_.size() + pending_allocates_.size() >= global_allocation_limit_) {
+            live_allocation_count() + pending_allocates_.size() >= global_allocation_limit_) {
             return send_error(req, src, kErrAllocationQuotaReached, "Allocation Quota Reached");
         }
         // Defer: ask the adapter for a relay socket on the requested family.
@@ -978,8 +1003,19 @@ private:
 
     result<void, Error> handle_peer_datagram(TransportAddress relayed, TransportAddress peer,
                                              Bytes data) {
-        for (auto& [client, alloc] : allocations_) {
-            if (alloc.relayed == relayed) {
+        for (auto it = allocations_.begin(); it != allocations_.end(); ++it) {
+            if (it->second.relayed != relayed) continue;
+            // Allocation liveness at use time: peer traffic must not be
+            // relayed for an allocation that expired between timer sweeps
+            // (the client-side paths have gated this since v0.7.0; the
+            // peer-originated paths were the missing siblings).
+            if (!allocation_live(it->second, now())) {
+                retire_allocation(it);
+                return {};
+            }
+            auto& alloc = it->second;
+            const auto& client = it->first;
+            {
                 // RFC 8656 §11.3: the permission set gates relaying first --
                 // a channel only decides the *formatting* (ChannelData vs
                 // Data indication). A channel outlives its permission
@@ -1023,8 +1059,14 @@ private:
 
     result<void, Error> handle_peer_icmp(TransportAddress relayed, TransportAddress peer,
                                          Icmp icmp) {
-        for (auto& [client, alloc] : allocations_) {
-            if (alloc.relayed == relayed) {
+        for (auto it = allocations_.begin(); it != allocations_.end(); ++it) {
+            if (it->second.relayed != relayed) continue;
+            if (!allocation_live(it->second, now())) {
+                retire_allocation(it);
+                return {};
+            }
+            auto& [client, alloc] = *it;
+            {
                 // RFC 8656 §11.3 applies to ICMP relaying too: the
                 // permission set gates it (a channel alone no longer does),
                 // with the same use-time expiry comparison.

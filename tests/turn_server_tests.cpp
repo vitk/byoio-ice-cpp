@@ -407,6 +407,7 @@ struct Harness {
         ev.peer = p;
         ev.data = std::move(data);
         (void)agent.handle_event(ev);
+        drain_actions();
     }
 
     void peer_icmp(TransportAddress r, TransportAddress p, Icmp icmp) {
@@ -416,6 +417,7 @@ struct Harness {
         ev.peer = p;
         ev.icmp = std::move(icmp);
         (void)agent.handle_event(ev);
+        drain_actions();
     }
 
     void advance(Duration d) {
@@ -2236,4 +2238,97 @@ TEST_CASE("expired server state is inert without a timer drive") {
     h.deliver(client, make_refresh(rf, 600));
     const auto out = h.drain_one();
     CHECK(error_code_of(decode_resp(to_span(out.bytes))) == 437);
+}
+
+// P2-3 (v0.7.0 review): peer-originated paths must gate on allocation
+// liveness at use time, like the client-originated ones. This scenario
+// isolates the expired allocation: permission and channel were created
+// late in its life and are still live when it expires.
+TEST_CASE("peer traffic on an expired allocation is dropped and retires it") {
+    TestAccess::set_now(TimePoint{});
+    Harness h;
+    complete_allocate(h, client, relayed);  // allocation expires at +600s
+
+    // Late in the allocation's life: permission (300s) and channel (600s)
+    // outlive it.
+    h.agent.set_now(TimePoint{} + std::chrono::seconds(500));
+    TxnId cp{};
+    cp[0] = std::byte{0xE1};
+    h.deliver(client, make_create_permission(cp, peer));
+    (void)h.drain_one();
+    TxnId cb{};
+    cb[0] = std::byte{0xE2};
+    h.deliver(client, make_channel_bind(cb, 0x4100, peer));
+    (void)h.drain_one();
+    h.actions.clear();
+    while (h.try_write()) {
+    }
+
+    // Allocation expired, permission and channel still live: peer traffic
+    // must NOT be relayed, and the retirement fires without a timer drive.
+    h.agent.set_now(TimePoint{} + std::chrono::seconds(650));
+    h.peer_datagram(relayed, peer, from_hex("aa"));
+    CHECK(!h.try_write().has_value());  // no ChannelData / Data indication
+    CHECK(find_action(h.actions, ServerAction::Kind::AllocationExpired) != nullptr);
+    CHECK(find_action(h.actions, ServerAction::Kind::FreeRelaySocket) != nullptr);
+
+    // The same gate applies to ICMP relaying (on a fresh allocation; the
+    // one above was retired).
+    h.agent.set_now(TimePoint{} + std::chrono::seconds(0));
+    TestAccess::set_now(TimePoint{});
+    Harness h2;
+    complete_allocate(h2, client, relayed);
+    h2.agent.set_now(TimePoint{} + std::chrono::seconds(500));
+    TxnId cp2{};
+    cp2[0] = std::byte{0xE3};
+    h2.deliver(client, make_create_permission(cp2, peer));
+    (void)h2.drain_one();
+    h2.actions.clear();
+    while (h2.try_write()) {
+    }
+    h2.agent.set_now(TimePoint{} + std::chrono::seconds(650));
+    Icmp icmp{};
+    icmp.type = 3;
+    icmp.code = 1;
+    h2.peer_icmp(relayed, peer, icmp);
+    CHECK(!h2.try_write().has_value());
+    CHECK(find_action(h2.actions, ServerAction::Kind::AllocationExpired) != nullptr);
+}
+
+// P3-12 (v0.7.0 review): an expired-but-unswept allocation must not block a
+// fresh Allocate with 437 nor count against a quota -- a new Allocate is
+// exactly how the client replaces it.
+TEST_CASE("a fresh Allocate after expiry (no timer drive) is admitted") {
+    TestAccess::set_now(TimePoint{});
+    Harness h;
+    complete_allocate(h, client, relayed);
+
+    // Expired, never swept.
+    h.agent.set_now(TimePoint{} + std::chrono::seconds(700));
+
+    // Same 5-tuple: the expired entry is retired, and the fresh Allocate
+    // is admitted (deferred relay-bind, no 437 response).
+    TxnId txn{};
+    txn[0] = std::byte{0xD1};
+    h.deliver(client, make_allocate(txn));
+    CHECK(find_action(h.actions, ServerAction::Kind::AllocationExpired) != nullptr);
+    CHECK(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) != nullptr);
+    CHECK(!h.try_write().has_value());  // a 437 would be an error response here
+}
+
+TEST_CASE("an expired allocation does not count against the quota") {
+    TestAccess::set_now(TimePoint{});
+    Harness h;
+    h.agent.set_allocation_quota(1);
+    complete_allocate(h, client, relayed);
+
+    // Expired, never swept: the single quota slot is free for another
+    // client (a 486 would be an error response with no action).
+    h.agent.set_now(TimePoint{} + std::chrono::seconds(700));
+    const auto client2 = TransportAddress::ipv4({192, 0, 2, 9}, 32854);
+    TxnId t2{};
+    t2[0] = std::byte{0xD2};
+    h.deliver(client2, make_allocate(t2));
+    CHECK(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) != nullptr);
+    CHECK(!h.try_write().has_value());  // not 486
 }

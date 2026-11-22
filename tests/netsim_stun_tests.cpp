@@ -56,11 +56,13 @@ std::optional<StunClientEvent> run_binding(SimNetwork& net, StunClientTransactio
         if (auto ev = client.poll_read()) return ev;
 
         while (auto pkt = server_sock.recvfrom()) {
+            server.set_now(net.now());
             (void)server.handle_read({pkt->first, std::move(pkt->second)});
         }
         drain_server_write();
 
         while (auto pkt = client_sock.recvfrom()) {
+            client.set_now(net.now());
             (void)client.handle_read({pkt->first, std::move(pkt->second)});
             drain_client_write();
             if (auto ev = client.poll_read()) return ev;

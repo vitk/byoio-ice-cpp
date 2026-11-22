@@ -6,7 +6,7 @@
 #   build     - gcc/clang matrix x {base, ASan+UBSan, examples} + a clang
 #               libFuzzer smoke job (the 4 fuzzers run 2s regression passes
 #               via ctest, see fuzz/CMakeLists.txt).
-#   clang-tidy- advisory lint pass (see .clang-tidy for the rule set).
+#   clang-tidy- blocking lint pass (--warnings-as-errors=* on the CLI).
 #   coverage  - Clang source-based coverage; uploads the HTML report artifact.
 #   msvc      - MSVC build+test on windows-latest (floating toolchain), blocking.
 #   coturn   - Boost.Asio TCP/TLS streams against a provisioned coturn.
@@ -60,7 +60,8 @@ jobs:
             cxx: clang++
             opts: -DBYOIO_SANITIZERS=ON
           # libFuzzer runtime is Clang-only (fuzz/CMakeLists.txt gates on it);
-          # includes the 25 test suites plus the 7 short fuzz regression runs.
+          # includes the 25 test suites plus the 7 short fuzz regression runs and the
+          # 2 deterministic seed-reachability checks.
           - name: clang-fuzz
             cxx: clang++
             opts: -DBYOIO_BUILD_FUZZ=ON
@@ -143,12 +144,20 @@ jobs:
       - name: No-skips gate
         # A missing turnserver degrades every interop entry to skip-77 --
         # and ctest treats a skip as success, so re-running the same tests
-        # cannot catch it. Assert the output contains zero "Skipped" lines;
-        # a skip here means the fixture silently lost its turnserver.
+        # cannot catch it. Assert the output contains zero "Skipped" lines
+        # AND that at least one test matched (--no-tests=error): zero
+        # matching tests used to pass the gate vacuously. Output is printed
+        # before any exit so a failing run keeps its diagnostics.
         run: |
-          set -euo pipefail
-          output=$(ctest --test-dir build -R "byoio_coturn_.*_interop" --output-on-failure)
+          set -uo pipefail
+          output=$(ctest --test-dir build -R "byoio_coturn_.*_interop" \
+                          --output-on-failure --no-tests=error)
+          status=$?
           printf '%s\n' "$output"
+          if [ $status -ne 0 ]; then
+            echo "::error::coturn interop ctest failed (exit $status)"
+            exit $status
+          fi
           if printf '%s\n' "$output" | grep -q 'Skipped'; then
             echo "::error::coturn interop test(s) skipped -- turnserver fixture missing"
             exit 1

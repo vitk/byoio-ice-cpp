@@ -8,7 +8,92 @@ as a dependency").
 
 ## [Unreleased]
 
-_Nothing yet._
+### Added
+
+- `IceAgent::set_now(t)` and `CandidateGatherer::set_now(t)`: the composite
+  machines now follow the same clock contract as the plain STUN/TURN
+  machines — one call stamps the composite and propagates to every embedded
+  transaction, never dispatching. The gatherer's hidden real-clock read on
+  interface supply is gone, so virtual-time operation works end to end.
+- Deterministic seed-reachability checks (`seed_reachability_turn/ice`)
+  next to the crash-smoke fuzz gates: they replay the committed seeds in
+  sorted order and assert observable-effect counters (authenticated
+  allocations, relayed data, use-time retirement, nomination/completion),
+  so a do-nothing fuzz target can no longer pass as "coverage". Both were
+  proven to fail with their target's feedback loop disabled.
+- A clock-only advance mode in the TURN fuzzer (half the timer jumps no
+  longer drive the sweep), making the expired-but-unswept use-time state
+  reachable; ICE gained a self-contained bootstrap op so one seed input
+  walks a full session regardless of libFuzzer's seed shuffling.
+
+### Fixed
+
+- **Consent spin after terminal failure**: declaring Failed now closes
+  in-flight consent transactions and clears their scheduling state —
+  `poll_timeout()` previously kept reporting consent deadlines nothing
+  would ever service (a README-style loop spun at full CPU).
+- **Pre-Start end-of-candidates**: checklist failure can no longer be
+  inferred before `start()` (trickle signalling both sides done used to
+  latch `agent_failed_`, silently disabling consent for a session that
+  then completed).
+- **Two latent conclusion bugs** found while hardening the above: the
+  inbound-USE-CANDIDATE nomination path never called `maybe_conclude()`
+  (a Controlled session concluded only on the next timer drive — the
+  stale pacing deadline was accidentally load-bearing), and finished
+  check transactions lingered in `active_checks_` until the next sweep,
+  holding the conclusion gate shut.
+- **Accepted nominations survive the pair cap**: `start()`'s rebuild
+  protects accepted pre-Start nomination identities from priority-based
+  eviction (they displace the lowest unprotected pair; the bound holds).
+  Restoration no longer replays `Nominated`/`Completed` the consumer
+  already saw for the same generation.
+- **Retired transactions keep a cleanup wake-up**: `poll_timeout()`
+  advertises retired-check deadlines (only timeout drives remove them);
+  after conclusion with consent off the agent previously reported no
+  wake-up while retired state stayed live forever.
+- **Lite agents schedule no idle Ta wake-ups** (§2.5: they generate no
+  checks at all).
+- **TURN peer/ICMP allocation liveness at use time**: peer datagrams and
+  ICMP relaying gate on allocation expiry like the client-side paths, and
+  retirement is centralized (`retire_allocation`) so the timer sweep and
+  every use-time check share one-shot cleanup. An expired-but-unswept
+  allocation no longer blocks a fresh Allocate with 437 nor counts
+  against the quota.
+- **Delete transaction ownership**: `terminal_recover` keys its
+  `Deleting → Allocated` recovery to the failing transaction (a Refresh
+  with LIFETIME=0), so a sibling permission failure — error response or
+  timeout — can no longer undo an in-flight Delete whose success then
+  read as an ordinary refresh. A timed-out Delete arms no allocation
+  refresh (it must not start extending an allocation the caller asked to
+  close).
+- **Maintenance retries are lifetime-bounded**: the retry deadline is
+  clamped to the resource's remaining lifetime minus the retransmission
+  budget, so retries fire while the resource is still live under the
+  default policy too (fixed 30 s backoff + 39.5 s give-up overran the
+  60 s refresh margin; permissions died unretried).
+- **Both-lite bounded honestly**: `lite + peer_is_lite + trickle` is
+  rejected at `start()` (the §6.2 selection runs once; trickled
+  candidates would silently stall); the selection is gated to the
+  Controlling role; documentation states `peer_is_lite` belongs on both
+  peers and conformance marks multi-pair completion partial (§8.2's
+  updated candidate exchange is not implemented).
+- **Clock-contract sweep**: custom example loops (turn_echo,
+  turn_coturn_test) and the netsim harnesses stamp the machine clock
+  before reads/writes/events; the loopback clock-contract test gained a
+  real delayed-response leg so the pre-read synchronization actually
+  executes.
+- **CI no-skips gate**: `--no-tests=error` (zero matching tests used to
+  pass vacuously) and failure diagnostics are preserved (output prints
+  before propagating a non-zero ctest status).
+
+### Documentation
+
+- README: the clock contract covers `handle_event` inputs and names the
+  composite `set_now` APIs; clang-tidy described as blocking (it has
+  `--warnings-as-errors=*` since v0.6.0); fuzz run counts corrected.
+- conformance.md: the ICE-lite row no longer claims the both-lite flag
+  forces a role; the both-lite row is marked partial with the §8.2
+  limitation and the both-peers requirement.
 
 ## [0.7.0] — 2026-11-22
 

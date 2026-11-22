@@ -82,6 +82,11 @@ struct Session {
 // both have state to work on, without unbounded growth across a fuzz run.
 std::map<TransportAddress, Session> sessions;
 
+// Observable-effect counters for fuzz/reachability regression checks: the
+// crash-smoke CTest gate cannot tell a do-nothing target from a real one,
+// so the reachability test replays the committed seeds and asserts these.
+unsigned act_allocate = 0, act_send_to_peer = 0, act_allocation_expired = 0, act_free_relay = 0;
+
 Session& touch(const TransportAddress& client) {
     auto it = sessions.find(client);
     if (it == sessions.end()) {
@@ -129,6 +134,22 @@ void harvest() {
         }
     }
     while (auto a = server.poll_read()) {
+        switch (a->kind) {
+            case ServerAction::Kind::AllocateRelaySocket:
+                ++act_allocate;
+                break;
+            case ServerAction::Kind::SendToPeer:
+                ++act_send_to_peer;
+                break;
+            case ServerAction::Kind::AllocationExpired:
+                ++act_allocation_expired;
+                break;
+            case ServerAction::Kind::FreeRelaySocket:
+                ++act_free_relay;
+                break;
+            default:
+                break;
+        }
         if (a->kind == ServerAction::Kind::AllocateRelaySocket) {
             auto it = sessions.find(a->client);
             if (it != sessions.end()) it->second.token = a->operation;
@@ -311,7 +332,12 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             for (std::size_t i = 0; i < 8 && i < n; ++i) ms = (ms << 8) | payload[i];
             ms %= 100'000;
             server.set_now(server.now() + std::chrono::milliseconds(ms));
-            (void)server.handle_timeout(server.now());
+            // Half the jumps drive the timer sweep; half only move the
+            // clock. The clock-only mode leaves allocations
+            // expired-but-unswept, which is exactly the state the use-time
+            // gates exist for -- driving handle_timeout() on every jump
+            // made that branch unreachable (v0.7.0 review item 11).
+            if ((payload[8 % n] & 1u) == 0) (void)server.handle_timeout(server.now());
             break;
         }
         case 5: {

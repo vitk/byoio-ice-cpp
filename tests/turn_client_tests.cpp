@@ -482,6 +482,121 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         CHECK(ev->lifetime == 1800);
     }
 
+    // P2-4 (v0.7.0 review): a sibling transaction's terminal failure must not
+    // undo an in-flight Delete. terminal_recover() recovered Deleting ->
+    // Allocated for ANY method (both the v0.6.0 error-response variant and
+    // the v0.7.0 timeout variant), so a concurrent permission failure
+    // cleared the Delete state and its later success read as an ordinary
+    // refresh (allocated=1, no AllocationClosed, one AllocationRefreshed).
+    TEST_CASE("a sibling failure does not undo an in-flight Delete") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        allocate_ok(h, 600);
+
+        // An in-flight CreatePermission (the sibling) and the Delete.
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
+        h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+        const auto cp_out = h.drain_one();
+        const auto cp_txn = txn_of(to_span(cp_out.bytes));
+
+        h.send(make_cmd(TurnClientCmd::Kind::Delete));
+        const auto del_out = h.drain_one();
+        const auto del_txn = txn_of(to_span(del_out.bytes));
+
+        // The sibling fails terminally (437) while the Delete is in flight.
+        h.deliver(sign(make_error(cp_txn, kMethodCreatePermission, 403, "Forbidden")));
+        const auto sib_ev = h.poll_event();
+        REQUIRE(sib_ev.has_value());
+        CHECK(sib_ev->kind == TurnClientEvent::Kind::PermissionError);
+
+        // The Delete response must still close the allocation -- not be
+        // reinterpreted as an ordinary refresh.
+        h.deliver(sign([&] {
+            TurnMessage m;
+            m.method = kMethodRefresh;
+            m.cls = MsgClass::Success;
+            m.txn_id = del_txn;
+            m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{0}}});
+            return unwrap(byoio::turn::encode(m));
+        }()));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::AllocationClosed);
+        CHECK(h.tc.closed());
+        CHECK(!h.tc.allocated());
+    }
+
+    // P2-7 (v0.7.0 review): the maintenance retry must fire while the
+    // resource is still live under the DEFAULT retransmission policy too.
+    // The fixed 30 s backoff plus the default 39.5 s give-up window overran
+    // the 60 s refresh margin (permission refreshed at 240 s of a 300 s
+    // lifetime: 279.5 + 30 = 309.5 > 300) -- the permission died unretried.
+    TEST_CASE("a timed-out permission retry fires before expiry under the default policy") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;  // kDefaultRetxPolicy
+        allocate_ok(h, 600);
+
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
+        h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+        const auto out2 = h.drain_one();
+        h.deliver(sign(make_createperm_success(txn_of(to_span(out2.bytes)))));
+        (void)h.poll_event();  // PermissionOk; expiry at +300 s
+
+        // Auto-refresh fires at 240 s; let it give up (~39.5 s more).
+        h.advance(std::chrono::seconds(240));
+        (void)h.drain_one();
+        for (int i = 0; i < 42; ++i) h.advance(std::chrono::seconds(1));  // t=282
+        bool saw_permission_error = false;
+        while (auto ev = h.poll_event()) {
+            saw_permission_error |= ev->kind == TurnClientEvent::Kind::PermissionError;
+        }
+        REQUIRE(saw_permission_error);
+        while (h.tc.poll_write()) {
+        }  // drain the give-up phase's queued retransmissions
+
+        // The retry must go out before the permission expires at 300 s.
+        // (maintenance_retry_at clamps the backoff to the remaining
+        // lifetime minus the retransmission budget.)
+        bool retried = false;
+        for (int i = 0; i < 17 && !retried; ++i) {  // drive to t=299
+            h.advance(std::chrono::seconds(1));
+            while (auto o = h.tc.poll_write()) {
+                auto m = byoio::turn::decode(to_span(o->bytes));
+                REQUIRE(m);
+                retried |= m.value().method == kMethodCreatePermission;
+            }
+            while (h.tc.poll_event()) {
+            }
+        }
+        CHECK(retried);
+    }
+
+    // P3-12 (v0.7.0 review): a timed-out Delete must not arm an allocation
+    // refresh -- that silently started extending an allocation the caller
+    // asked to close.
+    TEST_CASE("a timed-out Delete arms no allocation refresh") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        RetxPolicy rp{};
+        rp.max_total_time = std::chrono::seconds(10);
+        Harness h{rp};
+        allocate_ok(h, 600);
+
+        h.send(make_cmd(TurnClientCmd::Kind::Delete));
+        (void)h.drain_one();
+        h.advance(std::chrono::seconds(11));  // Delete times out
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::Error);
+
+        // No maintenance wake-up: nothing may send a Refresh later.
+        h.advance(std::chrono::seconds(120));
+        bool any_out = false;
+        while (auto o = h.tc.poll_write()) {
+            any_out = true;
+        }
+        CHECK(!any_out);
+    }
+
     TEST_CASE("Delete (Refresh LIFETIME=0) emits AllocationClosed") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;

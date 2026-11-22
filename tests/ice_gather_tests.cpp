@@ -851,6 +851,127 @@ TEST_CASE("gatherer requests are armed on the construction-time clock") {
     CHECK(*deadline >= construction);
 }
 
+// P1-2 (v0.7.0 review): a virtual-clock gatherer must run entirely on the
+// adapter's clock. The v0.7.0 SuppliedInterfaces handler read Clock::now()
+// directly, silently switching a virtual-time session into the real clock
+// domain -- deadlines landed far in the virtual past/future and virtual
+// timeout drives never retransmitted or terminated.
+TEST_CASE("a virtual-clock gatherer runs entirely on the adapter's clock") {
+    const auto iface = v4(10, 0, 0, 5, 5000);
+    const auto stun_server = v4(198, 51, 100, 1, 3478);
+    GatherConfig cfg;
+    cfg.stun_servers = {StunServerConfig{stun_server}};
+    cfg.retx_policy = RetxPolicy{.rto = std::chrono::milliseconds(100),
+                                 .max_total_time = std::chrono::milliseconds(1000)};
+    CandidateGatherer<> gath{cfg};
+    // Anchor the virtual clock well away from the real one.
+    const auto virt = byoio::stun::Clock::now() + std::chrono::hours(1);
+
+    gath.set_now(virt);
+    CHECK(gath.handle_write(start_gathering()));
+    (void)gath.poll_event();
+    gath.set_now(virt + std::chrono::milliseconds(700));  // slow enumeration
+    CHECK(gath.handle_write(supply_interfaces({InterfaceAddress{iface}})));
+    (void)gath.poll_read();  // host candidate
+
+    auto out = gath.poll_write();
+    REQUIRE(out.has_value());
+    const auto deadline = gath.poll_timeout();
+    REQUIRE(deadline.has_value());
+    CHECK(*deadline >= virt + std::chrono::milliseconds(700));  // armed from arrival
+    CHECK(*deadline < virt + std::chrono::seconds(2));          // not the real clock domain
+
+    // Virtual drives alone retransmit and terminate (STUN give-up -> the
+    // srflx slot finishes -> Complete) with no real-time sleep.
+    auto now = virt + std::chrono::milliseconds(700);
+    while (now < virt + std::chrono::seconds(3)) {
+        now += std::chrono::milliseconds(50);
+        gath.set_now(now);
+        (void)gath.handle_timeout(now);
+    }
+    bool complete = false;
+    while (auto e = gath.poll_read()) {
+        complete |= e->kind == GatheredCandidate::Kind::Complete;
+    }
+    CHECK(complete);
+}
+
+// P1-2 (v0.7.0 review): a delayed TURN challenge response must arm its
+// reissue from arrival time. The embedded TurnClient kept the creation-time
+// clock, so a 401 arriving 700 ms in armed an already-overdue retry.
+TEST_CASE("a delayed TURN challenge re-arms from arrival time under virtual time") {
+    const auto iface = v4(10, 0, 0, 5, 5000);
+    const auto server = v4(198, 51, 100, 2, 3478);
+    GatherConfig cfg;
+    cfg.turn_servers = {TurnServerConfig{server, "alice", "secret"}};
+    cfg.retx_policy = RetxPolicy{.rto = std::chrono::milliseconds(500)};
+    CandidateGatherer<> gath{cfg};
+    const auto virt = byoio::stun::Clock::now() + std::chrono::hours(2);
+
+    gath.set_now(virt);
+    CHECK(gath.handle_write(start_gathering()));
+    (void)gath.poll_event();
+    CHECK(gath.handle_write(supply_interfaces({InterfaceAddress{iface}})));
+
+    std::optional<Bytes> turn_req;
+    while (auto o = gath.poll_write()) turn_req = o->bytes;
+    REQUIRE(turn_req.has_value());
+
+    // The 401 arrives 700 ms after the Allocate was sent.
+    const auto arrival = virt + std::chrono::milliseconds(700);
+    gath.set_now(arrival);
+    byoio::turn::TurnMessage challenge;
+    challenge.method = byoio::turn::kMethodAllocate;
+    challenge.cls = byoio::stun::MsgClass::Error;
+    challenge.txn_id = turn_txn_of(to_span(*turn_req));
+    challenge.attrs.push_back(
+        shared_attr(byoio::stun::kAttrErrorCode,
+                    byoio::stun::AttrValue{byoio::stun::ErrorCode{401, "Unauthenticated"}}));
+    challenge.attrs.push_back(shared_attr(
+        byoio::stun::kAttrRealm, byoio::stun::AttrValue{byoio::stun::TextAttr{"example.org"}}));
+    challenge.attrs.push_back(shared_attr(
+        byoio::stun::kAttrNonce, byoio::stun::AttrValue{byoio::stun::TextAttr{"nonce-1"}}));
+    CHECK(gath.handle_read(
+        GatherInboundDatagram{iface, server, byoio::turn::encode(challenge).value()}));
+
+    auto reissued = gath.poll_write();
+    REQUIRE(reissued.has_value());
+    const auto deadline = gath.poll_timeout();
+    REQUIRE(deadline.has_value());
+    // The retransmission deadline counts from the challenge's arrival, not
+    // from the original Allocate's send time.
+    CHECK(*deadline >= arrival + std::chrono::milliseconds(400));
+}
+
+// P1-2 (v0.7.0 review): two gatherers on two different virtual clocks must
+// not interfere (guards the pre-v0.6 static-clock regression class).
+TEST_CASE("two gatherers keep independent clocks") {
+    const auto iface = v4(10, 0, 0, 5, 5000);
+    const auto stun_server = v4(198, 51, 100, 1, 3478);
+    GatherConfig cfg;
+    cfg.stun_servers = {StunServerConfig{stun_server}};
+    cfg.retx_policy = RetxPolicy{.rto = std::chrono::milliseconds(100)};
+    CandidateGatherer<> a{cfg}, b{cfg};
+    const auto base = byoio::stun::Clock::now();
+    const auto t_a = base + std::chrono::hours(1);
+    const auto t_b = base - std::chrono::hours(1);
+
+    for (auto& [g, t] : {std::pair{&a, t_a}, std::pair{&b, t_b}}) {
+        g->set_now(t);
+        CHECK(g->handle_write(start_gathering()));
+        (void)g->poll_event();
+        g->set_now(t);
+        CHECK(g->handle_write(supply_interfaces({InterfaceAddress{iface}})));
+        (void)g->poll_read();
+    }
+    const auto da = a.poll_timeout();
+    const auto db = b.poll_timeout();
+    REQUIRE(da.has_value());
+    REQUIRE(db.has_value());
+    CHECK(*da >= t_a);
+    CHECK(*db < t_a - std::chrono::minutes(50));
+}
+
 TEST_CASE("cancel() flushes queued adapter requests (EnumerateInterfaces/mDNS)") {
     const auto stun_server = v4(198, 51, 100, 1, 3478);
     GatherConfig cfg;

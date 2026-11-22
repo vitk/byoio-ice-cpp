@@ -168,7 +168,8 @@ TEST_SUITE("IceAgent end-to-end convergence (RFC 8445 §7/§8)") {
         IceAgentConfig bob_cfg;
         bob_cfg.local = {"bufrag", "bpwd"};
         bob_cfg.remote = {"aufrag", "apwd"};
-        bob_cfg.role = IceRole::Controlling;  // ignored: lite always forces Controlled
+        bob_cfg.role = IceRole::Controlling;  // redundant: lite alone forces Controlled (§4.2);
+                                              // the bare-default case has its own test below
         bob_cfg.tiebreaker = 1;
         Agent bob{bob_cfg};
 
@@ -395,9 +396,8 @@ TEST_SUITE("IceAgent ICE-lite (RFC 8445 §4.2/§6.2/§7.3.2)") {
         IceAgentConfig bob_cfg;
         bob_cfg.local = {"bufrag", "bpwd"};
         bob_cfg.remote = {"aufrag", "apwd"};
-        bob_cfg.role = IceRole::Controlled;  // lite forces Controlled (§4.2);
-                                             // lite+Controlling is reserved for
-                                             // the both-lite assertion (§6.2)
+        bob_cfg.role = IceRole::Controlled;  // redundant: lite forces Controlled (§4.2);
+                                             // the bare-default case has its own test
         bob_cfg.tiebreaker = 50;
         bob_cfg.lite = true;
         Agent bob{bob_cfg};
@@ -1618,13 +1618,158 @@ TEST_CASE("a lite pre-Start USE-CANDIDATE still concludes after start() rebuilds
 
     REQUIRE(lite.handle_write(start_ice_checks()));
     // start() re-anchors the nomination on the rebuilt checklist (the old
-    // indices are meaningless) and re-concludes: Nominated and Completed are
-    // re-emitted against the new ordering, and the session is not a hung
-    // Running checklist.
+    // indices are meaningless) and restores the conclusion -- WITHOUT
+    // replaying Nominated/Completed the consumer already saw for this
+    // generation (v0.7.0 re-reviewed the re-emission as a duplicate-event
+    // defect). The session is not a hung Running checklist and stays quiet.
     const auto evs = drain_events(lite);
-    CHECK(has_kind(evs, IceAgentEvent::Kind::Nominated));
-    CHECK(has_kind(evs, IceAgentEvent::Kind::Completed));
+    CHECK(evs.empty());
     CHECK(lite.state() == ChecklistState::Completed);
+    CHECK(!lite.poll_timeout().has_value());
+}
+
+// P2-5 (v0.7.0 review): an accepted pre-Start nomination must survive the
+// pair cap applied by start()'s rebuild. The cap keeps only the
+// top-priority pairs, so a nominated-but-lower-priority pair was silently
+// evicted and the re-apply had nothing to restore (a hung Running session).
+TEST_CASE("an accepted pre-Start nomination survives the candidate-pair cap") {
+    const auto local_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26196);
+    const auto remote_hi = TransportAddress::ipv4({127, 0, 0, 1}, 26197);
+    const auto remote_lo = TransportAddress::ipv4({127, 0, 0, 1}, 26198);
+    IceAgentConfig cfg;
+    cfg.local = {"lite", "lite-password"};
+    cfg.remote = {"peer", "peer-password"};
+    cfg.role = IceRole::Controlled;
+    cfg.lite = true;
+    cfg.max_candidate_pairs = 1;
+    Agent lite{cfg};
+    OpenSSLCrypto crypto;
+    auto remote = [](TransportAddress a, std::uint32_t prio) {
+        Candidate c = host_candidate(a, kComponentRtp);
+        c.priority = prio;
+        return c;
+    };
+    REQUIRE(lite.handle_write(add_local_candidate(host_candidate(local_addr, kComponentRtp))));
+    REQUIRE(lite.handle_write(add_remote_candidate(remote(remote_hi, 200))));
+    REQUIRE(lite.handle_write(add_remote_candidate(remote(remote_lo, 100))));
+
+    // The peer nominates over the lower-priority remote candidate.
+    const auto req = build_check_request(TxnId{}, "peer", cfg.local, 100, IceRole::Controlling, 7,
+                                         /*use_candidate=*/true, crypto);
+    REQUIRE(req);
+    REQUIRE(lite.handle_read(IceInboundDatagram{local_addr, remote_lo, req.value()}));
+    (void)drain_events(lite);  // the pre-Start Nominated/Completed
+
+    REQUIRE(lite.handle_write(start_ice_checks()));
+    // The accepted pair displaced the higher-priority one: the session is
+    // Complete on the *nominated* pair, not hung Running on the survivor.
+    CHECK(drain_events(lite).empty());  // no replayed lifecycle events
+    CHECK(lite.state() == ChecklistState::Completed);
+}
+
+// P2-6 (v0.7.0 review): retired transactions are only removed by timeout
+// drives, so poll_timeout() must advertise their deadlines; after
+// conclusion with consent off, the agent otherwise reports no wake-up
+// while retired state stays live forever.
+TEST_CASE("retired transactions keep a cleanup wake-up after conclusion") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26204);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26205);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlled;
+    cfg.consent = false;
+    cfg.retx_policy = RetxPolicy{.rto = std::chrono::milliseconds(100),
+                                 .max_total_time = std::chrono::milliseconds(1000)};
+    Agent alice{cfg};
+    OpenSSLCrypto crypto;
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+
+    Agent::time_type now{};
+    now += std::chrono::milliseconds(5);
+    REQUIRE(alice.handle_timeout(now));
+    // Drain and discard the first check's request: once the transaction
+    // retires, its retransmissions are drained internally, but this
+    // already-queued datagram would otherwise be answered below and
+    // complete the retired transaction early (correctly, per §7.3.1.4 --
+    // just not what this scheduling test wants).
+    while (alice.poll_write()) {
+    }
+
+    // An inbound check triggers a replacement for the in-flight one; the
+    // original retires (§7.3.1.4).
+    auto trigger =
+        build_check_request(TxnId{}, "bob", cfg.local, 100, IceRole::Controlling, 7, false, crypto);
+    REQUIRE(trigger);
+    REQUIRE(alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, trigger.value()}));
+    now += std::chrono::milliseconds(50);
+    REQUIRE(alice.handle_timeout(now));
+
+    // Answer the (triggered) check, then let the peer nominate us: the
+    // session concludes while the retired transaction is still live.
+    bool answered = false, nominated = false;
+    for (int tick = 0; tick < 20 && !nominated; ++tick) {
+        now += std::chrono::milliseconds(50);
+        REQUIRE(alice.handle_timeout(now));
+        while (auto out = alice.poll_write()) {
+            auto m = byoio::stun::decode(to_span(out->bytes));
+            REQUIRE(m);
+            if (m.value().cls != MsgClass::Request) continue;
+            auto resp =
+                build_check_success_response(m.value().txn_id, out->local, "bob-password", crypto);
+            REQUIRE(resp);
+            REQUIRE(alice.handle_read(IceInboundDatagram{out->local, bob_addr, resp.value()}));
+            answered = true;
+        }
+        if (answered) {
+            auto nom = build_check_request(TxnId{}, "bob", cfg.local, 100, IceRole::Controlling, 7,
+                                           true, crypto);
+            REQUIRE(nom);
+            REQUIRE(alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, nom.value()}));
+        }
+        while (auto ev = alice.poll_event()) {
+            nominated |= ev->kind == IceAgentEvent::Kind::Nominated;
+        }
+    }
+    REQUIRE(nominated);
+    REQUIRE(alice.state() == ChecklistState::Completed);
+
+    // Concluded + no consent: the only legitimate wake-up is the retired
+    // transaction's expiry. Driving only advertised deadlines must drain
+    // it and then leave nothing to wake up for.
+    int wakes = 0;
+    for (int i = 0; i < 100; ++i) {
+        auto wake = alice.poll_timeout();
+        if (!wake) break;
+        ++wakes;
+        now = *wake;
+        REQUIRE(alice.handle_timeout(now));
+    }
+    CHECK(wakes > 0);                          // the retired deadline was reported
+    CHECK(!alice.poll_timeout().has_value());  // ... and drained
+}
+
+// P3-12 (v0.7.0 review): a lite agent generates no checks (§2.5) and no
+// consent -- an uncompleted lite session must not schedule idle Ta
+// wake-ups.
+TEST_CASE("an uncompleted lite agent schedules no Ta wake-ups") {
+    const auto lite_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26206);
+    const auto peer_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26207);
+    IceAgentConfig cfg;
+    cfg.local = {"lite", "lite-password"};
+    cfg.remote = {"peer", "peer-password"};
+    cfg.role = IceRole::Controlled;
+    cfg.lite = true;
+    Agent lite{cfg};
+    REQUIRE(lite.handle_write(add_local_candidate(host_candidate(lite_addr, kComponentRtp))));
+    REQUIRE(lite.handle_write(add_remote_candidate(host_candidate(peer_addr, kComponentRtp))));
+    REQUIRE(lite.handle_write(start_ice_checks()));
+    Agent::time_type now{};
+    now += std::chrono::milliseconds(500);
+    REQUIRE(lite.handle_timeout(now));
+    CHECK(!lite.poll_timeout().has_value());
 }
 
 // P2-1 (v0.6.0 review): the pre-Start nomination snapshot kept only the
@@ -1836,6 +1981,38 @@ TEST_CASE("both-lite: the controlling side selects the pair at Start (§6.2)") {
     CHECK(alice.state() == ChecklistState::Completed);
     // No datagrams at all between lite agents.
     CHECK(!alice.poll_write().has_value());
+
+    // P2-9 (v0.7.0 review): the BOTH-endpoint contract. The peer also
+    // sets peer_is_lite; the §6.2 selector is the controlling side only --
+    // the controlled lite peer generates no checks and waits for the
+    // selection via the application's signaling (the documented §8.2
+    // reconciliation limitation; no STUN is exchanged to carry it).
+    bc.peer_is_lite = true;
+    Agent bob2{bc};
+    REQUIRE(bob2.handle_write(add_local_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(bob2.handle_write(add_remote_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(bob2.handle_write(start_ice_checks()));
+    REQUIRE(bob2.handle_timeout(Agent::time_type{} + std::chrono::milliseconds(5)));
+    CHECK(drain_events(bob2).empty());
+    CHECK(bob2.state() == ChecklistState::Running);
+    CHECK(!bob2.poll_write().has_value());
+}
+
+// P2-9 (v0.7.0 review): both-lite + trickle cannot converge (the §6.2
+// selection runs once at Start; trickled candidates would never re-select),
+// so Start() rejects the combination instead of stalling silently.
+TEST_CASE("both-lite with trickle is rejected at Start") {
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlling;
+    cfg.peer_is_lite = true;
+    cfg.lite = true;
+    cfg.trickle = true;
+    Agent alice{cfg};
+    const auto res = alice.handle_write(start_ice_checks());
+    REQUIRE(!res);
+    CHECK(res.error().message.value_or("").find("trickle") != std::string::npos);
 }
 
 // Regression (v0.6.0 P1-1): a config that only sets lite = true — the
@@ -1935,4 +2112,172 @@ TEST_CASE("poll_timeout() stops reporting the pacing deadline after conclusion")
     }
     CHECK(spins == 0);
     CHECK(!alice.poll_timeout().has_value());
+}
+
+// P1-2 (v0.7.0 review): the agent follows the composite clock contract --
+// set_now() stamps the agent and its in-flight transactions but never
+// dispatches: no output, no events, no deadline movement.
+TEST_CASE("IceAgent::set_now stamps the clock without dispatching") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26184);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26185);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlling;
+    cfg.consent = false;
+    Agent alice{cfg};
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+
+    // One check in flight, armed at t1 (its request is already queued).
+    Agent::time_type now{};
+    now += std::chrono::milliseconds(5);
+    REQUIRE(alice.handle_timeout(now));
+    REQUIRE(alice.poll_write().has_value());  // the check itself
+    const auto deadline = alice.poll_timeout();
+    REQUIRE(deadline.has_value());
+
+    // A later set_now must not fire anything or move the deadline: the
+    // retransmission still fires relative to the timeout drive, not the
+    // stamp.
+    now += std::chrono::seconds(10);
+    alice.set_now(now);
+    CHECK(!alice.poll_write().has_value());
+    CHECK(!alice.poll_event().has_value());
+    CHECK(alice.poll_timeout() == deadline);
+}
+
+// P1-1 (v0.7.0 review): terminal failure must stop reporting consent
+// deadlines. After agent_failed_, handle_timeout no longer services consent
+// but poll_timeout() kept returning the stale deadline -- a README-style
+// loop that slept until it then spun at full CPU forever.
+TEST_CASE("terminal failure reports no consent deadline (no spin)") {
+    const auto c1_local = TransportAddress::ipv4({127, 0, 0, 1}, 26188);
+    const auto c2_local = TransportAddress::ipv4({127, 0, 0, 1}, 26189);
+    const auto peer1 = TransportAddress::ipv4({127, 0, 0, 1}, 26190);
+    const auto peer2 = TransportAddress::ipv4({127, 0, 0, 1}, 26191);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlling;
+    cfg.consent = true;  // arm the consent timers before the failure
+    cfg.components = {1, 2};
+    cfg.retx_policy = RetxPolicy{.rto = std::chrono::milliseconds(50),
+                                 .max_total_time = std::chrono::milliseconds(300)};
+    Agent alice{cfg};
+    OpenSSLCrypto crypto;
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(c1_local, 1))));
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(c2_local, 2))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(peer1, 1))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(peer2, 2))));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+
+    // Component 1 succeeds and gets nominated; component 2's checks are
+    // never answered and time out (terminal failure with one live consent
+    // schedule).
+    Agent::time_type now{};
+    bool nominated = false, failed = false;
+    for (int tick = 0; tick < 80 && !failed; ++tick) {
+        now += std::chrono::milliseconds(50);
+        REQUIRE(alice.handle_timeout(now));
+        while (auto out = alice.poll_write()) {
+            auto m = byoio::stun::decode(to_span(out->bytes));
+            REQUIRE(m);
+            if (m.value().cls != MsgClass::Request || out->local != c1_local) continue;
+            auto resp =
+                build_check_success_response(m.value().txn_id, c1_local, "bob-password", crypto);
+            REQUIRE(resp);
+            REQUIRE(alice.handle_read(IceInboundDatagram{c1_local, peer1, resp.value()}));
+        }
+        while (auto ev = alice.poll_event()) {
+            nominated |= ev->kind == IceAgentEvent::Kind::Nominated && ev->component == 1;
+            failed |= ev->kind == IceAgentEvent::Kind::Failed;
+        }
+    }
+    REQUIRE(nominated);
+    REQUIRE(failed);
+    REQUIRE(alice.state() == ChecklistState::Failed);
+
+    // README-style loop: sleep until each reported deadline; a deadline
+    // that is due without advancing is a spin.
+    int spins = 0;
+    for (int i = 0; i < 100; ++i) {
+        auto wake = alice.poll_timeout();
+        if (!wake) break;
+        if (*wake <= now) {
+            ++spins;
+            (void)alice.handle_timeout(now);
+            continue;
+        }
+        now = *wake;
+        (void)alice.handle_timeout(now);
+    }
+    CHECK(spins == 0);
+    CHECK(!alice.poll_timeout().has_value());
+}
+
+// P2-8 (v0.7.0 review): end-of-candidates before Start (trickle) must not
+// latch failure. The old code declared Failed on the empty pre-Start
+// checklist; start() reset concluded_ but left agent_failed_ set, so the
+// session could later complete with consent silently disabled.
+TEST_CASE("pre-Start end-of-candidates does not latch failure or disable consent") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26192);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26193);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlling;
+    cfg.trickle = true;
+    cfg.consent = true;
+    cfg.consent_period = std::chrono::milliseconds(200);
+    cfg.retx_policy = RetxPolicy{.rto = std::chrono::milliseconds(50)};
+    Agent alice{cfg};
+    OpenSSLCrypto crypto;
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+
+    // Both sides signal end-of-candidates *before* Start.
+    REQUIRE(alice.handle_write(local_candidates_done()));
+    REQUIRE(alice.handle_write(remote_candidates_done()));
+    CHECK(!has_kind(drain_events(alice), IceAgentEvent::Kind::Failed));
+
+    REQUIRE(alice.handle_write(start_ice_checks()));
+
+    // The session completes normally, answering our own checks as the peer.
+    Agent::time_type now{};
+    bool completed = false;
+    for (int tick = 0; tick < 60 && !completed; ++tick) {
+        now += std::chrono::milliseconds(50);
+        REQUIRE(alice.handle_timeout(now));
+        while (auto out = alice.poll_write()) {
+            auto m = byoio::stun::decode(to_span(out->bytes));
+            REQUIRE(m);
+            if (m.value().cls != MsgClass::Request) continue;
+            auto resp =
+                build_check_success_response(m.value().txn_id, out->local, "bob-password", crypto);
+            REQUIRE(resp);
+            REQUIRE(alice.handle_read(IceInboundDatagram{out->local, bob_addr, resp.value()}));
+        }
+        while (auto ev = alice.poll_event()) {
+            completed |= ev->kind == IceAgentEvent::Kind::Completed;
+        }
+    }
+    REQUIRE(completed);
+
+    // Consent must still run after completion (RFC 7675): at least one
+    // consent request goes out once the (shortened) interval elapses.
+    bool consent_sent = false;
+    for (int tick = 0; tick < 20 && !consent_sent; ++tick) {
+        now += std::chrono::milliseconds(100);
+        REQUIRE(alice.handle_timeout(now));
+        while (auto out = alice.poll_write()) {
+            auto m = byoio::stun::decode(to_span(out->bytes));
+            REQUIRE(m);
+            consent_sent |= m.value().cls == MsgClass::Request;
+        }
+        while (alice.poll_event()) {
+        }
+    }
+    CHECK(consent_sent);
 }

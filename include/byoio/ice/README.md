@@ -125,8 +125,13 @@ nominated pair directly and concludes ICE (§7.3.2).
 `add_local_candidate()` rejects any candidate that isn't `Host` (a lite
 agent MUST NOT gather srflx/relay candidates). The both-agents-lite case
 (§6.2: no checks at all, the controlling side picks the highest-priority
-pair) is an explicit opt-in: set `peer_is_lite = true` alongside `lite`,
-and the agent takes the Controlling role and concludes at `Start()`.
+pair) is an explicit opt-in: set `peer_is_lite = true` alongside `lite` --
+on BOTH peers, since each side independently needs to know the other is
+lite. An explicitly configured role is preserved (the default Controlling
+becomes the §6.2 selector); the combination with trickle is rejected at
+`Start()` (candidates arriving after the one-shot selection would never
+re-select). Multi-pair completion is partial: §8.2's updated candidate
+exchange before completing is not implemented.
 
 ### Consent freshness (RFC 7675)
 

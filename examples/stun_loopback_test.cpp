@@ -90,6 +90,56 @@ static int clock_contract_check() {
     if (gap < std::chrono::milliseconds(100)) {
         return fail("clock contract: retransmission fired early (stale clock)");
     }
+
+    // Second leg: a real (delayed) response must complete the transaction
+    // through the loop's read branch -- without it the pre-read set_now
+    // above never executed (the v0.7.0 review's coverage gap).
+    {
+        UdpSocket peer;
+        peer.open(Family::IPv4);
+        peer.bind(TransportAddress::ipv4({127, 0, 0, 1}, 0));
+        const auto peer_addr = peer.local_addr();
+        StunClientTransaction<> c2{StunClientCmd{}, policy};
+        StunClientCmd cmd2;
+        cmd2.server = peer_addr;
+        c2.set_now(std::chrono::steady_clock::now());
+        (void)c2.handle_write(cmd2);
+        TxnId txn{};
+        while (auto out = c2.poll_write()) {
+            sock.sendto(peer_addr, to_span(out->bytes));
+            if (auto m = byoio::stun::decode(to_span(out->bytes))) txn = m.value().txn_id;
+        }
+        // Wait past one arming boundary, then answer.
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        StunMessage resp;
+        resp.method = byoio::stun::kMethodBinding;
+        resp.cls = byoio::stun::MsgClass::Success;
+        resp.txn_id = txn;
+        resp.attrs.push_back(
+            byoio::stun::Attr{byoio::stun::kAttrXorMappedAddress,
+                              byoio::stun::AttrValue{byoio::stun::XorMappedAddr{peer_addr}}});
+        const auto encoded = byoio::stun::encode(resp);
+        if (!encoded) return fail("clock contract: response encode failed");
+        while (auto dg = peer.recvfrom(2048)) {
+            peer.sendto(dg->first, to_span(encoded.value()));
+            break;
+        }
+        const auto done_by = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+        bool completed = false;
+        while (std::chrono::steady_clock::now() < done_by && !completed) {
+            auto wake = c2.poll_timeout().value_or(done_by);
+            if (wake > done_by) wake = done_by;
+            if (sock.wait_readable(wake - std::chrono::steady_clock::now())) {
+                if (auto dg = sock.recvfrom(2048)) {
+                    c2.set_now(std::chrono::steady_clock::now());
+                    (void)c2.handle_read({dg->first, std::move(dg->second)});
+                }
+            }
+            c2.handle_timeout(std::chrono::steady_clock::now());
+            if (auto ev = c2.poll_read()) completed = ev->kind == StunClientEvent::Kind::Success;
+        }
+        if (!completed) return fail("clock contract: delayed response did not complete the txn");
+    }
     return 0;
 }
 

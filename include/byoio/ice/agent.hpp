@@ -366,6 +366,20 @@ public:
         return {};
     }
 
+    // The README clock contract for composite machines: adapters call this
+    // before every input (reads included). Sets the agent's clock and
+    // propagates it to every in-flight, consent and retired check
+    // transaction; never dispatches timeouts or emits output. New checks
+    // are created with agent_now_ (inside handle_timeout, always stamped),
+    // so this mainly keeps existing transactions' retransmission and
+    // expiry deadlines honest across delayed inputs.
+    void set_now(TimePoint t) {
+        agent_now_ = t;
+        for (auto& [idx, txn] : active_checks_) txn.set_now(t);
+        for (auto& [component, txn] : consent_checks_) txn.set_now(t);
+        for (auto& [id, entry] : retired_checks_) entry.txn.set_now(t);
+    }
+
     std::optional<IceOutboundDatagram> poll_write() {
         if (outbound_.empty()) return std::nullopt;
         auto o = std::move(outbound_.front());
@@ -386,9 +400,21 @@ public:
         // is dead: it never advances, so reporting it spins a README-style
         // loop at full CPU. Consent timers (below) stay live -- RFC 7675
         // consent runs after completion.
-        if (started_ && !concluded_) best = next_pace_;
+        // A lite agent generates no checks (§2.5) and no consent, so its
+        // Ta pacing deadline is pure idle wake-up; a full agent's pacing
+        // is dead once concluded.
+        if (started_ && !concluded_ && !cfg_.lite) best = next_pace_;
         for (auto& [idx, txn] : active_checks_) {
             auto t = txn.poll_timeout();
+            if (t && (!best || *t < *best)) best = t;
+        }
+        // Retired transactions still expire: their entries (and the late
+        // responses they match) are only removed by timeout drives, so the
+        // adapter needs their deadlines to schedule the wake-up. Their
+        // retransmission output is drained and discarded (§7.3.1.4), so
+        // waking here never restarts a superseded check.
+        for (auto& [id, entry] : retired_checks_) {
+            auto t = entry.txn.poll_timeout();
             if (t && (!best || *t < *best)) best = t;
         }
         if (cfg_.consent && !cfg_.lite) {
@@ -469,7 +495,6 @@ private:
             // pair. Restart under fresh credentials is restart()'s job.
             return Error{ErrorCategory::Invalid, 0, "ICE checks already started"};
         }
-        auto pairs = bounded_pairs(local_candidates_, remote_candidates_);
         // A USE-CANDIDATE accepted before Start() must survive the rebuild:
         // snapshot the affected pairs by identity (local base + remote
         // address -- two local candidates can reach one remote peer, so the
@@ -478,8 +503,8 @@ private:
         // and so is any concluded/nominated state computed against the old
         // ordering. Deferred nominations (full agent, pair not yet
         // Succeeded) and accepted ones (lite §7.3.2, nominated directly)
-        // are handled separately: the latter re-emit Nominated and re-run
-        // completion against the rebuilt checklist.
+        // are handled separately: the latter restore bookkeeping WITHOUT
+        // replaying Nominated/Completed the consumer already saw.
         struct NomIdentity {
             TransportAddress local_base;
             TransportAddress remote;
@@ -495,6 +520,43 @@ private:
         for (const auto& [component, idx] : nominated_pair_) {
             accepted_noms.push_back(
                 {checklist_.pair(idx).local.base, checklist_.pair(idx).remote.address});
+        }
+        const bool was_concluded = concluded_;  // pre-Start lite acceptance
+        // Protection-aware pair cap: bounded_pairs() keeps only the
+        // top-priority pairs, and an accepted nomination must survive the
+        // rebuild even when a higher-priority newcomer would displace it.
+        // Protected pairs displace the lowest-priority unprotected ones, so
+        // the configured bound still holds. (admit_pair() already refuses
+        // to evict a Succeeded/nominated pair, so pre-Start acceptance can
+        // never push the protected count past the cap in the first place.)
+        auto pairs = prune_pairs(form_pairs(local_candidates_, remote_candidates_, role_));
+        const auto is_protected = [&](const CandidatePair& p) {
+            for (const auto& n : accepted_noms) {
+                if (p.local.base == n.local_base && p.remote.address == n.remote) return true;
+            }
+            return false;
+        };
+        if (pairs.size() > cfg_.max_candidate_pairs) {
+            std::stable_sort(pairs.begin(), pairs.end(),
+                             [](const CandidatePair& a, const CandidatePair& b) {
+                                 return a.priority > b.priority;
+                             });
+            std::vector<CandidatePair> kept;
+            kept.reserve(cfg_.max_candidate_pairs);
+            for (auto& p : pairs) {
+                if (kept.size() < cfg_.max_candidate_pairs || is_protected(p)) {
+                    if (kept.size() >= cfg_.max_candidate_pairs) {
+                        // Displace the lowest unprotected entry to keep the
+                        // bound while admitting the protected pair.
+                        auto vit =
+                            std::find_if(kept.begin(), kept.end(),
+                                         [&](const CandidatePair& k) { return !is_protected(k); });
+                        if (vit != kept.end()) kept.erase(vit);
+                    }
+                    kept.push_back(std::move(p));
+                }
+            }
+            pairs = std::move(kept);
         }
         checklist_.initialize(std::move(pairs));
         ++checklist_generation_;
@@ -527,15 +589,32 @@ private:
                 p.state = CandidatePairState::Succeeded;
                 if (!p.nominated) {
                     p.nominated = true;
-                    on_nominated(p.local.component, i);
+                    on_nominated(p.local.component, i, /*emit_event=*/false);
                 }
                 break;
             }
         }
-        if (!accepted_noms.empty()) maybe_conclude();
+        if (!accepted_noms.empty()) {
+            if (was_concluded && checklist_.state(cfg_.components) == ChecklistState::Completed) {
+                // Already reported pre-Start: restore the latch, don't
+                // replay the Completed event for an unchanged generation.
+                concluded_ = true;
+            } else {
+                maybe_conclude();
+            }
+        }
         started_ = true;
         paced_ = false;
-        if (cfg_.lite && cfg_.peer_is_lite) {
+        if (cfg_.lite && cfg_.peer_is_lite && cfg_.trickle) {
+            // The §6.2 selection runs once, here; candidates trickled
+            // afterwards would never re-select and the session would
+            // silently stall. Reject the combination loudly instead of
+            // accepting a configuration that cannot converge.
+            return Error{ErrorCategory::Invalid, 0,
+                         "both-lite (lite + peer_is_lite) does not support trickle; "
+                         "supply all candidates before Start"};
+        }
+        if (cfg_.lite && cfg_.peer_is_lite && role_ == IceRole::Controlling) {
             // RFC 8445 §6.2 (both-lite): "it selects a candidate pair based
             // on the ones in the candidate exchange ... and then updates
             // the peer with the new candidate information reflecting that
@@ -686,6 +765,13 @@ private:
             it = active_checks_.find(idx);
             if (it == active_checks_.end()) break;
         }
+        // Erase the finished transaction here rather than at the next
+        // timeout sweep: a done-but-lingering entry keeps
+        // maybe_conclude()'s active-checks gate closed, so a session
+        // nominated by an inbound USE-CANDIDATE only concluded on some
+        // later timer drive (one stale pacing wake-up).
+        it = active_checks_.find(idx);
+        if (it != active_checks_.end() && it->second.done()) active_checks_.erase(it);
     }
 
     struct Retired;  // defined with the members; used in parameter lists below
@@ -882,7 +968,7 @@ private:
         begin_check(*idx, /*use_candidate=*/true);
     }
 
-    void on_nominated(std::uint16_t component, std::size_t idx) {
+    void on_nominated(std::uint16_t component, std::size_t idx, bool emit_event = true) {
         if (nominated_pair_.count(component) != 0 && nominated_pair_[component] == idx &&
             checklist_.pair(idx).nominated) {
             return;  // already selected: no re-emission, no consent reset
@@ -901,8 +987,10 @@ private:
                 other.state = CandidatePairState::Failed;
             }
         }
-        events_.push_back(IceAgentEvent{IceAgentEvent::Kind::Nominated, component, p.local.base,
-                                        p.remote.address});
+        if (emit_event) {
+            events_.push_back(IceAgentEvent{IceAgentEvent::Kind::Nominated, component, p.local.base,
+                                            p.remote.address});
+        }
 
         nominated_pair_[component] = idx;
         if (cfg_.consent && !cfg_.lite) {
@@ -934,6 +1022,12 @@ private:
         // complete. (Non-trickle Start() sets both flags immediately, so
         // this is a no-op restriction for M8-style one-shot usage.)
         if (!(local_done_ && remote_done_)) return;
+        // Failure cannot be inferred before checks have started: signalling
+        // end-of-candidates before Start (trickle) leaves the checklist
+        // unformed, which is "not yet", not "nothing worked" -- latching
+        // agent_failed_ there disabled consent for a session that Start()
+        // then completes.
+        if (!started_) return;
         // An empty checklist reports Running (see Checklist::state()), which
         // is correct while candidates may still arrive but wrong once both
         // sides are done and nothing was ever paired -- treat that as Failed
@@ -941,6 +1035,12 @@ private:
         if (st == ChecklistState::Failed || checklist_.pairs().empty()) {
             concluded_ = true;
             agent_failed_ = true;
+            // Consent is gated on !agent_failed_, so nothing would ever
+            // service these again; close them instead of leaving deadlines
+            // poll_timeout() could still report (a spin).
+            for (auto& [component, txn] : consent_checks_) (void)txn.close();
+            consent_checks_.clear();
+            consent_next_send_.clear();
             events_.push_back(IceAgentEvent{IceAgentEvent::Kind::Failed, 0, {}, {}});
         }
     }
@@ -1115,6 +1215,12 @@ private:
                 // refreshes).
                 p.nominated = true;
                 on_nominated(p.local.component, idx);
+                // Conclude now, not on some later timer drive: without
+                // this, a Controlled session nominated by its peer kept
+                // reporting its (dead) pacing deadline until the next
+                // handle_timeout happened to run maybe_conclude -- the
+                // stale-deadline spin v0.6.0/v0.7.0 shipped.
+                maybe_conclude();
             } else if (p.state != CandidatePairState::Succeeded) {
                 pending_nomination_.insert(idx);
             }

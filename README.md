@@ -104,6 +104,8 @@ loop:
   t = poll_timeout(); schedule timer at t
   on socket-readable: read datagram -> set_now(real_now); handle_read(bytes)
   on app-wants-send:          set_now(real_now); handle_write(cmd)
+  on adapter-event (relay bound/error, peer datagram):
+                             set_now(real_now); handle_event(ev)
   on timer fire:              handle_timeout(now)   # advances the clock itself
   drain poll_write()  -> sendto()
   drain poll_read()   -> deliver to app
@@ -114,12 +116,21 @@ loop:
 advanced by `handle_timeout(now)`. Inputs that can arm timers
 (`handle_write`, and `handle_read` for challenge/response re-issues) use
 the machine's current time, so an adapter must call `set_now(real_now)`
-before *every* input, not just before timeouts — a machine idle since its
-last drive otherwise arms new deadlines from a stale baseline (e.g. an
-idle TURN server expiring a just-created allocation on the next timeout).
-The stock drivers in `byoio::transport` do this; copy them. Note
-`handle_timeout(now)` itself advances the clock, so timer fires need no
-separate `set_now`.
+before *every* input — reads, writes *and* events (a relay-bound event
+arms allocation expiry) — not just before timeouts. A machine idle since
+its last drive otherwise arms new deadlines from a stale baseline (e.g.
+an idle TURN server expiring a just-created allocation on the next
+timeout). The stock drivers in `byoio::transport` do this; copy them.
+Note `handle_timeout(now)` itself advances the clock, so timer fires
+need no separate `set_now`.
+
+The composite machines follow the same contract: `IceAgent` and
+`CandidateGatherer` expose `set_now(t)`, which sets their own clock and
+propagates it to every embedded STUN/TURN/check transaction — so one
+call covers the whole tree. The gatherer additionally re-stamps the
+child a datagram is routed to, so a delayed challenge response arms its
+retry from arrival time even if the adapter only advances the clock on
+timeout drives.
 
 ### Event-driven output (why `Event`, not `Result`)
 
@@ -685,8 +696,9 @@ libFuzzer regression runs. With `-DBYOIO_BUILD_EXAMPLES=ON` the build adds the
 self-contained). An ASan+UBSan build is green with no sanitizer trips.
 clang-format is enforced in CI ([ci.yml](.github/workflows/ci.yml), which also
 runs the gcc/clang build matrix, sanitizer, fuzz-smoke, and coverage jobs).
-clang-tidy runs in CI as an advisory (non-blocking) job (config in
-`.clang-tidy`).
+clang-tidy runs in CI as a blocking job (`--warnings-as-errors=*` on the
+command line; `.clang-tidy` itself keeps the advisory defaults for local
+runs).
 
 ### Running the coturn interop test
 

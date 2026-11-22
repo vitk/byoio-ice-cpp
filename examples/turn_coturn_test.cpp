@@ -176,6 +176,7 @@ bool pump(TurnClient<>& tc, UdpSocket& csock, UdpSocket& psock, TransportAddress
         }
         if (pfds[0].revents & POLLIN) {
             if (auto dg = csock.recvfrom(2048)) {
+                resync_instance_clock(tc);
                 tc.handle_read({dg->first, std::move(dg->second)});
                 drain_write(tc, csock, server);
                 if (drain_events()) return true;
