@@ -696,7 +696,12 @@ private:
                 ev.channel = p.channel;
                 ev.error = Error{ErrorCategory::Auth, 0, "response integrity violated"};
                 emit(std::move(ev));
+                // Copy what recovery needs before erasing the node `p`
+                // lives in.
+                const auto method = p.method;
+                const auto lifetime = p.lifetime;
                 pending_.erase(msg.txn_id);
+                terminal_recover(method, lifetime);
             }
             return {};
         }
@@ -1141,16 +1146,26 @@ private:
         }
     }
 
+    // One method-aware terminal transition, shared by the error-response,
+    // reliable-integrity-failure and timeout paths: a finished Allocate
+    // returns to Idle (reusable); a finished Delete keeps the still-live
+    // allocation usable (a failed delete means the allocation exists until
+    // it expires; §8.2). Wedged states left every later command rejected.
+    void terminal_recover(std::uint16_t method, std::optional<std::uint32_t> lifetime) {
+        if (method == kMethodAllocate && state_ == State::Allocating) {
+            state_ = State::Idle;
+        }
+        if (method == kMethodRefresh && lifetime == 0 && state_ == State::Deleting) {
+            state_ = State::Allocated;
+        }
+    }
+
     void drop_given_up() {
         for (auto it = pending_.begin(); it != pending_.end();) {
             if (it->second.retx.given_up()) {
-                // A timed-out Allocate is terminal like an error response:
-                // return to Idle so the client is reusable (the 437/error
-                // paths already did; the timeout path emitted Error but
-                // stayed Allocating, wedging every subsequent Allocate).
-                if (it->second.method == kMethodAllocate && state_ == State::Allocating) {
-                    state_ = State::Idle;
-                }
+                const auto method = it->second.method;
+                const auto lifetime = it->second.lifetime;
+                terminal_recover(method, lifetime);
                 // RFC 8489 §9.2.5: a transaction whose every response failed
                 // integrity verification reports the violation rather than a
                 // plain timeout.

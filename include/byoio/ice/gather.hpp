@@ -477,6 +477,7 @@ private:
         // candidates, requests and datagrams must not remain observable.
         results_.clear();
         outbound_.clear();
+        requests_.clear();
     }
 
     enum class State { Idle, EnumeratingInterfaces, Gathering, Done } state_{State::Idle};

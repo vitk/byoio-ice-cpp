@@ -787,3 +787,15 @@ TEST_CASE("gatherer requests are armed on the construction-time clock") {
     REQUIRE(deadline.has_value());
     CHECK(*deadline >= construction);
 }
+
+TEST_CASE("cancel() flushes queued adapter requests (EnumerateInterfaces/mDNS)") {
+    const auto stun_server = v4(198, 51, 100, 1, 3478);
+    GatherConfig cfg;
+    cfg.stun_servers = {StunServerConfig{stun_server}};
+    CandidateGatherer<> g{cfg};
+    CHECK(g.handle_write(start_gathering()));
+    // The EnumerateInterfaces request is queued but not yet consumed.
+    REQUIRE(g.poll_event().has_value());
+    CHECK(g.handle_write(cancel_gathering()));
+    CHECK(!g.poll_event().has_value());  // nothing observable after cancel
+}

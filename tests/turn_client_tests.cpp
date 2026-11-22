@@ -1422,3 +1422,51 @@ TEST_CASE("a timed-out Allocate returns the client to Idle for reuse") {
     h.send(make_cmd(TurnClientCmd::Kind::Allocate));
     (void)h.drain_one();  // a fresh Allocate is accepted (REQUIRE inside)
 }
+
+// P2-5: a reliable-transport integrity failure during Allocate is terminal
+// like an error response -- the client returns to Idle instead of staying
+// Allocating with every later Allocate rejected.
+TEST_CASE("reliable integrity failure during Allocate returns the client to Idle") {
+    Client client(server, {"alice", "realm", "secret", "nonce0"},
+                  ReliableTransport{std::chrono::milliseconds(100)});
+    client.set_now(TimePoint{});
+    TurnClientCmd cmd{};
+    cmd.kind = TurnClientCmd::Kind::Allocate;
+    REQUIRE(client.handle_write(cmd));
+    auto first = client.poll_write();
+    REQUIRE(first);
+    // A response with a MAC computed over the wrong key: unverifiable.
+    auto bad = make_alloc_success(txn_of(to_span(first->bytes)),
+                                  TransportAddress::ipv4({198, 51, 100, 50}, 50000),
+                                  TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600);
+    REQUIRE(add_message_integrity(bad, to_span(short_term_key("wrong")),
+                                  byoio::crypto::OpenSSLCrypto{}));
+    REQUIRE(client.handle_read({server, std::move(bad)}));
+    const auto ev = client.poll_read();
+    REQUIRE(ev.has_value());
+    CHECK(ev->kind == TurnClientEvent::Kind::Error);
+    CHECK(ev->error.category == byoio::core::ErrorCategory::Auth);
+    CHECK(!client.allocated());
+    // Reusable: a fresh Allocate is accepted.
+    REQUIRE(client.handle_write(cmd));
+    CHECK(client.poll_write().has_value());
+}
+
+// P2-5: a timed-out Delete leaves the still-live allocation usable instead
+// of wedging the client in Deleting.
+TEST_CASE("a timed-out Delete returns the client to Allocated") {
+    TurnClientTestAccess::set_now(TimePoint{});
+    Harness h;
+    allocate_ok(h);
+    h.send(make_cmd(TurnClientCmd::Kind::Delete));
+    (void)h.drain_one();
+    // Default policy needs ~39.5s to give up; drive it.
+    for (int i = 0; i < 90; ++i) h.advance(std::chrono::milliseconds(500));
+    const auto ev = h.poll_event();
+    REQUIRE(ev.has_value());
+    CHECK(ev->kind == TurnClientEvent::Kind::Error);
+    CHECK(h.tc.allocated());  // not closed, not deleting
+    CHECK(!h.tc.closed());
+    h.send(make_cmd(TurnClientCmd::Kind::Refresh));  // still usable
+    (void)h.drain_one();
+}

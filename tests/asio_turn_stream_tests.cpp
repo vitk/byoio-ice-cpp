@@ -191,6 +191,7 @@ struct Relay {
             ev.kind = TurnServerEvent::Kind::RelaySocketBound;
             ev.client = a.client;
             ev.relayed = relayed;
+            ev.operation = a.operation;
             must(server.handle_event(ev));
         } else if (a.kind == ServerAction::Kind::FreeRelaySocket)
             sockets.erase(a.relayed);

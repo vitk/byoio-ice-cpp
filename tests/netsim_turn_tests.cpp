@@ -90,6 +90,7 @@ public:
                 ev.kind = TurnServerEvent::Kind::RelaySocketBound;
                 ev.client = a.client;
                 ev.relayed = relayed;
+                ev.operation = a.operation;
                 (void)agent.handle_event(ev);
                 break;
             }

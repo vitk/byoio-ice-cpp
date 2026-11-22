@@ -354,7 +354,12 @@ struct Harness {
     }
 
     void drain_actions() {
-        while (auto a = agent.poll_read()) actions.push_back(*a);
+        while (auto a = agent.poll_read()) {
+            if (a->kind == ServerAction::Kind::AllocateRelaySocket) {
+                relay_operation_by_client[a->client] = a->operation;
+            }
+            actions.push_back(*a);
+        }
     }
 
     TurnServerOutbound drain_one() {
@@ -365,11 +370,23 @@ struct Harness {
 
     std::optional<TurnServerOutbound> try_write() { return agent.poll_write(); }
 
+    // Per-client operation tokens seen in AllocateRelaySocket actions
+    // (mandatory correlation since the token-omission rejection); survives
+    // tests clearing `actions` before completing the bind.
+    std::map<TransportAddress, std::uint32_t> relay_operation_by_client;
+
+    std::uint32_t relay_token(TransportAddress c) {
+        auto it = relay_operation_by_client.find(c);
+        REQUIRE(it != relay_operation_by_client.end());
+        return it->second;
+    }
+
     void relay_bound(TransportAddress c, TransportAddress r) {
         TurnServerEvent ev{};
         ev.kind = TurnServerEvent::Kind::RelaySocketBound;
         ev.client = c;
         ev.relayed = r;
+        ev.operation = relay_token(c);
         (void)agent.handle_event(ev);
         drain_actions();
     }
@@ -378,6 +395,7 @@ struct Harness {
         TurnServerEvent ev{};
         ev.kind = TurnServerEvent::Kind::RelaySocketError;
         ev.client = c;
+        ev.operation = relay_token(c);
         (void)agent.handle_event(ev);
         drain_actions();
     }
@@ -547,6 +565,7 @@ TEST_SUITE("TurnServerAgent: Allocate") {
             bound.kind = TurnServerEvent::Kind::RelaySocketBound;
             bound.client = who;
             bound.relayed = relayed_addr;
+            bound.operation = action->operation;
             REQUIRE(server.handle_event(bound));
             auto out = server.poll_write();
             REQUIRE(out);
@@ -1253,6 +1272,7 @@ TEST_SUITE("TurnServerAgent: SHA1/SHA256 sibling consistency") {
         ev.kind = TurnServerEvent::Kind::RelaySocketBound;
         ev.client = client;
         ev.relayed = relayed;
+        ev.operation = a->operation;
         (void)agent.handle_event(ev);
 
         auto out = agent.poll_write();
@@ -1465,6 +1485,7 @@ TEST_CASE("allocation owner remains fixed when another valid user reuses the cli
     bound.kind = TurnServerEvent::Kind::RelaySocketBound;
     bound.client = client;
     bound.relayed = relayed;
+    bound.operation = action->operation;
     REQUIRE(server.handle_event(bound));
     REQUIRE(server.poll_write());
     Bytes request;
@@ -1657,12 +1678,15 @@ TEST_CASE("a deferred TURN response retains the key that authenticated its reque
     byoio::crypto::OpenSSLCrypto crypto;
     REQUIRE(add_message_integrity(request, to_span(*old_key), crypto));
     REQUIRE(agent.handle_read({client, request}));
-    REQUIRE(agent.poll_read());
+    const auto relay_action = agent.poll_read();
+    REQUIRE(relay_action);
+    REQUIRE(relay_action->kind == ServerAction::Kind::AllocateRelaySocket);
     policy.password = "after";
     TurnServerEvent bound{};
     bound.kind = TurnServerEvent::Kind::RelaySocketBound;
     bound.client = client;
     bound.relayed = relayed;
+    bound.operation = relay_action->operation;
     REQUIRE(agent.handle_event(bound));
     auto out = agent.poll_write();
     REQUIRE(out);
@@ -2006,9 +2030,12 @@ TEST_CASE("a late relay callback for an expired allocate cannot touch its succes
     TxnId b{};
     b[0] = std::byte{0xEA};
     h.deliver(client, make_allocate(b));
-    const auto* act2 = find_action(h.actions, ServerAction::Kind::AllocateRelaySocket);
-    REQUIRE(act2 != nullptr);
-    REQUIRE(act2->operation != stale_token);
+    const auto act2_token = [&] {
+        const auto* act2 = find_action(h.actions, ServerAction::Kind::AllocateRelaySocket);
+        REQUIRE(act2 != nullptr);
+        REQUIRE(act2->operation != stale_token);
+        return act2->operation;
+    }();
     h.actions.clear();
 
     // Late bound-callback for A's generation: rejected, socket released,
@@ -2028,7 +2055,7 @@ TEST_CASE("a late relay callback for an expired allocate cannot touch its succes
     ok_ev.kind = TurnServerEvent::Kind::RelaySocketBound;
     ok_ev.client = client;
     ok_ev.relayed = relayed;
-    ok_ev.operation = act2->operation;
+    ok_ev.operation = act2_token;
     REQUIRE(h.agent.handle_event(ok_ev));
     h.drain_actions();
     const auto out = h.drain_one();
@@ -2091,4 +2118,67 @@ TEST_CASE("per-instance server clocks: two agents on separate time sources stay 
     action = b.poll_read();
     REQUIRE(action);
     CHECK(action->kind == ServerAction::Kind::AllocateRelaySocket);
+}
+
+TEST_CASE("an untokenized relay callback is rejected while a pending allocate exists") {
+    TestAccess::set_now(TimePoint{});
+    Harness h;
+    TxnId txn{};
+    txn[0] = std::byte{0xEB};
+    h.deliver(client, make_allocate(txn));
+    REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) != nullptr);
+    h.actions.clear();
+
+    // Legacy/no-token callback: cannot be correlated, must not complete the
+    // pending -- socket released, no response (P2-6: opt-in correlation
+    // still reproduced the race for every in-repo adapter).
+    TurnServerEvent untokenized{};
+    untokenized.kind = TurnServerEvent::Kind::RelaySocketBound;
+    untokenized.client = client;
+    untokenized.relayed = relayed;
+    untokenized.operation = 0;
+    REQUIRE(h.agent.handle_event(untokenized));
+    h.drain_actions();
+    CHECK(find_action(h.actions, ServerAction::Kind::FreeRelaySocket) != nullptr);
+    CHECK(!h.try_write().has_value());
+}
+
+TEST_CASE("a deferred Allocate response echoes FINGERPRINT when the request used it") {
+    TestAccess::set_now(TimePoint{});
+    Harness h;
+    TxnId txn{};
+    txn[0] = std::byte{0xEC};
+    TurnMessage m;
+    m.method = kMethodAllocate;
+    m.cls = MsgClass::Request;
+    m.txn_id = txn;
+    m.attrs.push_back({kAttrRequestedTransport, TurnAttrValue{RequestedTransport{kProtoUdp}}});
+    m.attrs.push_back({kAttrFingerprint, TurnAttrValue{byoio::stun::Fingerprint{0}}});
+    h.deliver(client, unwrap(byoio::turn::encode(m)));
+    REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) != nullptr);
+    h.relay_bound(client, relayed);
+    const auto out = h.drain_one();
+    const auto resp = decode_resp(to_span(out.bytes));
+    CHECK(resp.cls == MsgClass::Success);
+    bool has_fp = false;
+    for (const auto& a : resp.attrs) has_fp |= a.type == kAttrFingerprint;
+    CHECK(has_fp);
+}
+
+TEST_CASE("two pending allocates expiring together both get their 508 in one drive") {
+    TestAccess::set_now(TimePoint{});
+    Harness h;
+    TxnId a{}, b{};
+    a[0] = std::byte{0xED};
+    b[0] = std::byte{0xEE};
+    h.deliver(client, make_allocate(a));
+    h.deliver(client2, make_allocate(b));
+    REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) != nullptr);
+    h.actions.clear();
+    h.advance(std::chrono::seconds(40));
+    int fifties = 0;
+    while (auto out = h.try_write()) {
+        if (error_code_of(decode_resp(to_span(out->bytes))) == 508) ++fifties;
+    }
+    CHECK(fifties == 2);
 }

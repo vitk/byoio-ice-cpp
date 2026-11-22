@@ -349,6 +349,7 @@ private:
         std::uint32_t lifetime = 600;
         TimePoint created_at{};
         std::uint32_t generation = 0;  // matches the emitted action's token
+        bool had_fingerprint = false;  // echo FINGERPRINT on deferred responses
     };
     // If the adapter never reports the relay-bind result, the pending entry
     // (which 437-locks the 5-tuple, suppresses retransmissions via in_flight_
@@ -458,6 +459,17 @@ private:
             }
         }
         return false;
+    }
+
+    // Defense in depth: the permission map is only swept on timer drives;
+    // comparing the expiry at use time keeps an adapter that delivers
+    // datagrams between drives from being authorized by a permission
+    // already past its deadline.
+    [[nodiscard]] static bool permission_live(
+        const std::map<TransportAddress, TimePoint>& permissions, const TransportAddress& key,
+        TimePoint now) {
+        auto it = permissions.find(key);
+        return it != permissions.end() && now < it->second;
     }
 
     static bool req_had_fingerprint(const TurnMessage& m) noexcept {
@@ -690,6 +702,7 @@ private:
         pa.request_key = std::move(request_key);
         pa.lifetime = desired_lifetime(req, false);
         pa.created_at = now();
+        pa.had_fingerprint = req_had_fingerprint(req);
         pa.generation = ++relay_generation_;
         pending_allocates_[src] = std::move(pa);
         in_flight_.insert({src, req.txn_id});
@@ -887,10 +900,14 @@ private:
                 emit_action(act(ServerAction::Kind::FreeRelaySocket, client, relayed));
             return {};
         }
-        if (operation != 0 && it->second.generation != operation) {
-            // Stale generation: this callback belongs to an already-expired
-            // allocate. Release the socket it bound; do not complete (or
-            // fail) the current pending request with it.
+        // The operation token is mandatory while a pending request exists:
+        // an untokenized callback cannot be correlated to a generation and
+        // could complete (or fail) the wrong one -- the exact race the
+        // token exists to close. Token 0 is only meaningful when nothing
+        // is pending (nothing to correlate against).
+        if (operation == 0 || it->second.generation != operation) {
+            // Stale or untokenized: release the socket it bound; do not
+            // complete (or fail) the current pending request with it.
             emit_action(act(ServerAction::Kind::FreeRelaySocket, client, relayed));
             return {};
         }
@@ -914,13 +931,13 @@ private:
         resp.attrs.push_back(make_xor_mapped(client));
         resp.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{pa.lifetime}}});
         return finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp,
-                               pa.request_key);
+                               pa.request_key, pa.had_fingerprint);
     }
 
     result<void, Error> handle_relay_error(TransportAddress client, std::uint32_t operation) {
         auto it = pending_allocates_.find(client);
         if (it == pending_allocates_.end()) return {};
-        if (operation != 0 && it->second.generation != operation) return {};  // stale
+        if (operation == 0 || it->second.generation != operation) return {};  // stale/untokenized
         PendingAllocate pa = std::move(it->second);
         pending_allocates_.erase(it);
         in_flight_.erase({client, pa.txn_id});
@@ -931,7 +948,7 @@ private:
         resp.txn_id = pa.txn_id;
         resp.attrs.push_back(make_error_code(kErrInsufficientCapacity, "Insufficient Capacity"));
         return finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp,
-                               pa.request_key);
+                               pa.request_key, pa.had_fingerprint);
     }
 
     result<void, Error> handle_peer_datagram(TransportAddress relayed, TransportAddress peer,
@@ -945,7 +962,11 @@ private:
                 // forwarding peer traffic for 300s after authorization
                 // expired. (Client-to-peer ChannelData is deliberately
                 // unaffected: that direction follows §12's own rules.)
-                if (alloc.permissions.count(permission_key(peer)) == 0) return {};
+                // The expiry timestamp is compared at use time as well:
+                // the map is only swept on timer drives, and an adapter
+                // delivering between drives must not be authorized by a
+                // permission already past its deadline.
+                if (!permission_live(alloc.permissions, permission_key(peer), now())) return {};
                 for (auto& [ch, binding] : alloc.channels) {
                     if (binding.peer == peer) {
                         ChannelData cd;
@@ -980,8 +1001,9 @@ private:
         for (auto& [client, alloc] : allocations_) {
             if (alloc.relayed == relayed) {
                 // RFC 8656 §11.3 applies to ICMP relaying too: the
-                // permission set gates it (a channel alone no longer does).
-                if (alloc.permissions.count(permission_key(peer)) == 0) {
+                // permission set gates it (a channel alone no longer does),
+                // with the same use-time expiry comparison.
+                if (!permission_live(alloc.permissions, permission_key(peer), now())) {
                     return {};
                 }
                 TurnMessage ind;
@@ -1038,8 +1060,14 @@ private:
             resp.txn_id = pa.txn_id;
             resp.attrs.push_back(
                 make_error_code(kErrInsufficientCapacity, "Insufficient Capacity"));
-            return finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp,
-                                   pa.request_key);
+            // Retire every due entry in one drive: returning after the
+            // first left the rest due-but-alive for a tick each, with
+            // poll_timeout() reporting a past deadline the whole time.
+            if (auto r = finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm,
+                                         resp, pa.request_key, pa.had_fingerprint);
+                !r) {
+                return r;
+            }
         }
         return {};
     }
