@@ -8,6 +8,10 @@ as a dependency").
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.11.0] — 2026-11-22
+
 ### Fixed
 
 - **Suspended Refresh success still updates allocation expiry**: expiry
