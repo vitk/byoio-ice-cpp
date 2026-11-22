@@ -8,6 +8,10 @@ as a dependency").
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.9.0] — 2026-11-22
+
 ### Fixed
 
 - **Both-lite single-pair completion on both roles**: with one pair per
