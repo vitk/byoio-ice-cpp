@@ -114,18 +114,19 @@ nothing is left to try, so a still-trickling session isn't misdiagnosed as
 failed. When `trickle` is unset (the default), `Start()` marks both sides
 done immediately, matching plain one-shot ICE.
 
-### ICE-lite (RFC 8445 §4.2/§8.2.1)
+### ICE-lite (RFC 8445 §4.2/§2.5/§6.2/§7.3.2)
 
 When `lite = true`, the agent is forced to the `Controlled` role (a lite
-agent never controls) and never self-initiates an ordinary check --
-`handle_timeout()` only ever dispatches `Checklist::next_triggered_check()`
-(never the Waiting/Frozen fallback), and `maybe_nominate()` is already a
-no-op for a Controlled role. It still answers inbound checks and performs
-the resulting triggered check back to the peer exactly like a full agent
-(§7.3.1.4 applies regardless of lite status). `add_local_candidate()`
-rejects any candidate that isn't `Host` (a lite agent MUST NOT gather
-srflx/relay candidates). The rare "both agents are lite" case (§8.2.2: no
-checks at all, just pick the highest-priority pair) is out of scope.
+agent controls only when the peer is also lite) and generates no
+connectivity checks at all (§2.5) -- `handle_timeout()` dispatches nothing
+for a lite agent. It still answers inbound checks (a response is not a
+generated check), and an accepted USE-CANDIDATE constructs the valid,
+nominated pair directly and concludes ICE (§7.3.2).
+`add_local_candidate()` rejects any candidate that isn't `Host` (a lite
+agent MUST NOT gather srflx/relay candidates). The both-agents-lite case
+(§6.2: no checks at all, the controlling side picks the highest-priority
+pair) is an explicit opt-in: set `peer_is_lite = true` alongside `lite`,
+and the agent takes the Controlling role and concludes at `Start()`.
 
 ### Consent freshness (RFC 7675)
 

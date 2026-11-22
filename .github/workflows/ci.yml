@@ -60,7 +60,7 @@ jobs:
             cxx: clang++
             opts: -DBYOIO_SANITIZERS=ON
           # libFuzzer runtime is Clang-only (fuzz/CMakeLists.txt gates on it);
-          # includes the 25 test suites plus the 5 short fuzz regression runs.
+          # includes the 25 test suites plus the 7 short fuzz regression runs.
           - name: clang-fuzz
             cxx: clang++
             opts: -DBYOIO_BUILD_FUZZ=ON
@@ -141,11 +141,18 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
       - name: No-skips gate
-        # A missing turnserver degrades every interop entry to skip-77 and
-        # the job still passes -- enforce that at least the two coturn
-        # fixtures genuinely ran.
+        # A missing turnserver degrades every interop entry to skip-77 --
+        # and ctest treats a skip as success, so re-running the same tests
+        # cannot catch it. Assert the output contains zero "Skipped" lines;
+        # a skip here means the fixture silently lost its turnserver.
         run: |
-          ctest --test-dir build -R "byoio_coturn_.*_interop" --output-on-failure
+          set -euo pipefail
+          output=$(ctest --test-dir build -R "byoio_coturn_.*_interop" --output-on-failure)
+          printf '%s\n' "$output"
+          if printf '%s\n' "$output" | grep -q 'Skipped'; then
+            echo "::error::coturn interop test(s) skipped -- turnserver fixture missing"
+            exit 1
+          fi
 
   msvc:
     # windows-latest floats: the image's MSVC has moved from VS 2022 (when

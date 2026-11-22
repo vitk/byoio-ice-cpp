@@ -461,6 +461,13 @@ private:
         return false;
     }
 
+    // Use-time allocation liveness: the allocation map is only swept on
+    // timer drives, so a request or indication arriving between drives
+    // must not act on (or resurrect) an expired allocation.
+    [[nodiscard]] static bool allocation_live(const Allocation& alloc, TimePoint now) {
+        return now < alloc.expiry;
+    }
+
     // Defense in depth: the permission map is only swept on timer drives;
     // comparing the expiry at use time keeps an adapter that delivers
     // datagrams between drives from being authorized by a permission
@@ -589,6 +596,19 @@ private:
         for (const auto& a : req.attrs) {
             if (attr_unsupported(a.type)) {
                 return send_error(req, src, 420, "Unknown Attribute");
+            }
+        }
+        // Use-time liveness for everything except Allocate (which creates
+        // or re-437s): Refresh/CreatePermission/ChannelBind on an expired
+        // allocation must not resurrect it.
+        if (req.method != kMethodAllocate) {
+            auto it = allocations_.find(src);
+            if (it != allocations_.end() && !allocation_live(it->second, now())) {
+                // Expired but not yet swept: drop it now so the request
+                // sees "no allocation" (437/441) instead of acting on it.
+                emit_action(act(ServerAction::Kind::AllocationExpired, src, it->second.relayed));
+                emit_action(act(ServerAction::Kind::FreeRelaySocket, src, it->second.relayed));
+                allocations_.erase(it);
             }
         }
         switch (req.method) {
@@ -843,7 +863,8 @@ private:
     result<void, Error> handle_indication(const TurnMessage& ind, TransportAddress src) {
         if (ind.method != kMethodSend) return {};  // unknown indication -> discard
         auto it = allocations_.find(src);
-        if (it == allocations_.end()) return {};  // no allocation -> discard
+        if (it == allocations_.end()) return {};             // no allocation -> discard
+        if (!allocation_live(it->second, now())) return {};  // expired -> discard
         TransportAddress peer;
         Bytes data;
         bool got_peer = false;
@@ -865,6 +886,8 @@ private:
             }
         }
         if (!got_peer || !got_data) return {};
+        // Use-time permission check on the client->peer path too.
+        if (!permission_live(it->second.permissions, permission_key(peer), now())) return {};
         // RFC 8656 §11.2: a Send indication carrying DONT-FRAGMENT is
         // silently discarded when the server cannot honor DF.
         if (df && !df_supported_) return {};
@@ -879,11 +902,13 @@ private:
     result<void, Error> handle_channel_data(TransportAddress src, ByteSpan sp) {
         auto it = allocations_.find(src);
         if (it == allocations_.end()) return {};
+        if (!allocation_live(it->second, now())) return {};  // expired -> discard
         auto r = decode_channel_data(sp);
         if (!r) return {};
         const auto& cd = r.value();
         auto cit = it->second.channels.find(cd.channel);
         if (cit == it->second.channels.end()) return {};  // unbound channel -> discard
+        if (now() >= cit->second.expiry) return {};       // expired binding -> discard
         emit_action(act(ServerAction::Kind::SendToPeer, src, it->second.relayed, cit->second.peer,
                         0, 0, cd.data));
         return {};
@@ -968,7 +993,7 @@ private:
                 // permission already past its deadline.
                 if (!permission_live(alloc.permissions, permission_key(peer), now())) return {};
                 for (auto& [ch, binding] : alloc.channels) {
-                    if (binding.peer == peer) {
+                    if (binding.peer == peer && now() < binding.expiry) {
                         ChannelData cd;
                         cd.channel = ch;
                         cd.data = std::move(data);

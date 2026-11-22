@@ -593,6 +593,44 @@ TEST_SUITE("TurnClient sans-IO: permissions and channels") {
         CHECK(ev->error.message.value_or("") == "Address Family not Supported");
     }
 
+    // P3-2 (v0.6.0 review): a timed-out CreatePermission reported Error
+    // where every error-response path reports PermissionError, and its
+    // one-shot refresh timer was never re-armed -- maintenance of that
+    // permission silently stopped until expiry dropped it.
+    TEST_CASE("a timed-out permission refresh emits PermissionError and retries") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        RetxPolicy rp{};
+        rp.max_total_time = std::chrono::seconds(10);
+        Harness h{rp};
+        allocate_ok(h, 600);
+
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
+        h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+        const auto out2 = h.drain_one();
+        const auto txn2 = txn_of(to_span(out2.bytes));
+        h.deliver(sign(make_createperm_success(txn2)));
+        (void)h.poll_event();  // PermissionOk
+
+        // At refresh_at the auto-refresh fires; leave it unanswered.
+        h.advance(std::chrono::seconds(240));
+        (void)h.drain_one();
+        h.advance(std::chrono::seconds(11));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::PermissionError);
+        CHECK(ev->error.category == ErrorCategory::Transaction);
+
+        // The re-armed timer must produce a retry, not a dead permission.
+        h.advance(std::chrono::seconds(30));
+        bool retried = false;
+        while (auto o = h.tc.poll_write()) {
+            auto m = byoio::turn::decode(to_span(o->bytes));
+            REQUIRE(m);
+            retried |= m.value().method == kMethodCreatePermission;
+        }
+        CHECK(retried);
+    }
+
     TEST_CASE("ChannelBind success emits ChannelBound and installs permission") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;

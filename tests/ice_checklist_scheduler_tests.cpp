@@ -142,7 +142,7 @@ TEST_SUITE("Checklist ordinary check selection (RFC 8445 §6.1.4.2)") {
     }
 }
 
-TEST_SUITE("Checklist next_triggered_check() (RFC 8445 §8.2.1, ICE-lite)") {
+TEST_SUITE("Checklist next_triggered_check() (RFC 8445 §7.2.5.4)") {
     TEST_CASE("only ever returns a triggered pair, never falling back to Waiting/Frozen") {
         Checklist cl;
         std::vector<CandidatePair> pairs;

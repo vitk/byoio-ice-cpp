@@ -29,8 +29,19 @@ function(byoio_add_fuzz name link_lib)
     target_compile_features(${name} PRIVATE cxx_std_20)
     # Run the fuzzer for a few seconds in CI as a regression test.  -max_total_time
     # bounds the run; -max_len keeps inputs small (STUN/TURN messages are tiny).
-    add_test(NAME ${name} COMMAND ${name} -max_total_time=2 -max_len=4096
-                                    ${BYOIO_FUZZ_CORPUS_DIR})
+    # Stateful targets also carry committed seeds (fuzz/seeds/<name>/) that
+    # walk one full authenticated session; without them a clean checkout's
+    # first run reaches only the unauthenticated paths until coverage
+    # feedback rediscovers the dance. The writable corpus dir comes first
+    # so new units accumulate there, never in the source tree.
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/seeds/${name})
+        set(BYOIO_FUZZ_CORPUS_ARGS ${BYOIO_FUZZ_CORPUS_DIR}
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/seeds/${name})
+    else()
+        set(BYOIO_FUZZ_CORPUS_ARGS ${BYOIO_FUZZ_CORPUS_DIR})
+    endif()
+    add_test(NAME ${name}
+             COMMAND ${name} -max_total_time=2 -max_len=4096 ${BYOIO_FUZZ_CORPUS_ARGS})
 endfunction()
 
 byoio_add_fuzz(stun_decode_fuzz byoio::stun)

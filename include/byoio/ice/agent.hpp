@@ -73,10 +73,21 @@ struct IceAgentConfig {
     // false (default), Start() behaves exactly as in M8: one-shot pairing,
     // both sides implicitly "done" immediately.
     bool trickle = false;
-    // RFC 8445 §4.2: ICE-lite mode. Forces the Controlled role, restricts
-    // add_local_candidate() to Host candidates, and never self-initiates a
-    // check (only triggered checks in response to the peer). See README.md.
+    // RFC 8445 §4.2: ICE-lite mode. Forces the Controlled role (unless
+    // peer_is_lite), restricts add_local_candidate() to Host candidates,
+    // generates no connectivity checks (§2.5), and concludes per §7.3.2 on
+    // an accepted USE-CANDIDATE. See README.md.
     bool lite = false;
+    // RFC 8445 §6.2 (both-lite): the application's assertion that the peer
+    // is also a lite implementation. With lite + peer_is_lite, the agent
+    // takes the Controlling role and selects the pair from the candidate
+    // exchange at Start(), concluding with no STUN exchanged. `lite` alone
+    // always means Controlled — the standard lite-server-versus-full-peer
+    // setup (the v0.6.0 reading, where lite + role=Controlling implied
+    // both-lite, broke that default: the default role is Controlling, so a
+    // bare cfg.lite = true self-concluded with no STUN and could starve
+    // the full peer's nomination).
+    bool peer_is_lite = false;
     // RFC 7675: send periodic consent-freshness checks on each component's
     // nominated pair once ICE concludes. Ignored when `lite` is set (a
     // lite agent never generates consent checks, only answers them).
@@ -198,12 +209,10 @@ public:
         // (tests rely on deterministic tiebreakers).
         if (cfg_.tiebreaker == 0) cfg_.tiebreaker = random_tiebreaker();
         // RFC 8445 §4.2/§6.2: a lite agent controls only when the peer is
-        // also lite. Configuring lite + Controlling IS the application's
-        // both-lite assertion (honored per §6.2); any other lite
-        // configuration forces Controlled.
-        role_ = (cfg_.lite && cfg_.role == IceRole::Controlling) ? cfg_.role
-                : cfg_.lite                                      ? IceRole::Controlled
-                                                                 : cfg_.role;
+        // also lite -- an explicit peer_is_lite assertion, never inferred
+        // from the configured role (the default role is Controlling, so
+        // inference broke the bare `lite = true` default).
+        role_ = cfg_.lite && !cfg_.peer_is_lite ? IceRole::Controlled : cfg_.role;
         consent_prng_ = cfg_.tiebreaker | 1;
     }
 
@@ -373,7 +382,11 @@ public:
     std::optional<TimePoint> poll_timeout() {
         if (closed_) return std::nullopt;
         std::optional<TimePoint> best;
-        if (started_) best = next_pace_;
+        // Once concluded (Completed or terminal Failed), the pacing deadline
+        // is dead: it never advances, so reporting it spins a README-style
+        // loop at full CPU. Consent timers (below) stay live -- RFC 7675
+        // consent runs after completion.
+        if (started_ && !concluded_) best = next_pace_;
         for (auto& [idx, txn] : active_checks_) {
             auto t = txn.poll_timeout();
             if (t && (!best || *t < *best)) best = t;
@@ -458,12 +471,30 @@ private:
         }
         auto pairs = bounded_pairs(local_candidates_, remote_candidates_);
         // A USE-CANDIDATE accepted before Start() must survive the rebuild:
-        // snapshot the nominating peers by address and re-apply them to the
-        // re-sorted checklist (indices are meaningless across initialize()).
-        std::vector<TransportAddress> pending_nom_peers;
-        pending_nom_peers.reserve(pending_nomination_.size());
+        // snapshot the affected pairs by identity (local base + remote
+        // address -- two local candidates can reach one remote peer, so the
+        // remote address alone is ambiguous) and re-apply them to the
+        // re-sorted checklist. Indices are meaningless across initialize(),
+        // and so is any concluded/nominated state computed against the old
+        // ordering. Deferred nominations (full agent, pair not yet
+        // Succeeded) and accepted ones (lite §7.3.2, nominated directly)
+        // are handled separately: the latter re-emit Nominated and re-run
+        // completion against the rebuilt checklist.
+        struct NomIdentity {
+            TransportAddress local_base;
+            TransportAddress remote;
+        };
+        std::vector<NomIdentity> deferred_noms;
+        std::vector<NomIdentity> accepted_noms;
+        deferred_noms.reserve(pending_nomination_.size());
+        accepted_noms.reserve(nominated_pair_.size());
         for (const auto idx : pending_nomination_) {
-            pending_nom_peers.push_back(checklist_.pair(idx).remote.address);
+            deferred_noms.push_back(
+                {checklist_.pair(idx).local.base, checklist_.pair(idx).remote.address});
+        }
+        for (const auto& [component, idx] : nominated_pair_) {
+            accepted_noms.push_back(
+                {checklist_.pair(idx).local.base, checklist_.pair(idx).remote.address});
         }
         checklist_.initialize(std::move(pairs));
         ++checklist_generation_;
@@ -475,20 +506,36 @@ private:
         pending_nomination_.clear();
         pending_nom_txn_.clear();
         checked_pairs_.clear();
+        nominated_pair_.clear();
+        concluded_ = false;  // recomputed below from the re-applied nominations
         for (auto& [id, entry] : retired_checks_) (void)entry.txn.close();
         retired_checks_.clear();
-        for (const auto& peer : pending_nom_peers) {
+        for (const auto& n : deferred_noms) {
             for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
-                if (checklist_.pair(i).remote.address == peer &&
+                const CandidatePair& p = checklist_.pair(i);
+                if (p.local.base == n.local_base && p.remote.address == n.remote &&
                     pending_nomination_.count(i) == 0) {
                     pending_nomination_.insert(i);
                     break;
                 }
             }
         }
+        for (const auto& n : accepted_noms) {
+            for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
+                CandidatePair& p = checklist_.pair(i);
+                if (p.local.base != n.local_base || p.remote.address != n.remote) continue;
+                p.state = CandidatePairState::Succeeded;
+                if (!p.nominated) {
+                    p.nominated = true;
+                    on_nominated(p.local.component, i);
+                }
+                break;
+            }
+        }
+        if (!accepted_noms.empty()) maybe_conclude();
         started_ = true;
         paced_ = false;
-        if (cfg_.lite && role_ == IceRole::Controlling) {
+        if (cfg_.lite && cfg_.peer_is_lite) {
             // RFC 8445 §6.2 (both-lite): "it selects a candidate pair based
             // on the ones in the candidate exchange ... and then updates
             // the peer with the new candidate information reflecting that

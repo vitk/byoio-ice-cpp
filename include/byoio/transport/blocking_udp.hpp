@@ -309,6 +309,12 @@ std::optional<typename Client::rout_type> run_blocking_client(Client& client, Ud
         if (auto pt = client.poll_timeout(); pt && *pt < wake) wake = *pt;
         if (sock.wait_readable(wake - Clock::now())) {
             if (auto dg = sock.recvfrom(2048)) {
+                // Resync before the read: a challenge/error response can
+                // trigger a re-issue armed from the machine's clock, which
+                // is otherwise the pre-wait time (arming a 401 re-issue
+                // from a stale clock made the transaction time out at the
+                // pre-wait deadline + rto, not now + rto).
+                resync_instance_clock(client);
                 client.handle_read({dg->first, std::move(dg->second)});
                 drain_write();
                 if (auto r = poll_result()) return r;
@@ -344,6 +350,11 @@ void run_blocking_server(UdpSocket& sock, Server& server, TimePoint deadline,
         if (wait > std::chrono::milliseconds(100)) wait = std::chrono::milliseconds(100);
         if (sock.wait_readable(wait)) {
             if (auto dg = sock.recvfrom(2048)) {
+                // Resync before the read: an idle server's value clock sits
+                // at the last drive; a delivered Allocate would otherwise
+                // compute its expiry against that stale baseline and the
+                // next handle_timeout would instantly expire it.
+                resync_instance_clock(server);
                 server.handle_read({dg->first, std::move(dg->second)});
                 drain();
             }

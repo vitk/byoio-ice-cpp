@@ -115,9 +115,9 @@ unit/integration tests; gaps are noted explicitly.
 | Concluding ICE / updating states (abandon non-nominated Waiting/Frozen pairs) | §8.1.2 | covered | M8 |
 | Checklist state (Running/Completed/Failed) | §6.1.2.1/§8 | covered | M8 |
 | Multi-stream sessions (multiple checklists, cross-checklist foundation coordination) | §6.1.4.1 | not covered: one `IceAgent` runs exactly one checklist; running multiple streams means running multiple `IceAgent`s and manually propagating `unfreeze_foundation()` | — |
-| ICE-lite mode: forced Controlled role (lite+Controlling is the both-lite assertion, §6.2), host-only candidates, no self-generated checks at all (§2.5), accepted USE-CANDIDATE constructs the valid nominated pair directly | §4.2/§2.5/§6.2/§7.3.2 | covered, opt-in via `IceAgentConfig::lite` | M10 |
+| ICE-lite mode: forced Controlled role regardless of the configured default (lite + peer_is_lite is the §6.2 both-lite assertion), host-only candidates, no generated checks (§2.5), accepted USE-CANDIDATE constructs the valid nominated pair directly (§7.3.2) | §4.2/§2.5/§6.2/§7.3.2 | covered, opt-in via `IceAgentConfig::lite` | M10 |
 | ICE-lite: reply 487 instead of switching to Controlling on a role-conflict instruction | §4.2 (defensive) | covered | M10 |
-| Both-lite: the controlling lite selects the pair from the candidate exchange at Start and concludes with no STUN exchanged | §6.2 | covered (configure lite + Controlling) | — |
+| Both-lite: the controlling lite selects the pair from the candidate exchange at Start and concludes with no STUN exchanged | §6.2 | covered (configure `lite` + `peer_is_lite`) | — |
 
 | ICE restart (fresh ufrag/pwd, full state reset) | §9 | covered via `restart_ice()`, opt-in call; simplified vs. the RFC's "run old and new checklists side by side" model -- the caller keeps using the last known selected pair until a new one is nominated | M10 |
 | mDNS-obfuscated host candidates | RFC 8828 | covered: `CandidateGatherer`'s `mdns` opt-in assigns a random `<uuid>.local` name per host candidate and emits a `RegisterMdnsName` request for the adapter; `parse_candidate_attribute()`'s `allow_mdns` parameter accepts an unresolved `.local` remote candidate (resolving it is the application's job, via an `MdnsResolver`) | M11c |

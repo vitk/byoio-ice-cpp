@@ -716,6 +716,69 @@ TEST_CASE("STUN and TURN on one shared endpoint both gather (coturn-style)") {
     CHECK(ev->candidate.type == CandidateType::Relay);
 }
 
+// P3-1 (v0.6.0 review): releasing a TURN allocation still in flight handed
+// out an allocating client and shrank the bookkeeping so completion could
+// be signaled over a slot that never resolved (false Complete). The
+// release must be refused until that (interface, server) slot finished.
+TEST_CASE("an in-flight TURN allocation is not released and blocks completion") {
+    const auto iface = v4(10, 0, 0, 5, 5000);
+    const auto server = v4(198, 51, 100, 2, 3478);
+    GatherConfig cfg;
+    cfg.turn_servers = {TurnServerConfig{server, "alice", "secret"}};
+    CandidateGatherer<> gath{cfg};
+    CHECK(gath.handle_write(start_gathering()));
+    (void)gath.poll_event();
+    CHECK(gath.handle_write(supply_interfaces({InterfaceAddress{iface}})));
+
+    std::optional<Bytes> turn_req;
+    while (auto out = gath.poll_write()) turn_req = out->bytes;
+    REQUIRE(turn_req.has_value());
+
+    // Allocate in flight: no release, no Complete.
+    CHECK(!gath.release_turn_client(0, 0).has_value());
+    while (auto e = gath.poll_read()) {
+        CHECK(e->kind != GatheredCandidate::Kind::Complete);
+    }
+
+    // Full 401 dance; only then does the slot finish.
+    byoio::crypto::OpenSSLCrypto crypto;
+    {
+        byoio::turn::TurnMessage challenge;
+        challenge.method = byoio::turn::kMethodAllocate;
+        challenge.cls = byoio::stun::MsgClass::Error;
+        challenge.txn_id = turn_txn_of(to_span(*turn_req));
+        challenge.attrs.push_back(
+            shared_attr(byoio::stun::kAttrErrorCode,
+                        byoio::stun::AttrValue{byoio::stun::ErrorCode{401, "Unauthenticated"}}));
+        challenge.attrs.push_back(shared_attr(
+            byoio::stun::kAttrRealm, byoio::stun::AttrValue{byoio::stun::TextAttr{"example.org"}}));
+        challenge.attrs.push_back(shared_attr(
+            byoio::stun::kAttrNonce, byoio::stun::AttrValue{byoio::stun::TextAttr{"nonce-1"}}));
+        CHECK(gath.handle_read(
+            GatherInboundDatagram{iface, server, byoio::turn::encode(challenge).value()}));
+    }
+    auto reissued = gath.poll_write();
+    REQUIRE(reissued.has_value());
+    auto ok = make_alloc_success(turn_txn_of(to_span(reissued->bytes)), v4(203, 0, 113, 20, 50000),
+                                 {}, 600);
+    const auto key = byoio::stun::long_term_key_md5("alice", "example.org", "secret", crypto);
+    REQUIRE(byoio::stun::add_message_integrity(ok, to_span(key), crypto));
+    CHECK(gath.handle_read(GatherInboundDatagram{iface, server, std::move(ok)}));
+
+    bool saw_relay = false, saw_complete = false;
+    while (auto e = gath.poll_read()) {
+        saw_relay |= e->kind == GatheredCandidate::Kind::Candidate &&
+                     e->candidate.type == CandidateType::Relay;
+        saw_complete |= e->kind == GatheredCandidate::Kind::Complete;
+    }
+    CHECK(saw_relay);
+    CHECK(saw_complete);
+
+    // Finished slot: the handoff works now.
+    CHECK(gath.release_turn_client(0, 0).has_value());
+    CHECK(!gath.release_turn_client(0, 0).has_value());  // already moved
+}
+
 TEST_CASE("cancel() flushes queued candidates, requests and datagrams") {
     const auto iface = v4(10, 0, 0, 5, 5000);
     const auto stun_server = v4(198, 51, 100, 1, 3478);

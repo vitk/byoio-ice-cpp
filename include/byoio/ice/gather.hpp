@@ -198,12 +198,17 @@ public:
     // TurnClient out so the application can keep driving that allocation
     // (permissions, channels, data) -- e.g. through ice::RelayBridge --
     // instead of the gatherer silently dropping its DataFromPeer events.
-    // Returns nullopt if no such allocation exists (or it already moved).
+    // Returns nullopt if no such allocation exists, it already moved, or
+    // its Allocate is still in flight: an unresolved slot must stay in the
+    // gatherer's bookkeeping, or its eventual outcome would be nobody's
+    // job and completion could be signaled over a slot that never resolved.
+    // Call again after the allocation reports Allocated/Error.
     [[nodiscard]] std::optional<TurnClientT> release_turn_client(std::size_t iface_idx,
                                                                  std::size_t server_idx) {
         const Key key{iface_idx, server_idx};
         auto it = turn_allocs_.find(key);
         if (it == turn_allocs_.end()) return std::nullopt;
+        if (turn_finished_.count(key) == 0) return std::nullopt;
         TurnClientT client = std::move(it->second);
         turn_allocs_.erase(it);
         return client;
@@ -234,6 +239,14 @@ public:
                 if (state_ != State::EnumeratingInterfaces) {
                     return Error{ErrorCategory::Invalid, 0, "interfaces supplied out of order"};
                 }
+                // Arming time: the STUN checks and TURN allocations created
+                // by on_interfaces() schedule from gather_now_. Without this
+                // (the v0.6.0 state) they armed from the construction-time
+                // clock, so an enumeration that took longer than the RTO
+                // produced an already-past first retransmit deadline (an
+                // early duplicate request; instant give-up under
+                // max_total_time).
+                gather_now_ = byoio::stun::Clock::now();
                 on_interfaces(std::move(cmd.interfaces));
                 return {};
             case GatherCmd::Kind::Cancel:
@@ -475,8 +488,17 @@ private:
 
     void maybe_signal_complete() {
         if (state_ != State::Gathering) return;
-        if (stun_finished_.size() < stun_checks_.size()) return;
-        if (turn_finished_.size() < turn_allocs_.size()) return;
+        // Per-key membership, not set sizes: a released allocation is
+        // erased from turn_allocs_ but stays in turn_finished_, and size
+        // comparison alone cannot tell that every *remaining* slot
+        // resolved (the v0.6 draft could signal Complete over an
+        // in-flight slot whose key happened to be swapped out).
+        for (const auto& [key, txn] : stun_checks_) {
+            if (stun_finished_.count(key) == 0) return;
+        }
+        for (const auto& [key, txn] : turn_allocs_) {
+            if (turn_finished_.count(key) == 0) return;
+        }
         state_ = State::Done;
         results_.push_back(GatheredCandidate{GatheredCandidate::Kind::Complete, {}});
     }

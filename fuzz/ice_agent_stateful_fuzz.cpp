@@ -6,15 +6,106 @@
 // transactions, nomination and terminal latching, inbound-check parsing
 // (including the shared response validator over hostile bytes), consent
 // accounting, and the restart/close lifecycle transitions.
+//
+// Reachability: raw bytes alone never authenticate, so a feedback loop
+// answers the agent's own outbound checks (success, role-conflict, or
+// silence, chosen per datagram from input bits) and injects authenticated
+// inbound checks from addresses the registries saw real candidates use.
+// The success/nomination/487-repair/triggered-check/consent paths are
+// therefore live state that the hostile ops then mutate around. Time is
+// the agent's own model: epoch-origin, advanced only by handle_timeout
+// (checks are created inside handle_timeout, after the clock is stamped).
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 #include "byoio/crypto/openssl_crypto.hpp"
 #include "byoio/ice/agent.hpp"
+#include "byoio/ice/check.hpp"
 
 using namespace byoio::core;
 using namespace byoio::ice;
+
+namespace {
+using FuzzAgent = IceAgent<byoio::crypto::OpenSSLCrypto>;
+FuzzAgent agent{[] {
+    IceAgentConfig cfg;
+    cfg.local = {"fuzz", "fuzz-password"};
+    cfg.remote = {"peer", "peer-password"};
+    cfg.role = IceRole::Controlling;
+    cfg.trickle = true;  // candidates may keep arriving
+    cfg.consent = true;
+    cfg.max_candidate_pairs = 4;
+    return cfg;
+}()};
+byoio::crypto::OpenSSLCrypto crypto;
+
+// Who the feedback loop plays (the peer) and what the agent currently is
+// (updated on restart, so post-restart checks still authenticate).
+IceCredentials me{"peer", "peer-password"};
+IceCredentials them{"fuzz", "fuzz-password"};
+
+// Addresses real candidates used (local bases and remote targets), so the
+// feedback loop speaks from places the checklist actually knows about.
+std::vector<TransportAddress> local_addrs, remote_addrs;
+void remember(std::vector<TransportAddress>& v, TransportAddress a) {
+    for (const auto& x : v)
+        if (x == a) return;
+    if (v.size() >= 16) v.erase(v.begin());
+    v.push_back(a);
+}
+TransportAddress pick(const std::vector<TransportAddress>& v, const std::uint8_t* p,
+                      std::size_t n) {
+    if (!v.empty()) return v[p[0 % n] % v.size()];
+    return TransportAddress::ipv4({198, 51, 100, p[1 % n]},
+                                  static_cast<std::uint16_t>(p[2 % n] << 8 | p[3 % n]));
+}
+
+// Answer one outbound check (or stay silent / role-conflict, per bits):
+// the response is signed with the peer password the agent expects, comes
+// from the address the check targeted, and maps either the symmetric
+// local base or an input-derived address (the peer-reflexive path).
+void answer(const IceOutboundDatagram& dg, const std::uint8_t* p, std::size_t n) {
+    auto m = byoio::stun::decode(to_span(dg.bytes));
+    if (!m || m.value().cls != byoio::stun::MsgClass::Request ||
+        m.value().method != byoio::stun::kMethodBinding) {
+        return;
+    }
+    const auto bits = p[0 % n];
+    if (bits % 3u == 2u) return;  // silence: exercise the retransmit path
+    if (bits % 3u == 1u) {
+        auto resp = build_role_conflict_response(m.value().txn_id, me.pwd, crypto);
+        if (resp) {
+            (void)agent.handle_read(IceInboundDatagram{dg.local, dg.to, std::move(resp.value())});
+        }
+        return;
+    }
+    const TransportAddress mapped =
+        (bits & 0x10u)
+            ? TransportAddress::ipv4({198, 18, p[1 % n]},
+                                     static_cast<std::uint16_t>(p[2 % n] << 8 | p[3 % n]))
+            : dg.local;  // symmetric: confirms the known pair
+    auto resp = build_check_success_response(m.value().txn_id, mapped, me.pwd, crypto);
+    if (resp) {
+        (void)agent.handle_read(IceInboundDatagram{dg.local, dg.to, std::move(resp.value())});
+    }
+}
+
+// One authenticated inbound check from a (possibly input-derived) remote
+// address: role and USE-CANDIDATE chosen from input bits, so the agent's
+// responder side, triggered checks, nomination and role-conflict repair
+// all run against real credentials.
+void inject_check(const std::uint8_t* p, std::size_t n) {
+    auto req = build_check_request(
+        byoio::stun::random_txn_id(), me.ufrag, them, 1u + (p[4 % n] << 24),
+        (p[5 % n] & 1u) ? IceRole::Controlling : IceRole::Controlled,
+        (static_cast<std::uint64_t>(p[6 % n]) << 32) | p[7 % n], (p[8 % n] & 1u) != 0, crypto);
+    if (!req) return;
+    (void)agent.handle_read(IceInboundDatagram{pick(local_addrs, p, n), pick(remote_addrs, p, n),
+                                               std::move(req.value())});
+}
+}  // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
     if (size < 2) return 0;
@@ -22,17 +113,6 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     const std::uint8_t* payload = data + 1;
     const std::size_t n = size - 1;
 
-    using FuzzAgent = IceAgent<byoio::crypto::OpenSSLCrypto>;
-    static FuzzAgent agent{[] {
-        IceAgentConfig cfg;
-        cfg.local = {"fuzz", "fuzz-password"};
-        cfg.remote = {"peer", "peer-password"};
-        cfg.role = IceRole::Controlling;
-        cfg.trickle = true;  // candidates may keep arriving
-        cfg.consent = true;
-        cfg.max_candidate_pairs = 4;
-        return cfg;
-    }()};
     static FuzzAgent::time_type fuzz_now{};  // virtual clock for the timeout drive
     static bool started = false;
     if (!started) {
@@ -55,6 +135,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             c.component = 1 + (payload[6 % n] & 1u);
             c.foundation = "f";
             c.priority = 1 + (payload[7 % n] << 24);
+            remember(local_addrs, c.base);
             (void)agent.handle_write(
                 IceAgentCmd{IceAgentCmd::Kind::AddLocalCandidate, std::move(c)});
             break;
@@ -69,16 +150,20 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             c.component = 1 + (payload[6 % n] & 1u);
             c.foundation = "r";
             c.priority = 1 + (payload[7 % n] << 24);
+            remember(remote_addrs, c.address);
             (void)agent.handle_write(
                 IceAgentCmd{IceAgentCmd::Kind::AddRemoteCandidate, std::move(c)});
             break;
         }
         case 2:
-            // Raw datagram claimed for our local candidate: hostile bytes
-            // through inbound parsing and the response validator.
+            // Raw datagram claimed for a local base the agent owns (when
+            // one exists): hostile bytes through inbound parsing and the
+            // response validator.
             (void)agent.handle_read(IceInboundDatagram{
-                TransportAddress::ipv4({10, 0, 0, 1}, 5000),
-                TransportAddress::ipv4({198, 51, 100, 1}, 3478), std::move(bytes)});
+                pick(local_addrs, payload, n),
+                TransportAddress::ipv4({198, 51, 100, payload[0 % n]},
+                                       static_cast<std::uint16_t>(payload[1 % n] << 8 | 3)),
+                std::move(bytes)});
             break;
         case 3: {
             std::uint64_t ms = 0;
@@ -95,12 +180,17 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             (void)agent.handle_write(IceAgentCmd{IceAgentCmd::Kind::RemoteCandidatesDone});
             break;
         case 6: {
-            // Restart under fresh (input-derived) credentials.
+            // Restart under fresh credentials; the feedback loop's view of
+            // who the agent is swaps with it, so post-restart checks still
+            // authenticate.
             IceAgentCmd restart_cmd{};
             restart_cmd.kind = IceAgentCmd::Kind::Restart;
             restart_cmd.new_local = IceCredentials{"fz2", "fz2-p"};
             restart_cmd.new_remote = IceCredentials{"pr2", "pr2-p"};
-            (void)agent.handle_write(std::move(restart_cmd));
+            if (agent.handle_write(std::move(restart_cmd))) {
+                me = IceCredentials{"pr2", "pr2-p"};
+                them = IceCredentials{"fz2", "fz2-p"};
+            }
             break;
         }
         case 7:
@@ -108,8 +198,10 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             break;
     }
 
-    while (agent.poll_write()) {
-    }
+    // Feedback loop: answer what this op made the agent send, then (every
+    // other input) inject an authenticated check of our own.
+    while (auto dg = agent.poll_write()) answer(*dg, payload, n);
+    if (op & 0x80u) inject_check(payload, n);
     while (agent.poll_event()) {
     }
     return 0;

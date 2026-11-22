@@ -8,11 +8,128 @@ as a dependency").
 
 ## [Unreleased]
 
-_Nothing yet._
+### Added
+
+- `IceAgentConfig::peer_is_lite`: the both-lite assertion (RFC 8445 §6.2)
+  is now an explicit opt-in. Setting only `lite = true` always means
+  Controlled regardless of `role` — the "ICE-lite server facing a full
+  peer" default works again.
+- Committed seed corpora for the two stateful fuzz targets
+  (`fuzz/seeds/`): each seed walks one full authenticated session
+  (401 → signed Allocate → tokened relay callback → permission →
+  channel), so regression runs reach those states on every clean
+  checkout instead of hoping coverage feedback rediscovers them.
+
+### Fixed
+
+- **ICE-lite default regression**: `lite = true` with the default
+  (Controlling) role reported Nominated/Completed at Start with no STUN
+  exchanged — the both-lite path had swallowed the standard lite
+  deployment. Both-lite now requires `peer_is_lite = true`; `lite` alone
+  forces Controlled. (Behavior change for anyone relying on
+  `lite`+Controlling to self-conclude.)
+- **Clock contract**: the README push/poll loop is now a documented,
+  tested contract — adapters must `set_now(real_now)` before *every*
+  input, not just timeouts. Both stock blocking drivers resync before
+  `handle_read` (fixes a 401 retransmission armed from a stale clock, and
+  an idle TURN server expiring allocations on the first timer drive);
+  the gatherer stamps its arming time when interfaces are supplied. A
+  loop-conformance test (`stun_loopback_test`'s `clock_contract_check`)
+  implements the documented loop verbatim.
+- **Post-completion spin**: `IceAgent::poll_timeout()` no longer reports
+  an already-due pacing deadline after the session concludes (a
+  README-style loop would spin at full CPU; consent timers still run).
+- **Pre-Start nomination**: a USE-CANDIDATE accepted before `start()` now
+  survives the checklist rebuild — the lite conclusion is re-anchored and
+  re-concluded instead of hanging in Running, and the full-agent snapshot
+  matches by local base *and* remote address (two local candidates to one
+  peer no longer nominate the wrong base).
+- **TURN server use-time expiry**: Send indications on expired
+  permissions, ChannelData on expired bindings, and peer replies through
+  expired channels are dropped at use time; non-Allocate methods arriving
+  for an expired allocation emit `AllocationExpired` + `FreeRelaySocket`
+  instead of resurrecting it.
+- **Stateful fuzzer reachability**: both stateful fuzzers now harvest
+  what the machine under test actually issued (challenge nonce/realm,
+  relay operation tokens, bound relayed addresses, the agent's own
+  outbound checks) and feed it back — on a fixed input set,
+  turn/server.hpp line coverage went from 26% to 70% and
+  ice/agent.hpp from 19% to 43%, with the allocate/bind/permission/
+  channel/nomination/487-repair paths now actually executed.
+- **CI no-skips gate**: the coturn job's gate now parses the ctest output
+  and fails on any `Skipped` line (previously a skip counted as pass, so
+  a missing `turnserver` was invisible); fuzz run count corrected to 7.
+- **`release_turn_client` used early**: releasing a TURN allocation still
+  in flight is refused (returns nullopt until that (interface, server)
+  slot finishes), and gatherer completion is tracked per key — the old
+  size comparison could signal Complete over a slot that never resolved.
+- **TurnClient timeout consistency**: all terminal-failure paths
+  (error response, challenge give-up, 300-alternate, integrity failure,
+  timeout) now share one `terminal_recover` transition; a timed-out
+  CreatePermission reports `PermissionError` (matching the error paths);
+  one-shot refresh timers are re-armed after a Refresh/CreatePermission/
+  ChannelBind timeout (30 s retry) instead of silently stopping
+  maintenance.
+
+### Documentation
+
+- README and include/byoio/ice/README.md: ICE-lite rewritten for the
+  `peer_is_lite` semantics with correct RFC citations (§4.2/§2.5/§6.2/
+  §7.3.2); the checklist-scheduler test suite renamed to the real
+  section (§7.2.5.4; "§8.2.1/§8.2.2" do not exist in RFC 8445); the
+  value-clock contract documented with updated loop pseudocode.
 
 ## [0.6.0] — 2026-11-22
 
-_Nothing yet._
+### Added
+
+- `byoio::ice::RelayBridge` (relay_bridge.hpp): the reusable sans-IO
+  translation between an IceAgent and the TurnClient behind one of its
+  relay candidates — relay-local agent outbounds become SendTo (or
+  ChannelData via `bind_channel`), others pass through for direct
+  sendto(), and DataFromPeer becomes an agent inbound datagram.
+- `CandidateGatherer::release_turn_client`: move a finished allocation's
+  TurnClient out so the application can keep driving it (permissions,
+  channels, data) instead of the gatherer dropping its events.
+- Stateful fuzz targets for the STUN client, ICE agent and TURN server
+  (in addition to the decoder fuzzers), and a CI coturn interop job that
+  builds the Boost.Asio TCP/TLS stream tests against a real coturn.
+- Enforcing clang-tidy (`--warnings-as-errors=*`) in CI.
+
+### Changed (breaking while 0.x)
+
+- The clock model is values end to end: `TimePoint*` constructor
+  parameters and `default_now()` statics are gone; machines seed
+  `Clock::now()` at construction, advance on `handle_timeout(t)`, and
+  expose `set_now()`.
+- `lite = true` no longer forces Controlled when `role` is Controlling:
+  that combination now performs the both-lite §6.2 assertion
+  (self-selects a pair at Start and concludes with no STUN).
+- `UdpSocket::sendto` is virtual.
+- Relay-bind callbacks must carry the operation token copied from the
+  `AllocateRelaySocket` action; untokenized callbacks are rejected while
+  a pending allocate exists.
+
+### Fixed
+
+- Retired-transaction regressions: retired entries carry checklist
+  generation and pair identity, so a response to a superseded check can
+  neither complete nor fail its successor (RFC 8445 §7.3.1.4).
+- Protocol machines are move-safe (no owner-member pointers or statics;
+  ASan-verified move-then-destroy probes).
+- Terminal nomination failure latches the agent (no consent or
+  nomination after Failed); inbound USE-CANDIDATE idempotence no longer
+  refreshes consent (RFC 7675 §5.1).
+- 487 role-conflict repair switches to the opposite of the *request's*
+  role attribute (§7.2.5.1) and re-randomizes the tiebreaker;
+  response-address symmetry applies to active, consent and retired
+  checks.
+- ICE-lite procedures implemented (§2.5 no generated checks; §7.3.2
+  direct valid/nominated pair on accepted USE-CANDIDATE; §6.2 both-lite).
+- TURN client terminal recovery (Allocate integrity failure, Delete
+  timeout); permission-gated peer relay; deferred-response FINGERPRINT
+  echoed on success, error and expiry; encoder and integrity-append
+  length bounds enforced.
 
 ## [0.5.0] — 2026-11-21
 

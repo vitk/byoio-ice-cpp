@@ -168,7 +168,7 @@ TEST_SUITE("IceAgent end-to-end convergence (RFC 8445 §7/§8)") {
         IceAgentConfig bob_cfg;
         bob_cfg.local = {"bufrag", "bpwd"};
         bob_cfg.remote = {"aufrag", "apwd"};
-        bob_cfg.role = IceRole::Controlling;  // misconfigured: both think they're controlling
+        bob_cfg.role = IceRole::Controlling;  // ignored: lite always forces Controlled
         bob_cfg.tiebreaker = 1;
         Agent bob{bob_cfg};
 
@@ -1592,6 +1592,101 @@ TEST_CASE("a pre-Start USE-CANDIDATE survives start()") {
     CHECK(alice.state() == ChecklistState::Completed);
 }
 
+// P2-1 (v0.6.0 review): a lite agent that accepted USE-CANDIDATE before
+// start() had already concluded; start() then rebuilt the checklist without
+// clearing that conclusion or re-anchoring the nominated pair, leaving a
+// Running checklist no further event would ever complete (hang).
+TEST_CASE("a lite pre-Start USE-CANDIDATE still concludes after start() rebuilds the checklist") {
+    const auto lite_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26160);
+    const auto peer_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26161);
+    IceAgentConfig cfg;
+    cfg.local = {"lite", "lite-password"};
+    cfg.remote = {"peer", "peer-password"};
+    cfg.role = IceRole::Controlled;
+    cfg.lite = true;
+    Agent lite{cfg};
+    OpenSSLCrypto crypto;
+    REQUIRE(lite.handle_write(add_local_candidate(host_candidate(lite_addr, kComponentRtp))));
+    REQUIRE(lite.handle_write(add_remote_candidate(host_candidate(peer_addr, kComponentRtp))));
+
+    // The nomination lands before start_ice_checks().
+    const auto req = build_check_request(TxnId{}, "peer", cfg.local, 100, IceRole::Controlling, 7,
+                                         /*use_candidate=*/true, crypto);
+    REQUIRE(req);
+    REQUIRE(lite.handle_read(IceInboundDatagram{lite_addr, peer_addr, req.value()}));
+    CHECK(has_kind(drain_events(lite), IceAgentEvent::Kind::Completed));
+
+    REQUIRE(lite.handle_write(start_ice_checks()));
+    // start() re-anchors the nomination on the rebuilt checklist (the old
+    // indices are meaningless) and re-concludes: Nominated and Completed are
+    // re-emitted against the new ordering, and the session is not a hung
+    // Running checklist.
+    const auto evs = drain_events(lite);
+    CHECK(has_kind(evs, IceAgentEvent::Kind::Nominated));
+    CHECK(has_kind(evs, IceAgentEvent::Kind::Completed));
+    CHECK(lite.state() == ChecklistState::Completed);
+}
+
+// P2-1 (v0.6.0 review): the pre-Start nomination snapshot kept only the
+// remote address, so with two local candidates reaching one peer the
+// re-applied pending nomination landed on whichever pair sorted first --
+// the wrong local base.
+TEST_CASE("a pre-Start USE-CANDIDATE re-applies to the same local base after start()") {
+    const auto base1 = TransportAddress::ipv4({127, 0, 0, 1}, 26162);
+    const auto base2 = TransportAddress::ipv4({127, 0, 0, 1}, 26163);
+    const auto peer_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26164);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlled;
+    Agent alice{cfg};
+    OpenSSLCrypto crypto;
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(base1, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(base2, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(peer_addr, kComponentRtp))));
+
+    // USE-CANDIDATE arrives on base2 before start_ice_checks().
+    const auto req = build_check_request(TxnId{}, "bob", cfg.local, 100, IceRole::Controlling, 7,
+                                         /*use_candidate=*/true, crypto);
+    REQUIRE(req);
+    REQUIRE(alice.handle_read(IceInboundDatagram{base2, peer_addr, req.value()}));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+
+    // Both pairs share a foundation, so the frozen algorithm only starts
+    // base2's check once base1's resolves (RFC 8445 §6.1.4.2 step 2);
+    // answer both bases' checks as the peer would and keep driving time
+    // until base2's appears. The pending nomination must then resolve to
+    // base2, not to base1 (which sorts first with equal priorities).
+    Agent::time_type now{};
+    now += std::chrono::milliseconds(5);
+    bool saw_base2_check = false;
+    for (int drive = 0; drive < 30 && !saw_base2_check; ++drive) {
+        now += std::chrono::milliseconds(50);
+        REQUIRE(alice.handle_timeout(now));
+        while (auto out = alice.poll_write()) {
+            auto m = byoio::stun::decode(to_span(out->bytes));
+            REQUIRE(m);
+            if (m.value().cls != MsgClass::Request) continue;
+            saw_base2_check = out->local == base2;
+            auto resp =
+                build_check_success_response(m.value().txn_id, out->local, "bob-password", crypto);
+            REQUIRE(resp);
+            REQUIRE(alice.handle_read(IceInboundDatagram{out->local, peer_addr, resp.value()}));
+        }
+    }
+    REQUIRE(saw_base2_check);
+    now += std::chrono::milliseconds(5);
+    REQUIRE(alice.handle_timeout(now));
+    const auto evs = drain_events(alice);
+    REQUIRE(has_kind(evs, IceAgentEvent::Kind::Nominated));
+    for (const auto& e : evs) {
+        if (e.kind == IceAgentEvent::Kind::Nominated) {
+            CHECK(e.local == base2);  // the pair USE-CANDIDATE arrived on
+        }
+    }
+    CHECK(alice.state() == ChecklistState::Completed);
+}
+
 // P3-4a: a delayed 487 switches to the opposite of the *request's* role
 // (§7.2.5.1), not a toggle of the current role.
 TEST_CASE("a delayed 487 switches role per the request's role attribute") {
@@ -1720,7 +1815,8 @@ TEST_CASE("both-lite: the controlling side selects the pair at Start (§6.2)") {
     IceAgentConfig ac;
     ac.local = {"alice", "alice-password"};
     ac.remote = {"bob", "bob-password"};
-    ac.role = IceRole::Controlling;  // the both-lite assertion
+    ac.role = IceRole::Controlling;
+    ac.peer_is_lite = true;  // the both-lite assertion (§6.2)
     ac.lite = true;
     Agent alice{ac};
     IceAgentConfig bc;
@@ -1740,4 +1836,103 @@ TEST_CASE("both-lite: the controlling side selects the pair at Start (§6.2)") {
     CHECK(alice.state() == ChecklistState::Completed);
     // No datagrams at all between lite agents.
     CHECK(!alice.poll_write().has_value());
+}
+
+// Regression (v0.6.0 P1-1): a config that only sets lite = true — the
+// standard "ICE-lite server facing a full peer" setup — self-concluded at
+// Start with no STUN, because the default role is Controlling and v0.6.0
+// read lite+Controlling as the both-lite assertion. The full peer then
+// starved whenever it lost the tiebreaker glare. lite alone must always
+// mean Controlled, whatever role says.
+TEST_CASE("bare lite = true (default role) does not conclude at Start") {
+    const auto lite_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26160);
+    const auto peer_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26161);
+    IceAgentConfig cfg;
+    cfg.local = {"lite", "lite-password"};
+    cfg.remote = {"peer", "peer-password"};
+    cfg.lite = true;  // and nothing else -- the default-config path
+    Agent lite{cfg};
+    CHECK(lite.role() == IceRole::Controlled);
+    REQUIRE(lite.handle_write(add_local_candidate(host_candidate(lite_addr, kComponentRtp))));
+    REQUIRE(lite.handle_write(add_remote_candidate(host_candidate(peer_addr, kComponentRtp))));
+    REQUIRE(lite.handle_write(start_ice_checks()));
+    REQUIRE(lite.handle_timeout(Agent::time_type{} + std::chrono::milliseconds(5)));
+    // No Nominated/Completed before any STUN, and no traffic of its own.
+    CHECK(!has_kind(drain_events(lite), IceAgentEvent::Kind::Nominated));
+    CHECK(lite.state() == ChecklistState::Running);
+    CHECK(!lite.poll_write().has_value());
+}
+
+// The same default-config scenario end to end: a full controlling peer
+// converges against a bare-lite agent (the v0.6.0 probe starved the full
+// peer in 10 of 24 runs; fixed by lite forcing Controlled again).
+TEST_CASE("a full controlling peer converges against a bare-lite agent") {
+    const auto lite_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26170);
+    const auto peer_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26171);
+    IceAgentConfig pcfg;
+    pcfg.local = {"peer", "peer-password"};
+    pcfg.remote = {"lite", "lite-password"};
+    pcfg.role = IceRole::Controlling;
+    pcfg.tiebreaker = 100;
+    Agent peer{pcfg};
+    IceAgentConfig lcfg;
+    lcfg.local = {"lite", "lite-password"};
+    lcfg.remote = {"peer", "peer-password"};
+    lcfg.lite = true;  // bare
+    Agent lite{lcfg};
+    REQUIRE(peer.handle_write(add_local_candidate(host_candidate(peer_addr, kComponentRtp))));
+    REQUIRE(peer.handle_write(add_remote_candidate(host_candidate(lite_addr, kComponentRtp))));
+    REQUIRE(peer.handle_write(start_ice_checks()));
+    REQUIRE(lite.handle_write(add_local_candidate(host_candidate(lite_addr, kComponentRtp))));
+    REQUIRE(lite.handle_write(add_remote_candidate(host_candidate(peer_addr, kComponentRtp))));
+    REQUIRE(lite.handle_write(start_ice_checks()));
+    pump(peer, lite, /*rounds=*/80);
+    CHECK(peer.state() == ChecklistState::Completed);
+    CHECK(lite.state() == ChecklistState::Completed);
+}
+
+// Regression (v0.6.0 P1-3): after conclusion, poll_timeout() kept returning
+// the frozen pacing deadline -- a README-style loop (wake at poll_timeout,
+// drive, repeat) spun at full CPU forever. Post-completion only consent
+// timers may remain due.
+TEST_CASE("poll_timeout() stops reporting the pacing deadline after conclusion") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26180);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26181);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlling;
+    cfg.consent = false;
+    Agent alice{cfg}, bob{[&] {
+        auto pc = cfg;
+        pc.local = cfg.remote;
+        pc.remote = cfg.local;
+        pc.role = IceRole::Controlled;
+        pc.lite = true;
+        return pc;
+    }()};
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(bob.handle_write(add_local_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(bob.handle_write(add_remote_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    REQUIRE(bob.handle_write(start_ice_checks()));
+    pump(alice, bob, 80);
+    REQUIRE(alice.state() == ChecklistState::Completed);
+
+    // Simulate the adapter loop: a wake-up must land in the future.
+    const auto now = Agent::time_type{} + std::chrono::milliseconds(500);
+    int spins = 0;
+    for (int i = 0; i < 1000; ++i) {
+        auto wake = alice.poll_timeout();
+        if (!wake) break;
+        if (*wake <= now) {
+            ++spins;  // due-now deadline that never advances
+            (void)alice.handle_timeout(now);
+            continue;
+        }
+        break;
+    }
+    CHECK(spins == 0);
+    CHECK(!alice.poll_timeout().has_value());
 }

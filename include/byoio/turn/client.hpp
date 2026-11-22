@@ -699,9 +699,8 @@ private:
                 // Copy what recovery needs before erasing the node `p`
                 // lives in.
                 const auto method = p.method;
-                const auto lifetime = p.lifetime;
                 pending_.erase(msg.txn_id);
-                terminal_recover(method, lifetime);
+                terminal_recover(method);
             }
             return {};
         }
@@ -886,8 +885,7 @@ private:
                 // Allocate returns to Idle (same as the auth-challenge
                 // failure path) so it can be retried, and a failed delete
                 // leaves the still-live allocation usable.
-                if (p.method == kMethodAllocate) state_ = State::Idle;
-                if (state_ == State::Deleting) state_ = State::Allocated;
+                terminal_recover(p.method);
                 // Pick the event kind from the request method: CreatePermission
                 // failures surface as PermissionError; others as generic Error.
                 auto ek = (p.method == kMethodCreatePermission)
@@ -927,8 +925,7 @@ private:
         if (creds_.username.empty() || creds_.password.empty() ||
             !byoio::stun::retry_authentication_challenge(code, p.auth_realm, realm, nonce,
                                                          p.auth_rounds)) {
-            if (p.method == kMethodAllocate) state_ = State::Idle;
-            if (state_ == State::Deleting) state_ = State::Allocated;
+            terminal_recover(p.method);
             auto event = TurnClientEvent{};
             event.kind = p.method == kMethodCreatePermission
                              ? TurnClientEvent::Kind::PermissionError
@@ -1008,10 +1005,7 @@ private:
                 }
             }
         }
-        if (p.method == kMethodAllocate)
-            state_ = State::Idle;
-        else if (p.method == kMethodRefresh && p.lifetime == 0)
-            state_ = State::Allocated;
+        terminal_recover(p.method);
         pending_.erase(msg.txn_id);
         emit(TurnClientEvent{TurnClientEvent::Kind::Error,
                              {},
@@ -1147,15 +1141,19 @@ private:
     }
 
     // One method-aware terminal transition, shared by the error-response,
-    // reliable-integrity-failure and timeout paths: a finished Allocate
-    // returns to Idle (reusable); a finished Delete keeps the still-live
-    // allocation usable (a failed delete means the allocation exists until
-    // it expires; §8.2). Wedged states left every later command rejected.
-    void terminal_recover(std::uint16_t method, std::optional<std::uint32_t> lifetime) {
+    // challenge-failure, 300-alternate, reliable-integrity-failure and
+    // timeout paths: a finished Allocate returns to Idle (reusable); any
+    // method's terminal failure while a delete is in flight keeps the
+    // still-live allocation usable (a failed Refresh(0) means the
+    // allocation exists until it expires; §8.2 -- and method-gating that
+    // recovery on Refresh alone wedged the state when some other request
+    // was the one that failed). Wedged states left every later command
+    // rejected.
+    void terminal_recover(std::uint16_t method) {
         if (method == kMethodAllocate && state_ == State::Allocating) {
             state_ = State::Idle;
         }
-        if (method == kMethodRefresh && lifetime == 0 && state_ == State::Deleting) {
+        if (state_ == State::Deleting) {
             state_ = State::Allocated;
         }
     }
@@ -1164,18 +1162,41 @@ private:
         for (auto it = pending_.begin(); it != pending_.end();) {
             if (it->second.retx.given_up()) {
                 const auto method = it->second.method;
-                const auto lifetime = it->second.lifetime;
-                terminal_recover(method, lifetime);
+                const auto peer = it->second.peer;
+                const auto channel = it->second.channel;
+                terminal_recover(method);
+                // The one-shot maintenance timers (alloc_refresh_at_ and the
+                // per-resource refresh_at) were consumed when the request
+                // started, and only a success re-arms them. Without this, a
+                // timed-out Refresh/CreatePermission/ChannelBind silently
+                // stopped maintaining that resource until expiry dropped it.
+                // The give-up window already waited a full retransmission
+                // schedule, so retrying from now is not a hot loop.
+                const auto now = TurnClient::now();
+                if (method == kMethodRefresh && state_ == State::Allocated) {
+                    alloc_refresh_at_ = now + kRefreshRetry;
+                } else if (method == kMethodCreatePermission) {
+                    if (auto pit = permissions_.find(permission_key(peer));
+                        pit != permissions_.end()) {
+                        pit->second.refresh_at = now + kRefreshRetry;
+                    }
+                } else if (method == kMethodChannelBind) {
+                    if (auto cit = channels_.find(channel); cit != channels_.end()) {
+                        cit->second.refresh_at = now + kRefreshRetry;
+                    }
+                }
                 // RFC 8489 §9.2.5: a transaction whose every response failed
                 // integrity verification reports the violation rather than a
-                // plain timeout.
+                // plain timeout. A timed-out CreatePermission is a
+                // PermissionError, matching the error-response paths.
                 emit(TurnClientEvent{
-                    TurnClientEvent::Kind::Error,
+                    method == kMethodCreatePermission ? TurnClientEvent::Kind::PermissionError
+                                                      : TurnClientEvent::Kind::Error,
                     {},
                     {},
                     0,
-                    it->second.peer,
-                    it->second.channel,
+                    peer,
+                    channel,
                     {},
                     it->second.saw_integrity_violation
                         ? Error{ErrorCategory::Auth, 0, "response integrity violated"}
@@ -1196,6 +1217,10 @@ private:
     static constexpr Duration kPermissionRefresh = std::chrono::seconds(240);  // 300 - 60
     static constexpr Duration kChannelLifetime = std::chrono::seconds(600);
     static constexpr Duration kChannelRefresh = std::chrono::seconds(540);  // 600 - 60
+    // Re-arm delay for a maintenance timer whose request timed out: well
+    // under every resource lifetime, above the retransmission give-up
+    // window, so maintenance retries instead of silently stopping.
+    static constexpr Duration kRefreshRetry = std::chrono::seconds(30);
 };
 
 // Compile-time check that the default instantiation satisfies the sans-IO Protocol

@@ -102,13 +102,24 @@ adapter that runs the loop:
 ```
 loop:
   t = poll_timeout(); schedule timer at t
-  on socket-readable: read datagram -> handle_read(bytes)
-  on app-wants-send:          handle_write(cmd)
-  on timer fire:              handle_timeout(now)
+  on socket-readable: read datagram -> set_now(real_now); handle_read(bytes)
+  on app-wants-send:          set_now(real_now); handle_write(cmd)
+  on timer fire:              handle_timeout(now)   # advances the clock itself
   drain poll_write()  -> sendto()
   drain poll_read()   -> deliver to app
   drain poll_event()  -> execute server Actions
 ```
+
+**Clock contract (v0.6+):** every machine owns its time as a value,
+advanced by `handle_timeout(now)`. Inputs that can arm timers
+(`handle_write`, and `handle_read` for challenge/response re-issues) use
+the machine's current time, so an adapter must call `set_now(real_now)`
+before *every* input, not just before timeouts — a machine idle since its
+last drive otherwise arms new deadlines from a stale baseline (e.g. an
+idle TURN server expiring a just-created allocation on the next timeout).
+The stock drivers in `byoio::transport` do this; copy them. Note
+`handle_timeout(now)` itself advances the clock, so timer fires need no
+separate `set_now`.
 
 ### Event-driven output (why `Event`, not `Result`)
 
@@ -182,7 +193,7 @@ the sans-IO design principle this library follows). The namespaces mirror the de
 | 7064 | STUN URI | `stun:`/`stuns:` parsing (default ports 3478/5349, IPv4/bracketed IPv6) + sans-IO `StunDiscovery`/`DnsResolver` |
 | 5769 | STUN Test Vectors | conformance (RFC 5769 vectors decoded + verified byte-exact) |
 | 6062 | TURN TCP allocations | parsed by the codec; client/server flow not implemented |
-| 8445 | Interactive Connectivity Establishment (ICE) | core algorithms + orchestration + gathering (M6-M11):<br/>• candidate model/priority/foundation, pairing/pruning<br/>• `Checklist` frozen/triggered-check scheduling<br/>• connectivity checks (client+server), role conflict, peer-reflexive learning<br/>• regular nomination (§8.1.1, the only nomination procedure RFC 8445 defines), concluding ICE<br/>• ICE-lite (§4.2/§8.2.1), ICE restart (§9)<br/>• `CandidateGatherer` (host/srflx/relay, §5.1.1)<br/>Not yet: the both-lite (§8.2.2) case and multi-stream sessions (one `IceAgent` per checklist today). "Aggressive nomination" is deliberately *not* a gap: RFC 8445 §8.1.1 deprecates it as legacy RFC 5245 behavior ("there is no longer a need" for it) and forbids nominating more than one pair per component outside an ICE restart |
+| 8445 | Interactive Connectivity Establishment (ICE) | core algorithms + orchestration + gathering (M6-M11):<br/>• candidate model/priority/foundation, pairing/pruning<br/>• `Checklist` frozen/triggered-check scheduling<br/>• connectivity checks (client+server), role conflict, peer-reflexive learning<br/>• regular nomination (§8.1.1, the only nomination procedure RFC 8445 defines), concluding ICE<br/>• ICE-lite (§4.2/§2.5/§6.2/§7.3.2), ICE restart (§9)<br/>• `CandidateGatherer` (host/srflx/relay, §5.1.1)<br/>Not yet: multi-stream sessions (one `IceAgent` per checklist today). "Aggressive nomination" is deliberately *not* a gap: RFC 8445 §8.1.1 deprecates it as legacy RFC 5245 behavior ("there is no longer a need" for it) and forbids nominating more than one pair per component outside an ICE restart |
 | 8838 | Trickle ICE | `IceAgent` supports post-`Start()` incremental candidate addition + pairing/pruning and local/remote end-of-candidates signaling (M9b), opt-in via `IceAgentConfig::trickle`; `CandidateGatherer` is a natural trickle producer |
 | 8839 | SDP Offer/Answer for ICE | `parse_candidate_attribute()`/`format_candidate_attribute()` for the `a=candidate:...` line grammar (§5.1, M9a), with opt-in RFC 8828 mDNS `.local` name support (M11c); no SDP document parsing |
 | 7675 | STUN Usage for Consent Freshness | `IceAgent` sends periodic post-completion Binding checks per component and reports `ConsentLost` after 30s (configurable) without a valid response, opt-in via `IceAgentConfig::consent` |
@@ -576,7 +587,7 @@ with no sockets under a fake clock:
     sides signal end-of-candidates, redundant-pair pruning on trickled candidates
   - SDP candidate-attribute parser/formatter: round-trips, IPv4/IPv6 literals with `::`
     compression, malformed input rejection
-  - ICE-lite: forced Controlled role, host-only candidate restriction, convergence
+  - ICE-lite: Controlled role (peer_is_lite opts into the §6.2 both-lite Controlling side), host-only candidate restriction, no generated checks (§2.5), §7.3.2 nomination acceptance, convergence
     against a full peer
   - Consent freshness: healthy periodic checks vs. `ConsentLost` once the peer goes
     silent past the timeout

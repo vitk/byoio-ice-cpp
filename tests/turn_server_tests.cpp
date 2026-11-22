@@ -2182,3 +2182,58 @@ TEST_CASE("two pending allocates expiring together both get their 508 in one dri
     }
     CHECK(fifties == 2);
 }
+
+// P2-2: use-time expiry without any timer drive -- advance only the
+// machine clock via set_now, deliver inputs, assert they are discarded.
+TEST_CASE("expired server state is inert without a timer drive") {
+    TestAccess::set_now(TimePoint{});
+    Harness h;
+    complete_allocate(h, client, relayed);
+    TxnId cp{};
+    cp[0] = std::byte{0xF1};
+    h.deliver(client, make_create_permission(cp, peer));
+    (void)h.drain_one();
+    TxnId cb{};
+    cb[0] = std::byte{0xF2};
+    h.deliver(client, make_channel_bind(cb, 0x4100, peer));
+    (void)h.drain_one();
+    h.actions.clear();
+    while (h.try_write()) {
+    }
+
+    // Everything is now expired (permission 300s, channel 600s, allocation
+    // 600s by default): set the clock past all of it, drive NOTHING.
+    h.agent.set_now(TimePoint{} + std::chrono::seconds(700));
+
+    // Send indication on the expired permission: dropped.
+    h.deliver(client, make_send_indication(random_txn_id(), peer, from_hex("01")));
+    CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);
+
+    // Client ChannelData on the expired binding: dropped.
+    h.deliver(client, make_channel_data_msg(0x4100, from_hex("02")));
+    CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);
+
+    // Peer reply cannot select the expired channel binding even after the
+    // permission is re-created.
+    TxnId cp2{};
+    cp2[0] = std::byte{0xF3};
+    h.deliver(client, make_create_permission(cp2, peer));
+    (void)h.drain_one();
+    h.actions.clear();
+    while (h.try_write()) {
+    }
+    h.agent.set_now(TimePoint{} + std::chrono::seconds(701));
+    h.peer_datagram(relayed, peer, from_hex("03"));
+    CHECK(!h.try_write().has_value());  // no ChannelData / indication out
+
+    // Refresh on the expired allocation: 437 (it was dropped), and the
+    // expiry actions were emitted at use time.
+    TxnId rf{};
+    rf[0] = std::byte{0xF4};
+    while (h.try_write()) {
+    }
+    h.agent.set_now(TimePoint{} + std::chrono::seconds(702));
+    h.deliver(client, make_refresh(rf, 600));
+    const auto out = h.drain_one();
+    CHECK(error_code_of(decode_resp(to_span(out.bytes))) == 437);
+}
