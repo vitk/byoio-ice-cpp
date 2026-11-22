@@ -48,19 +48,17 @@ using byoio::core::TransportAddress;
 using Clock = std::chrono::steady_clock;
 using TimePoint = Clock::time_point;
 
-// Many sans-IO classes in this library (StunClientTransaction, TurnClient,
-// StunServerAgent, CheckClientTransaction, ...) expose a static injectable
-// clock (`static time_type& now()`) used internally to arm new transactions'
-// retransmission timers and timestamp cache entries -- separately from the
-// real-time `handle_timeout(TimePoint)` parameter these loop drivers already
-// pass in. If that static clock is never resynchronized with the real clock,
-// it stays frozen at whatever it was first lazily initialized to (process
-// start), so a transaction armed long after that is timed against a stale
-// baseline. The hand-rolled example pump loops (turn_echo.cpp,
-// turn_coturn_test.cpp, ice_echo.cpp) already resync this every cycle
-// themselves; this concept lets the generic loops below do the same for any
-// `P` that exposes such a clock, without requiring it (the Protocol concept
-// itself does not).
+// Since v0.6 the machines own their clock as a value: seeded from the real
+// clock at construction, advanced by `handle_timeout(t)`, and exposed as an
+// instance-level `set_now(time_type)` hook. Inputs that arm timers (writes,
+// challenge responses, relay-bound events) read that value, so a loop driver
+// must resync it to the real clock before every input -- not just before
+// timeouts -- or a machine idle since its last drive arms new deadlines from
+// a stale baseline. The hand-rolled example loops (turn_echo.cpp,
+// turn_coturn_test.cpp, ice_echo.cpp, ice_nice_interop_test.cpp) resync at
+// each input themselves; this concept lets the generic loops below do the
+// same for any `P` that exposes such a clock, without requiring it (the
+// Protocol concept itself does not). See the README's clock contract.
 template <class P>
 concept HasInstanceClock = requires(P& p) { p.set_now(std::declval<typename P::time_type>()); };
 

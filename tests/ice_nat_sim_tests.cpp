@@ -247,7 +247,8 @@ struct Peer {
         local_addr = sock.bind();
     }
 
-    void start_gathering() {
+    void start_gathering(TimePoint now) {
+        gatherer.set_now(now);  // arm from the virtual clock, not the seed
         (void)gatherer.handle_write(byoio::ice::start_gathering());
         (void)gatherer.poll_event();  // EnumerateInterfacesRequest
         // Real SimInterfaceEnumerator + the netsim/ice adapter, exercising the
@@ -257,6 +258,7 @@ struct Peer {
         IceInterfaceEnumeratorAdapter adapter{std::move(sim_enumerator)};
         auto ifaces = adapter.enumerate();
         REQUIRE(ifaces.has_value());
+        gatherer.set_now(now);
         (void)gatherer.handle_write(byoio::ice::supply_interfaces(ifaces.value()));
         drain_gather();
     }
@@ -317,7 +319,7 @@ struct Peer {
 
 void run_gathering(SimNetwork& net, std::vector<Peer*> peers, std::vector<StunServer*> stuns,
                    std::vector<TurnServer*> turns, TimePoint deadline) {
-    for (auto* p : peers) p->start_gathering();
+    for (auto* p : peers) p->start_gathering(net.now());
     auto all_done = [&] {
         return std::all_of(peers.begin(), peers.end(), [](Peer* p) { return p->gather_done; });
     };

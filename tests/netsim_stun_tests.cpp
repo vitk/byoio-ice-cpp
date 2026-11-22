@@ -84,6 +84,7 @@ TEST_SUITE("SimNetwork + STUN: Binding exchange through real NAT configurations 
         const auto server_addr = server_sock.bind();
 
         StunClientTransaction<> client;
+        client.set_now(net.now());  // arm from the virtual clock, not the seed
         StunClientCmd cmd;
         cmd.server = server_addr;
         cmd.fingerprint = true;
@@ -109,6 +110,7 @@ TEST_SUITE("SimNetwork + STUN: Binding exchange through real NAT configurations 
         const auto server_addr = server_sock.bind();
 
         StunClientTransaction<> client;
+        client.set_now(net.now());  // arm from the virtual clock, not the seed
         StunClientCmd cmd;
         cmd.server = server_addr;
         cmd.fingerprint = true;
@@ -145,6 +147,7 @@ TEST_SUITE("SimNetwork + STUN: Binding exchange through real NAT configurations 
         const auto server_addr = server_sock.bind();
 
         StunClientTransaction<> client;
+        client.set_now(net.now());  // arm from the virtual clock, not the seed
         StunClientCmd cmd;
         cmd.server = server_addr;
         cmd.fingerprint = true;

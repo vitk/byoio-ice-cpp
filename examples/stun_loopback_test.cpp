@@ -66,7 +66,11 @@ static int clock_contract_check() {
     StunClientCmd cmd;
     cmd.server = nowhere;
 
-    // The README loop, verbatim shape.
+    // The README loop, verbatim shape. The idle gap makes the initial
+    // arming clock-sensitive: without the set_now, the transaction would
+    // arm from the construction-time clock, ~150 ms stale, and its first
+    // retransmission would fire immediately.
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
     client.set_now(std::chrono::steady_clock::now());
     (void)client.handle_write(cmd);
     while (auto out = client.poll_write()) sock.sendto(nowhere, to_span(out->bytes));
@@ -91,9 +95,11 @@ static int clock_contract_check() {
         return fail("clock contract: retransmission fired early (stale clock)");
     }
 
-    // Second leg: a real (delayed) response must complete the transaction
-    // through the loop's read branch -- without it the pre-read set_now
-    // above never executed (the v0.7.0 review's coverage gap).
+    // Second leg: a real (delayed) CHALLENGE response must re-arm the
+    // transaction through the loop's read branch, and the reissued
+    // request's retransmission must keep its full RTO budget. A terminal
+    // Success completed without re-arming, so the clock never mattered
+    // (the v0.8.0 review's negative control).
     {
         UdpSocket peer;
         peer.open(Family::IPv4);
@@ -102,6 +108,9 @@ static int clock_contract_check() {
         StunClientTransaction<> c2{StunClientCmd{}, policy};
         StunClientCmd cmd2;
         cmd2.server = peer_addr;
+        cmd2.username = "clocktest";
+        cmd2.password = "secret";
+        cmd2.long_term = true;
         c2.set_now(std::chrono::steady_clock::now());
         (void)c2.handle_write(cmd2);
         TxnId txn{};
@@ -109,36 +118,63 @@ static int clock_contract_check() {
             sock.sendto(peer_addr, to_span(out->bytes));
             if (auto m = byoio::stun::decode(to_span(out->bytes))) txn = m.value().txn_id;
         }
-        // Wait past one arming boundary, then answer.
+        // Wait past one arming boundary, then answer with a 401 challenge.
         std::this_thread::sleep_for(std::chrono::milliseconds(60));
         StunMessage resp;
         resp.method = byoio::stun::kMethodBinding;
-        resp.cls = byoio::stun::MsgClass::Success;
+        resp.cls = byoio::stun::MsgClass::Error;
         resp.txn_id = txn;
-        resp.attrs.push_back(
-            byoio::stun::Attr{byoio::stun::kAttrXorMappedAddress,
-                              byoio::stun::AttrValue{byoio::stun::XorMappedAddr{peer_addr}}});
+        resp.attrs.push_back(byoio::stun::Attr{
+            byoio::stun::kAttrErrorCode,
+            byoio::stun::AttrValue{byoio::stun::ErrorCode{401, "Unauthenticated"}}});
+        resp.attrs.push_back(byoio::stun::Attr{
+            byoio::stun::kAttrRealm, byoio::stun::AttrValue{byoio::stun::TextAttr{"example.org"}}});
+        resp.attrs.push_back(byoio::stun::Attr{
+            byoio::stun::kAttrNonce, byoio::stun::AttrValue{byoio::stun::TextAttr{"nonce-1"}}});
         const auto encoded = byoio::stun::encode(resp);
         if (!encoded) return fail("clock contract: response encode failed");
         while (auto dg = peer.recvfrom(2048)) {
             peer.sendto(dg->first, to_span(encoded.value()));
             break;
         }
-        const auto done_by = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
-        bool completed = false;
-        while (std::chrono::steady_clock::now() < done_by && !completed) {
+        // Drive the README loop: the reissued request's first retransmission
+        // must sit a full RTO after the challenge's arrival.
+        const auto done_by = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
+        std::chrono::steady_clock::time_point reissue_at{}, retransmit_at{};
+        bool reissued = false;
+        while (std::chrono::steady_clock::now() < done_by) {
             auto wake = c2.poll_timeout().value_or(done_by);
             if (wake > done_by) wake = done_by;
             if (sock.wait_readable(wake - std::chrono::steady_clock::now())) {
                 if (auto dg = sock.recvfrom(2048)) {
                     c2.set_now(std::chrono::steady_clock::now());
                     (void)c2.handle_read({dg->first, std::move(dg->second)});
+                    while (auto out = c2.poll_write()) {
+                        sock.sendto(peer_addr, to_span(out->bytes));
+                        if (!reissued) {
+                            reissued = true;
+                            reissue_at = std::chrono::steady_clock::now();
+                        }
+                    }
                 }
             }
+            const bool had_reissue = reissued;
             c2.handle_timeout(std::chrono::steady_clock::now());
-            if (auto ev = c2.poll_read()) completed = ev->kind == StunClientEvent::Kind::Success;
+            while (auto out = c2.poll_write()) {
+                sock.sendto(peer_addr, to_span(out->bytes));
+                if (had_reissue && retransmit_at == std::chrono::steady_clock::time_point{}) {
+                    retransmit_at = std::chrono::steady_clock::now();
+                }
+            }
+            if (retransmit_at != std::chrono::steady_clock::time_point{}) break;
         }
-        if (!completed) return fail("clock contract: delayed response did not complete the txn");
+        if (!reissued) return fail("clock contract: challenge did not reissue");
+        if (retransmit_at == std::chrono::steady_clock::time_point{}) {
+            return fail("clock contract: reissued request never retransmitted");
+        }
+        if (retransmit_at - reissue_at < std::chrono::milliseconds(100)) {
+            return fail("clock contract: reissued retransmission fired early (stale clock)");
+        }
     }
     return 0;
 }

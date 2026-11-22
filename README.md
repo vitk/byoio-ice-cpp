@@ -127,10 +127,7 @@ need no separate `set_now`.
 The composite machines follow the same contract: `IceAgent` and
 `CandidateGatherer` expose `set_now(t)`, which sets their own clock and
 propagates it to every embedded STUN/TURN/check transaction — so one
-call covers the whole tree. The gatherer additionally re-stamps the
-child a datagram is routed to, so a delayed challenge response arms its
-retry from arrival time even if the adapter only advances the clock on
-timeout drives.
+call before each input covers the whole tree.
 
 ### Event-driven output (why `Event`, not `Result`)
 
@@ -688,8 +685,8 @@ The base build has 25 doctest unit/integration suites, including two stream
 transport suites. `BYOIO_BUILD_ASIO_TESTS=ON` adds three real-socket/coturn
 checks using Boost.Asio. M11 added `byoio_ice_gather_tests` and `byoio_ice_mdns_tests`; M12
 added `byoio_netsim_network_tests`, `byoio_netsim_nat_tests`, `byoio_netsim_stun_tests`,
-`byoio_netsim_turn_tests`, and `byoio_ice_nat_sim_tests`. The Clang build adds 5
-libFuzzer regression runs. With `-DBYOIO_BUILD_EXAMPLES=ON` the build adds the
+`byoio_netsim_turn_tests`, and `byoio_ice_nat_sim_tests`. The Clang build adds 7
+libFuzzer regression runs plus 2 deterministic seed-reachability checks. With `-DBYOIO_BUILD_EXAMPLES=ON` the build adds the
 `stun_loopback_test`, `turn_echo`, `turn_coturn_test`, `ice_echo`, and
 `ice_nice_interop_test` entries (`turn_coturn_test`/`ice_nice_interop_test` skip via
 `SKIP_RETURN_CODE 77` if coturn/libnice aren't reachable; `turn_echo`/`ice_echo` are

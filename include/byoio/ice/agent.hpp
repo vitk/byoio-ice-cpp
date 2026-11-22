@@ -523,15 +523,22 @@ private:
         }
         const bool was_concluded = concluded_;  // pre-Start lite acceptance
         // Protection-aware pair cap: bounded_pairs() keeps only the
-        // top-priority pairs, and an accepted nomination must survive the
-        // rebuild even when a higher-priority newcomer would displace it.
-        // Protected pairs displace the lowest-priority unprotected ones, so
-        // the configured bound still holds. (admit_pair() already refuses
-        // to evict a Succeeded/nominated pair, so pre-Start acceptance can
-        // never push the protected count past the cap in the first place.)
+        // top-priority pairs, and a nomination must survive the rebuild
+        // even when a higher-priority newcomer would displace it. Accepted
+        // (lite §7.3.2) and deferred (full agent, §7.3.1.5 pending) nominate
+        // identities are both protected; protected pairs displace the
+        // LOWEST-priority unprotected pair (the list is sorted descending,
+        // so the victim is found from the back -- scanning forward evicted
+        // the best unprotected route, the v0.8.0 regression), and the
+        // configured bound still holds. (admit_pair() already refuses to
+        // evict a Succeeded/nominated pair, so accepted nominations can
+        // never outnumber the cap in the first place.)
         auto pairs = prune_pairs(form_pairs(local_candidates_, remote_candidates_, role_));
         const auto is_protected = [&](const CandidatePair& p) {
             for (const auto& n : accepted_noms) {
+                if (p.local.base == n.local_base && p.remote.address == n.remote) return true;
+            }
+            for (const auto& n : deferred_noms) {
                 if (p.local.base == n.local_base && p.remote.address == n.remote) return true;
             }
             return false;
@@ -546,12 +553,13 @@ private:
             for (auto& p : pairs) {
                 if (kept.size() < cfg_.max_candidate_pairs || is_protected(p)) {
                     if (kept.size() >= cfg_.max_candidate_pairs) {
-                        // Displace the lowest unprotected entry to keep the
-                        // bound while admitting the protected pair.
+                        // Displace the lowest-priority unprotected entry:
+                        // `kept` inherits the descending sort, so the last
+                        // unprotected element is the minimum.
                         auto vit =
-                            std::find_if(kept.begin(), kept.end(),
+                            std::find_if(kept.rbegin(), kept.rend(),
                                          [&](const CandidatePair& k) { return !is_protected(k); });
-                        if (vit != kept.end()) kept.erase(vit);
+                        if (vit != kept.rend()) kept.erase(vit.base() - 1);
                     }
                     kept.push_back(std::move(p));
                 }
@@ -614,28 +622,49 @@ private:
                          "both-lite (lite + peer_is_lite) does not support trickle; "
                          "supply all candidates before Start"};
         }
-        if (cfg_.lite && cfg_.peer_is_lite && role_ == IceRole::Controlling) {
+        if (cfg_.lite && cfg_.peer_is_lite) {
             // RFC 8445 §6.2 (both-lite): "it selects a candidate pair based
             // on the ones in the candidate exchange ... and then updates
             // the peer with the new candidate information reflecting that
             // selection, if needed (it is never needed for an IPv4-only
-            // host)". No checks are exchanged between lite agents; select
-            // the highest-priority pair per component and conclude.
-            for (const auto component : cfg_.components) {
-                std::optional<std::size_t> idx;
-                for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
-                    if (checklist_.pair(i).local.component != component) continue;
-                    if (!idx || checklist_.pair(i).priority > checklist_.pair(*idx).priority) {
-                        idx = i;
+            // host)". No checks are exchanged between lite agents; each
+            // side selects from the exchange and concludes.
+            //
+            // Single-pair-per-component (the ordinary both-lite IPv4
+            // deployment): the selection is identical for either role --
+            // there is nothing to reconcile -- so BOTH endpoints apply it
+            // (§8.2's updated candidate exchange applies to the multiple-
+            // pair case). For multiple pairs per component only the
+            // Controlling side self-selects: the Controlled side's
+            // selection arrives via the peer's update, which this library
+            // does not yet transport (documented conformance limitation).
+            const bool single = [this] {
+                for (const auto component : cfg_.components) {
+                    std::size_t count = 0;
+                    for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
+                        if (checklist_.pair(i).local.component == component) ++count;
                     }
+                    if (count > 1) return false;
                 }
-                if (!idx) continue;
-                CandidatePair& p = checklist_.pair(*idx);
-                p.state = CandidatePairState::Succeeded;
-                p.nominated = true;
-                on_nominated(component, *idx);
+                return true;
+            }();
+            if (single || role_ == IceRole::Controlling) {
+                for (const auto component : cfg_.components) {
+                    std::optional<std::size_t> idx;
+                    for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
+                        if (checklist_.pair(i).local.component != component) continue;
+                        if (!idx || checklist_.pair(i).priority > checklist_.pair(*idx).priority) {
+                            idx = i;
+                        }
+                    }
+                    if (!idx) continue;
+                    CandidatePair& p = checklist_.pair(*idx);
+                    p.state = CandidatePairState::Succeeded;
+                    p.nominated = true;
+                    on_nominated(component, *idx);
+                }
+                maybe_conclude();
             }
-            maybe_conclude();
         }
         if (!cfg_.trickle) {
             // Non-trickle: every candidate is already known, so both sides

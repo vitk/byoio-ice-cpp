@@ -292,6 +292,13 @@ public:
     // ---- configuration (for tests / deployment) ----
     void set_allocation_quota(std::uint32_t q) noexcept { allocation_quota_ = q; }
 
+    // Retirements triggered by use-time checks (peer traffic, requests,
+    // admission) rather than the timer sweep -- observability for the
+    // seed-reachability gate.
+    [[nodiscard]] unsigned use_time_retirement_count() const noexcept {
+        return use_time_retirements;
+    }
+
     // Defense in depth on top of the per-username quota (§7.2 step 10
     // concerns fairness; this concerns total server capacity).
     void set_global_allocation_limit(std::uint32_t limit) noexcept {
@@ -363,6 +370,11 @@ private:
 
     CredentialPolicy* creds_ = nullptr;
     std::map<TransportAddress, Allocation> allocations_;
+    // Retirements triggered by use-time checks (peer traffic, non-Allocate
+    // requests, admission, quota) rather than the timer sweep; the
+    // seed-reachability gate distinguishes the two so a corpus that only
+    // ever sweeps cannot pass as use-time coverage.
+    unsigned use_time_retirements = 0;
     byoio::stun::ServerNonces<CP> nonces_;
     std::map<TransportAddress, PendingAllocate> pending_allocates_;
     std::set<std::pair<TransportAddress, TxnId>> in_flight_;
@@ -474,7 +486,8 @@ private:
     // the allocation, so an expired-but-unswept entry can neither forward,
     // block a fresh Allocate, nor count against a quota.
     std::map<TransportAddress, Allocation>::iterator retire_allocation(
-        std::map<TransportAddress, Allocation>::iterator it) {
+        std::map<TransportAddress, Allocation>::iterator it, bool use_time = false) {
+        if (use_time) ++use_time_retirements;  // observed by seed_reachability_turn
         emit_action(act(ServerAction::Kind::AllocationExpired, it->first, it->second.relayed));
         emit_action(act(ServerAction::Kind::FreeRelaySocket, it->first, it->second.relayed));
         return allocations_.erase(it);
@@ -626,7 +639,7 @@ private:
             if (it != allocations_.end() && !allocation_live(it->second, now())) {
                 // Expired but not yet swept: retire it now so the request
                 // sees "no allocation" (437/441) instead of acting on it.
-                retire_allocation(it);
+                retire_allocation(it, /*use_time=*/true);
             }
         }
         switch (req.method) {
@@ -670,7 +683,7 @@ private:
         // case only.
         if (auto it = allocations_.find(src);
             it != allocations_.end() && !allocation_live(it->second, now())) {
-            retire_allocation(it);
+            retire_allocation(it, /*use_time=*/true);
         }
         if (allocations_.count(src) != 0 || pending_allocates_.count(src) != 0) {
             return send_error(req, src, kErrAllocationMismatch, "Allocation Mismatch");
@@ -1010,7 +1023,7 @@ private:
             // (the client-side paths have gated this since v0.7.0; the
             // peer-originated paths were the missing siblings).
             if (!allocation_live(it->second, now())) {
-                retire_allocation(it);
+                retire_allocation(it, /*use_time=*/true);
                 return {};
             }
             auto& alloc = it->second;
@@ -1062,7 +1075,7 @@ private:
         for (auto it = allocations_.begin(); it != allocations_.end(); ++it) {
             if (it->second.relayed != relayed) continue;
             if (!allocation_live(it->second, now())) {
-                retire_allocation(it);
+                retire_allocation(it, /*use_time=*/true);
                 return {};
             }
             auto& [client, alloc] = *it;

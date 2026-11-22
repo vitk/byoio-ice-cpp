@@ -46,8 +46,10 @@ Candidate gather_host_candidate(UdpSocket& sock, std::uint16_t component) {
     cfg.component = component;
     cfg.include_loopback = true;  // this example only ever runs on 127.0.0.1
     CandidateGatherer<> gatherer{cfg};
+    gatherer.set_now(Clock::now());  // clock contract: stamp before writes
     (void)gatherer.handle_write(start_gathering());
     (void)gatherer.poll_event();  // EnumerateInterfacesRequest
+    gatherer.set_now(Clock::now());
     (void)gatherer.handle_write(supply_interfaces({InterfaceAddress{sock.local_addr()}}));
 
     std::optional<Candidate> host;
@@ -96,6 +98,8 @@ int main() try {
     // Trickle usage: Start() first, then add candidates as they arrive from
     // gathering (here, all at once since it's host-only and synchronous) and
     // signal each side's candidate generation is complete.
+    alice.set_now(Clock::now());
+    bob.set_now(Clock::now());
     (void)alice.handle_write(start_ice_checks());
     (void)bob.handle_write(start_ice_checks());
     (void)alice.handle_write(add_local_candidate(alice_host));
@@ -166,12 +170,14 @@ int main() try {
         }
         if (pfds[0].revents & POLLIN) {
             if (auto dg = alice_sock.recvfrom(2048)) {
+                alice.set_now(Clock::now());  // clock contract: stamp before reads
                 (void)alice.handle_read(
                     IceInboundDatagram{alice_sock.local_addr(), dg->first, std::move(dg->second)});
             }
         }
         if (pfds[1].revents & POLLIN) {
             if (auto dg = bob_sock.recvfrom(2048)) {
+                bob.set_now(Clock::now());
                 (void)bob.handle_read(
                     IceInboundDatagram{bob_sock.local_addr(), dg->first, std::move(dg->second)});
             }

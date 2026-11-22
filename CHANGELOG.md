@@ -8,7 +8,66 @@ as a dependency").
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **Both-lite single-pair completion on both roles**: with one pair per
+  component the §6.2 selection is identical for either role (nothing to
+  reconcile; §8.2's exchange applies to the multiple-pair case), so the
+  Controlled endpoint completes again — the v0.8.0 Controlling-only gate
+  had left it Running forever, and a shipped test asserted that
+  regression. Multi-pair completion remains Controlling-only and
+  conformance-partial, now accurately documented.
+- **Pair-cap victim ordering**: a protected nomination now displaces the
+  *lowest*-priority unprotected pair (the descending-sorted list is
+  scanned from the back; the v0.8.0 forward scan evicted the best
+  unprotected route), and deferred (full-agent pending) pre-Start
+  nominations receive the same cap protection as accepted ones.
+- **Refresh-success/Delete ownership**: only the Delete transaction's own
+  success (a Refresh with LIFETIME=0) closes the allocation — an ordinary
+  Refresh already pending when the Delete started reported
+  `AllocationClosed` and `cancel_all()` discarded the real Delete.
+- **Delete suspends maintenance**: beginning a Delete clears the
+  allocation-refresh and permission/channel refresh timers; a failed
+  Delete no longer silently resumes extending an allocation the caller
+  asked to close (the original 540 s refresh deadline used to fire
+  afterwards). Expiry timers stay armed; the application may re-issue.
+- **Clock sweep completed**: the remaining unsynchronized inputs — writes
+  in turn_echo/turn_coturn_test, the relay-bound event in turn_echo, the
+  ICE examples (ice_echo, ice_nice_interop_test now use the composite
+  `set_now` APIs), and the netsim harnesses' initial commands — are
+  stamped before use; the README's claim of automatic gatherer child
+  re-stamping (removed code) is gone.
+- **Clock-contract test now guards the clock**: the delayed response is a
+  401 challenge that re-arms the transaction, and an idle gap precedes
+  the initial arming — with every explicit `set_now` removed the test
+  fails (verified), where the previous terminal-Success leg passed
+  clockless.
+- **CI failure diagnostics**: the coturn gate's capture is errexit-safe
+  (`|| status=$?`; the runner's inherited `bash -e` used to exit before
+  printing any ctest output) — negative-tested under `bash -e`: failure
+  output preserved, exit status propagated, green path 0.
+- **Reachability gates tightened**: the TURN gate separately asserts
+  use-time retirement (`use_time_retirement_count()`; a sweep-only seed
+  corpus fails it — verified), and the ICE gate asserts role-conflict
+  (487) repair traffic (mutation red-proven). The clock-only seed set was
+  corrected (a parity-byte error made the "clock-only" jumps sweep).
+- **`give_up_estimate()` matches RetxState's actual schedule** (geometric
+  sum + final wait; min with a configured wall cap) instead of
+  overcounting an extra interval.
+
+### Added
+
+- Isolated expiry tests for the TURN permission (Send dropped while
+  client ChannelData still forwards, §12's direction-specific rules) and
+  channel binding (peer reply falls back to a Data indication, asserted
+  by framing) with the allocation and the other subordinate live.
+
+### Documentation
+
+- README fuzz-run counts corrected (7 + 2 reachability); the blocking
+  driver's clock-concept comment describes the v0.6+ instance-clock
+  model instead of the removed static clock; an agent-test comment no
+  longer cites lite semantics in a full-agent glare setup.
 
 ## [0.8.0] — 2026-11-22
 

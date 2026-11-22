@@ -150,9 +150,13 @@ jobs:
         # before any exit so a failing run keeps its diagnostics.
         run: |
           set -uo pipefail
+          # `|| status=$?` is errexit-safe: the runner invokes this script
+          # with `bash -e`, where a bare failing `output=$(ctest ...)` exits
+          # before the status is captured or any output is printed (the
+          # v0.8.0 review's swallowed-diagnostics finding).
+          status=0
           output=$(ctest --test-dir build -R "byoio_coturn_.*_interop" \
-                          --output-on-failure --no-tests=error)
-          status=$?
+                          --output-on-failure --no-tests=error) || status=$?
           printf '%s\n' "$output"
           if [ $status -ne 0 ]; then
             echo "::error::coturn interop ctest failed (exit $status)"

@@ -234,6 +234,7 @@ TEST_SUITE("SimNetwork + TURN: relay candidate bypasses the client's NAT (M12c)"
         const auto deadline = [&]() { return net.now() + std::chrono::seconds(10); };
 
         // 1. Allocate (401 challenge + re-auth handled transparently).
+        client.set_now(net.now());  // arm from the virtual clock, not the seed
         (void)client.handle_write(make_cmd(TurnClientCmd::Kind::Allocate));
         auto ev = pump(net, client, client_sock, server_addr, server, server_sock, relay, echo_peer,
                        {}, TurnClientEvent::Kind::Allocated, deadline());

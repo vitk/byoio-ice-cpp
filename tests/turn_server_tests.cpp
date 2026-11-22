@@ -2298,6 +2298,89 @@ TEST_CASE("peer traffic on an expired allocation is dropped and retires it") {
 // P3-12 (v0.7.0 review): an expired-but-unswept allocation must not block a
 // fresh Allocate with 437 nor count against a quota -- a new Allocate is
 // exactly how the client replaces it.
+// P3-10 (v0.8.0 review): isolate each subordinate expiry while the
+// allocation (and the other subordinate) stays live -- expiring everything
+// together let the allocation guard mask the permission/binding checks.
+TEST_CASE("an expired permission alone drops Send but keeps channel forwarding") {
+    TestAccess::set_now(TimePoint{});
+    Harness h;
+    complete_allocate(h, client, relayed);  // allocation: 600 s
+
+    h.agent.set_now(TimePoint{} + std::chrono::seconds(200));
+    TxnId cp{};
+    cp[0] = std::byte{0xC1};
+    h.deliver(client, make_create_permission(cp, peer));
+    (void)h.drain_one();
+    TxnId cb{};
+    cb[0] = std::byte{0xC2};
+    h.deliver(client, make_channel_bind(cb, 0x4100, peer));
+    (void)h.drain_one();
+    h.actions.clear();
+    while (h.try_write()) {
+    }
+
+    // t=550: permission (200+300) expired, channel (200+600) and the
+    // allocation (600) still live.
+    h.agent.set_now(TimePoint{} + std::chrono::seconds(550));
+
+    // Send indication needs the permission: dropped.
+    h.deliver(client, make_send_indication(random_txn_id(), peer, from_hex("01")));
+    CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);
+
+    // Client->peer ChannelData follows §12's own direction rules (a channel
+    // outlives its permission): still forwarded.
+    h.deliver(client, make_channel_data_msg(0x4100, from_hex("02")));
+    CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) != nullptr);
+
+    // Peer reply is gated by the permission (§11.3 gates peer->client
+    // relaying; a live channel alone does not bypass it): dropped.
+    h.peer_datagram(relayed, peer, from_hex("03"));
+    CHECK(!h.try_write().has_value());
+}
+
+TEST_CASE("an expired channel binding alone falls back to the permission") {
+    TestAccess::set_now(TimePoint{});
+    Harness h;
+    complete_allocate(h, client, relayed);  // allocation: 600 s
+
+    h.agent.set_now(TimePoint{} + std::chrono::seconds(150));
+    TxnId cp{};
+    cp[0] = std::byte{0xC3};
+    h.deliver(client, make_create_permission(cp, peer));
+    (void)h.drain_one();
+    // Channel bound late: 150+600 = 750 s expiry.
+    TxnId cb{};
+    cb[0] = std::byte{0xC4};
+    h.deliver(client, make_channel_bind(cb, 0x4101, peer));
+    (void)h.drain_one();
+    // Permission re-armed even later (the bind also refreshes it, but an
+    // explicit late one makes the margins unambiguous): 550+300 = 850 s.
+    h.agent.set_now(TimePoint{} + std::chrono::seconds(550));
+    TxnId cp2{};
+    cp2[0] = std::byte{0xC5};
+    h.deliver(client, make_create_permission(cp2, peer));
+    (void)h.drain_one();
+    TxnId rf{};
+    rf[0] = std::byte{0xC6};
+    h.deliver(client, make_refresh(rf, 600));  // allocation extended to 1150 s
+    (void)h.drain_one();
+    h.actions.clear();
+    while (h.try_write()) {
+    }
+
+    // t=800: channel expired (750); permission (850) and allocation (1150)
+    // still live.
+    h.agent.set_now(TimePoint{} + std::chrono::seconds(800));
+
+    // Peer reply: no live channel -> forwarded as a Data indication (not
+    // ChannelData), since the permission is still live.
+    h.peer_datagram(relayed, peer, from_hex("04"));
+    const auto out = h.try_write();
+    REQUIRE(out.has_value());
+    CHECK(out->to == client);
+    CHECK(byoio::stun::is_stun(to_span(out->bytes)));  // Data indication framing
+}
+
 TEST_CASE("a fresh Allocate after expiry (no timer drive) is admitted") {
     TestAccess::set_now(TimePoint{});
     Harness h;

@@ -398,8 +398,10 @@ int main() try {
     GatherConfig gcfg;
     gcfg.include_loopback = using_loopback;
     CandidateGatherer<> gatherer{gcfg};
+    gatherer.set_now(Clock::now());  // clock contract: stamp before writes
     (void)gatherer.handle_write(start_gathering());
     (void)gatherer.poll_event();
+    gatherer.set_now(Clock::now());
     (void)gatherer.handle_write(supply_interfaces({InterfaceAddress{sock.local_addr()}}));
     std::optional<Candidate> local_host;
     while (auto ev = gatherer.poll_read()) {
@@ -437,6 +439,7 @@ int main() try {
     }
 
     IceAgent<> agent{cfg};
+    agent.set_now(Clock::now());
     (void)agent.handle_write(start_ice_checks());
     (void)agent.handle_write(add_local_candidate(*local_host));
     for (auto& c : remote_candidates) (void)agent.handle_write(add_remote_candidate(c));
@@ -471,6 +474,7 @@ int main() try {
         if (wait > std::chrono::milliseconds(50)) wait = std::chrono::milliseconds(50);
         if (sock.wait_readable(wait)) {
             if (auto dg = sock.recvfrom(2048)) {
+                agent.set_now(Clock::now());
                 (void)agent.handle_read(
                     IceInboundDatagram{sock.local_addr(), dg->first, std::move(dg->second)});
             }

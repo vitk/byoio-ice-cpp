@@ -526,6 +526,53 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         CHECK(!h.tc.allocated());
     }
 
+    // P2-4 (v0.8.0 review): success handling needs the same transaction
+    // ownership as failure recovery. An ordinary Refresh already pending
+    // when the Delete started used to close the allocation on ITS success
+    // (global-state check) and cancel_all() discarded the real Delete.
+    TEST_CASE("a sibling Refresh success does not complete an in-flight Delete") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        allocate_ok(h, 600);
+
+        // An ordinary Refresh is in flight when the application deletes.
+        h.send(make_cmd(TurnClientCmd::Kind::Refresh));
+        const auto rf_out = h.drain_one();
+        const auto rf_txn = txn_of(to_span(rf_out.bytes));
+        h.send(make_cmd(TurnClientCmd::Kind::Delete));
+        const auto del_out = h.drain_one();
+        const auto del_txn = txn_of(to_span(del_out.bytes));
+
+        // The ordinary Refresh succeeds: it must report AllocationRefreshed,
+        // not close the allocation.
+        h.deliver(sign([&] {
+            TurnMessage m;
+            m.method = kMethodRefresh;
+            m.cls = MsgClass::Success;
+            m.txn_id = rf_txn;
+            m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{600}}});
+            return unwrap(byoio::turn::encode(m));
+        }()));
+        const auto rf_ev = h.poll_event();
+        REQUIRE(rf_ev.has_value());
+        CHECK(rf_ev->kind == TurnClientEvent::Kind::AllocationRefreshed);
+        CHECK(!h.tc.closed());  // Deleting stays in flight (allocated() means Allocated)
+
+        // The Delete response still closes the allocation.
+        h.deliver(sign([&] {
+            TurnMessage m;
+            m.method = kMethodRefresh;
+            m.cls = MsgClass::Success;
+            m.txn_id = del_txn;
+            m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{0}}});
+            return unwrap(byoio::turn::encode(m));
+        }()));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::AllocationClosed);
+        CHECK(h.tc.closed());
+    }
+
     // P2-7 (v0.7.0 review): the maintenance retry must fire while the
     // resource is still live under the DEFAULT retransmission policy too.
     // The fixed 30 s backoff plus the default 39.5 s give-up window overran
@@ -588,11 +635,17 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         REQUIRE(ev.has_value());
         CHECK(ev->kind == TurnClientEvent::Kind::Error);
 
-        // No maintenance wake-up: nothing may send a Refresh later.
-        h.advance(std::chrono::seconds(120));
+        // No maintenance wake-up, through and past the refresh deadline the
+        // original Allocate armed (540 s for a 600 s lifetime): a failed
+        // delete must not silently start extending the allocation.
         bool any_out = false;
-        while (auto o = h.tc.poll_write()) {
-            any_out = true;
+        for (int i = 0; i < 560; ++i) {
+            h.advance(std::chrono::seconds(1));
+            while (auto o = h.tc.poll_write()) {
+                any_out = true;
+            }
+            while (h.tc.poll_event()) {
+            }
         }
         CHECK(!any_out);
     }

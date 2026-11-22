@@ -86,6 +86,7 @@ std::map<TransportAddress, Session> sessions;
 // crash-smoke CTest gate cannot tell a do-nothing target from a real one,
 // so the reachability test replays the committed seeds and asserts these.
 unsigned act_allocate = 0, act_send_to_peer = 0, act_allocation_expired = 0, act_free_relay = 0;
+unsigned srv_use_time_retirements = 0;  // sampled after each input below
 
 Session& touch(const TransportAddress& client) {
     auto it = sessions.find(client);
@@ -360,5 +361,6 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     }
 
     harvest();
+    srv_use_time_retirements = server.use_time_retirement_count();
     return 0;
 }

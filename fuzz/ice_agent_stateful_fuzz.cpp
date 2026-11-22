@@ -49,7 +49,8 @@ IceCredentials them{"fuzz", "fuzz-password"};
 // Observable-effect counters for fuzz/reachability regression checks: the
 // crash-smoke CTest gate cannot tell a do-nothing target from a real one,
 // so the reachability test replays the committed seeds and asserts these.
-unsigned ev_nominated = 0, ev_completed = 0, ev_failed = 0, ev_checks_answered = 0;
+unsigned ev_nominated = 0, ev_completed = 0, ev_failed = 0, ev_checks_answered = 0,
+         ev_role_conflict = 0;
 
 // Addresses real candidates used (local bases and remote targets), so the
 // feedback loop speaks from places the checklist actually knows about.
@@ -81,6 +82,7 @@ void answer(const IceOutboundDatagram& dg, const std::uint8_t* p, std::size_t n)
     if (bits % 3u == 2u) return;  // silence: exercise the retransmit path
     ++ev_checks_answered;
     if (bits % 3u == 1u) {
+        ++ev_role_conflict;
         auto resp = build_role_conflict_response(m.value().txn_id, me.pwd, crypto);
         if (resp) {
             (void)agent.handle_read(IceInboundDatagram{dg.local, dg.to, std::move(resp.value())});

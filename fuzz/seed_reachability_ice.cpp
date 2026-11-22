@@ -55,6 +55,7 @@ int main(int argc, char** argv) {
     check("an answered connectivity check", ev_checks_answered);
     check("Nominated", ev_nominated);
     check("Completed", ev_completed);
+    check("role-conflict (487) repair traffic", ev_role_conflict);
     if (failures == 0) std::printf("ice seed reachability: OK (%zu seeds)\n", seeds.size());
     return failures == 0 ? 0 : 1;
 }

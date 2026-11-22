@@ -107,6 +107,7 @@ public:
                 ev.client = a.client;
                 ev.relayed = relayed;
                 ev.operation = a.operation;
+                resync_instance_clock(agent);  // relay-bound arms allocation expiry
                 (void)agent.handle_event(ev);
                 break;
             }
@@ -304,6 +305,7 @@ std::optional<TurnClientEvent> cmd_and_wait(const char* label, TurnClient<>& tc,
                                             TurnClientEvent::Kind expected, UdpSocket& csock,
                                             UdpSocket& psock, TransportAddress server,
                                             TransportAddress relayed, TimePoint deadline) {
+    resync_instance_clock(tc);  // writes arm retransmissions from now
     (void)tc.handle_write(std::move(cmd));
     std::optional<TurnClientEvent> ev;
     if (!pump(tc, csock, psock, server, relayed, deadline, expected, ev)) {
@@ -414,6 +416,7 @@ int main() {
         // 4+5+6. Send ChannelData "cafebabe"; the echo peer reflects it back
         //        through the relay; the client should get DataFromPeer.
         const Bytes payload = from_hex("cafebabe");
+        resync_instance_clock(tc);
         (void)tc.handle_write(
             make_cmd(TurnClientCmd::Kind::SendDataChannel, peer_addr, 0x4100, payload));
         {

@@ -168,8 +168,8 @@ TEST_SUITE("IceAgent end-to-end convergence (RFC 8445 §7/§8)") {
         IceAgentConfig bob_cfg;
         bob_cfg.local = {"bufrag", "bpwd"};
         bob_cfg.remote = {"aufrag", "apwd"};
-        bob_cfg.role = IceRole::Controlling;  // redundant: lite alone forces Controlled (§4.2);
-                                              // the bare-default case has its own test below
+        bob_cfg.role = IceRole::Controlling;  // both peers glare as Controlling (§7.3.1.1):
+                                              // the tiebreaker breaks the symmetry
         bob_cfg.tiebreaker = 1;
         Agent bob{bob_cfg};
 
@@ -1751,6 +1751,71 @@ TEST_CASE("retired transactions keep a cleanup wake-up after conclusion") {
     CHECK(!alice.poll_timeout().has_value());  // ... and drained
 }
 
+// P2-2 + P2-3 (v0.8.0 review): the pair cap must evict the LOWEST-priority
+// unprotected pair (the v0.8.0 displacement scanned forward through the
+// descending list and evicted the best unprotected route), and deferred
+// (full-agent, pending) nominations deserve the same protection as accepted
+// ones. Observable through which pairs still get checks after start().
+TEST_CASE(
+    "a deferred pre-Start nomination survives the cap and the best unprotected pair is kept") {
+    const auto local_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26210);
+    const auto r_hi = TransportAddress::ipv4({127, 0, 0, 1}, 26211);
+    const auto r_mid = TransportAddress::ipv4({127, 0, 0, 1}, 26212);
+    const auto r_lo = TransportAddress::ipv4({127, 0, 0, 1}, 26213);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlled;
+    cfg.max_candidate_pairs = 2;
+    cfg.retx_policy = RetxPolicy{.rto = std::chrono::milliseconds(50)};
+    Agent alice{cfg};
+    OpenSSLCrypto crypto;
+    auto remote = [](TransportAddress a, std::uint32_t prio) {
+        Candidate c = host_candidate(a, kComponentRtp);
+        c.priority = prio;
+        return c;
+    };
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(local_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(remote(r_hi, 300))));
+    REQUIRE(alice.handle_write(add_remote_candidate(remote(r_mid, 200))));
+    REQUIRE(alice.handle_write(add_remote_candidate(remote(r_lo, 100))));
+
+    // USE-CANDIDATE arrives pre-Start on the lowest-priority remote: the
+    // pair is not Succeeded, so the nomination is deferred (pending).
+    const auto req = build_check_request(TxnId{}, "bob", cfg.local, 100, IceRole::Controlling, 7,
+                                         /*use_candidate=*/true, crypto);
+    REQUIRE(req);
+    REQUIRE(alice.handle_read(IceInboundDatagram{local_addr, r_lo, req.value()}));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+
+    // Cap 2 of three pairs: the protected r_lo pair plus the BEST
+    // unprotected one (r_hi). The v0.8.0 forward scan evicted r_hi instead.
+    Agent::time_type now{};
+    bool saw_hi_check = false, saw_lo_check = false, nominated_lo = false;
+    for (int tick = 0; tick < 60 && !nominated_lo; ++tick) {
+        now += std::chrono::milliseconds(50);
+        REQUIRE(alice.handle_timeout(now));
+        while (auto out = alice.poll_write()) {
+            auto m = byoio::stun::decode(to_span(out->bytes));
+            REQUIRE(m);
+            if (m.value().cls != MsgClass::Request) continue;
+            saw_hi_check |= out->to == r_hi;
+            saw_lo_check |= out->to == r_lo;
+            auto resp =
+                build_check_success_response(m.value().txn_id, out->local, "bob-password", crypto);
+            REQUIRE(resp);
+            REQUIRE(alice.handle_read(IceInboundDatagram{out->local, out->to, resp.value()}));
+        }
+        while (auto ev = alice.poll_event()) {
+            nominated_lo |= ev->kind == IceAgentEvent::Kind::Nominated && ev->remote == r_lo;
+        }
+    }
+    CHECK(saw_hi_check);    // the best unprotected pair survived the cap
+    CHECK(saw_lo_check);    // the deferred nomination's pair survived too
+    REQUIRE(nominated_lo);  // the deferred nomination completed on its pair
+    CHECK(alice.state() == ChecklistState::Completed);
+}
+
 // P3-12 (v0.7.0 review): a lite agent generates no checks (§2.5) and no
 // consent -- an uncompleted lite session must not schedule idle Ta
 // wake-ups.
@@ -1982,19 +2047,20 @@ TEST_CASE("both-lite: the controlling side selects the pair at Start (§6.2)") {
     // No datagrams at all between lite agents.
     CHECK(!alice.poll_write().has_value());
 
-    // P2-9 (v0.7.0 review): the BOTH-endpoint contract. The peer also
-    // sets peer_is_lite; the §6.2 selector is the controlling side only --
-    // the controlled lite peer generates no checks and waits for the
-    // selection via the application's signaling (the documented §8.2
-    // reconciliation limitation; no STUN is exchanged to carry it).
+    // P2-1 (v0.8.0 review): the BOTH-endpoint contract. The peer also
+    // sets peer_is_lite; with one pair per component the selection is
+    // identical for either role (nothing to reconcile, §8.2's exchange
+    // applies to the multiple-pair case), so the Controlled endpoint
+    // completes symmetrically. The v0.8.0 Controlling-only gate left it
+    // Running forever and this test used to assert that regression.
     bc.peer_is_lite = true;
     Agent bob2{bc};
     REQUIRE(bob2.handle_write(add_local_candidate(host_candidate(bob_addr, kComponentRtp))));
     REQUIRE(bob2.handle_write(add_remote_candidate(host_candidate(alice_addr, kComponentRtp))));
     REQUIRE(bob2.handle_write(start_ice_checks()));
     REQUIRE(bob2.handle_timeout(Agent::time_type{} + std::chrono::milliseconds(5)));
-    CHECK(drain_events(bob2).empty());
-    CHECK(bob2.state() == ChecklistState::Running);
+    CHECK(has_kind(drain_events(bob2), IceAgentEvent::Kind::Nominated));
+    CHECK(bob2.state() == ChecklistState::Completed);
     CHECK(!bob2.poll_write().has_value());
 }
 

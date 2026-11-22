@@ -55,6 +55,7 @@ int main(int argc, char** argv) {
     check("SendToPeer (relayed client data)", act_send_to_peer);
     check("AllocationExpired (swept or use-time retirement)", act_allocation_expired);
     check("FreeRelaySocket", act_free_relay);
+    check("use-time retirement (expired-but-unswept state entered)", srv_use_time_retirements);
     if (failures == 0) std::printf("turn seed reachability: OK (%zu seeds)\n", seeds.size());
     return failures == 0 ? 0 : 1;
 }

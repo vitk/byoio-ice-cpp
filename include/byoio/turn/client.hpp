@@ -559,6 +559,16 @@ private:
         cmd.lifetime = 0;
         auto& p = arm_pending(m.txn_id, kMethodRefresh, {}, 0, cmd);
         state_ = State::Deleting;
+        // Deletion intent suspends maintenance: a later automatic refresh
+        // would silently extend an allocation the caller asked to close
+        // (the v0.8.0 review caught the original Allocate-armed refresh
+        // still firing at its 540 s deadline after a failed Delete). The
+        // suspension survives a failed delete -- the Error event tells the
+        // application, which may re-issue Delete or re-Allocate; expiry
+        // timers stay armed so the resource's state stays truthful.
+        alloc_refresh_at_.reset();
+        for (auto& [peer, perm] : permissions_) perm.refresh_at.reset();
+        for (auto& [ch, c] : channels_) c.refresh_at.reset();
         return send_request(p, m);
     }
 
@@ -786,13 +796,20 @@ private:
         return {};
     }
 
-    result<void, Error> handle_refresh_success(Pending& /*p*/, const TurnMessage& msg) {
+    result<void, Error> handle_refresh_success(Pending& p, const TurnMessage& msg) {
         for (const auto& a : msg.attrs) {
             if (a.type == kAttrLifetime) {
                 if (const auto* v = std::get_if<Lifetime>(&a.value)) alloc_.lifetime = v->seconds;
             }
         }
-        if (state_ == State::Deleting) {
+        // Transaction ownership (mirrors terminal_recover): only the Delete
+        // transaction's own success (a Refresh with LIFETIME=0) closes the
+        // allocation. An ordinary Refresh that was already pending when the
+        // Delete started must report AllocationRefreshed and leave the
+        // in-flight Delete alone -- keying on global state_ alone closed the
+        // allocation and cancel_all() discarded the real Delete.
+        const bool is_delete = p.method == kMethodRefresh && p.lifetime == 0;
+        if (is_delete && state_ == State::Deleting) {
             state_ = State::Closed;
             cancel_all();
             emit(TurnClientEvent{
@@ -1170,16 +1187,22 @@ private:
     // give-up under the configured policy -- the budget a retry must fit
     // inside to reliably finish before its resource expires.
     [[nodiscard]] Duration give_up_estimate() const {
-        if (retx_.max_total_time) return *retx_.max_total_time;
-        Duration total = retx_.rto;
+        // Mirrors RetxState's schedule exactly: the first retransmission
+        // sits one RTO out, each subsequent one back off by the factor
+        // (rto, rto*b, ..., rto*b^(R-1): a geometric sum), and the final
+        // wait is Rm*RTO. A wall cap, when configured, shortens it.
         auto ms = std::chrono::duration<double, std::milli>(retx_.rto);
+        double total_ms = 0;
         for (std::size_t i = 0; i < retx_.max_retrans; ++i) {
+            total_ms += ms.count();
             ms *= retx_.backoff_factor;
-            total += std::chrono::duration_cast<Duration>(ms);
         }
-        return total + std::chrono::duration_cast<Duration>(
-                           std::chrono::duration<double, std::milli>(retx_.rto) *
-                           retx_.final_wait_multiplier);
+        total_ms += std::chrono::duration<double, std::milli>(retx_.rto).count() *
+                    retx_.final_wait_multiplier;
+        Duration natural = std::chrono::duration_cast<Duration>(
+            std::chrono::duration<double, std::milli>(total_ms));
+        if (retx_.max_total_time) return std::min(natural, *retx_.max_total_time);
+        return natural;
     }
 
     // Retry a maintenance request no later than one full retransmission

@@ -196,6 +196,7 @@ std::optional<TurnClientEvent> cmd_and_wait(const char* label, TurnClient<>& tc,
                                             TurnClientEvent::Kind expected, UdpSocket& csock,
                                             UdpSocket& psock, TransportAddress server,
                                             TimePoint deadline, Bytes& peer_rx) {
+    resync_instance_clock(tc);  // writes arm retransmissions from now
     (void)tc.handle_write(std::move(cmd));
     std::optional<TurnClientEvent> ev;
     if (!pump(tc, csock, psock, server, deadline, expected, peer_rx, ev)) {
@@ -305,6 +306,7 @@ int main() try {
     // 5. Client sends ChannelData; the peer socket should receive it (coturn
     //    relays client->peer via the bound channel).
     peer_rx.clear();
+    resync_instance_clock(tc);
     (void)tc.handle_write(
         make_cmd(TurnClientCmd::Kind::SendDataChannel, peer_addr, 0x4100, from_hex("cafebabe")));
     {

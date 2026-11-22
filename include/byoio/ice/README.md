@@ -127,11 +127,13 @@ agent MUST NOT gather srflx/relay candidates). The both-agents-lite case
 (§6.2: no checks at all, the controlling side picks the highest-priority
 pair) is an explicit opt-in: set `peer_is_lite = true` alongside `lite` --
 on BOTH peers, since each side independently needs to know the other is
-lite. An explicitly configured role is preserved (the default Controlling
-becomes the §6.2 selector); the combination with trickle is rejected at
-`Start()` (candidates arriving after the one-shot selection would never
-re-select). Multi-pair completion is partial: §8.2's updated candidate
-exchange before completing is not implemented.
+lite. With one pair per component both roles complete at `Start()` (the
+selection is identical either way; nothing to reconcile -- §8.2's exchange
+applies to the multiple-pair case). The combination with trickle is
+rejected at `Start()` (candidates arriving after the one-shot selection
+would never re-select). Multi-pair completion is partial: only the
+Controlling side self-selects -- §8.2's updated candidate exchange to the
+Controlled side is not implemented.
 
 ### Consent freshness (RFC 7675)
 
