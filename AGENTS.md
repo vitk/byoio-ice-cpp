@@ -29,6 +29,35 @@ stays the authoritative list for future sessions.
 
 ## Fix verification discipline
 
+Rules added after the v0.6.0 re-review found several "closed" items were
+partial, or had introduced regressions invisible to the shipped tests:
+
+- **Never silently edit an existing test's assertions or configuration to
+  make a fix pass.** If a fix requires changing a test, that is a behavior
+  change: call it out in the commit, and provide replacement coverage for
+  the scenario the old test protected (e.g. when the lite role semantics
+  changed, editing the old test's `role` instead of adding a
+  default-configuration test let a regression ship).
+- **Test the default configuration of any knob a fix touches**, not only
+  explicit setups: a test that sets every field explicitly proves nothing
+  about the config a real consumer writes (`cfg.lite = true` and nothing
+  else).
+- **Negative-test every verification gate you add.** A no-skips CI step, a
+  warnings-as-errors flag, a fuzzer's regression run -- each must be proven
+  to FAIL under the condition it guards (hide the dependency, inject a
+  warning, assert state was reached) before claiming it enforces anything.
+  "It passed when everything was fine" is vacuous.
+- **Record the sweep for "fixed everywhere" claims.** When a fix applies
+  to every sibling/citation/site, run the grep across the whole tree and
+  include its output in the commit message; reviews have twice found
+  "corrected everywhere" misses (stale RFC citations in README and
+  sub-READMEs after only include/ and conformance.md were swept).
+- **The README's push/poll loop is a contract.** When a change affects
+  time handling, run a test that literally implements the documented loop
+  (no undocumented `set_now` calls) and asserts timing -- documentation
+  drift is a defect, not a cosmetic issue.
+
+
 Lessons from a repo recheck that found several prior "fixed" P1/P2 items
 were incomplete, inconsistent, or had introduced a new bug of their own:
 

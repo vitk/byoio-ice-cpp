@@ -32,7 +32,14 @@ is on by default — new warnings break the build.
 2. **Tests**: the full suite plus a sanitizer build must pass. Anything
    touching a codec or state machine should also survive a few minutes of
    the relevant fuzz target (`fuzz/`).
-3. **RFC citations**: when a change is grounded in an RFC requirement,
+3. **Tests and gates prove what they claim**: never edit an existing
+   test to make a fix pass without replacing its coverage; test the
+   default configuration of any knob you touch; negative-test every new
+   verification gate (it must fail under the condition it guards); for
+   "fixed everywhere" claims, include the grep output in the commit; and
+   keep the README's push/poll loop honest with a conformance test that
+   implements it verbatim (see AGENTS.md's fix verification discipline).
+4. **RFC citations**: when a change is grounded in an RFC requirement,
    quote the exact clause in the code comment or PR description — use
    `tools/rfc_tool.py section <NNNN> <id>` to get verbatim text, and add
    any newly-needed RFC to `tools/rfcs/manifest.json`.
