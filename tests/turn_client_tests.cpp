@@ -1003,6 +1003,72 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
             }
             CHECK(!alloc_request);
         }
+
+        // ... and the TIMEOUT outcome, against an INSTALLED permission (the
+        // give-up re-arm path can only fire for a permission that exists in
+        // the map): the old reissued refresh gives up AFTER the allocation
+        // resume; its retry re-arm must stay refused.
+        {
+            TurnClientTestAccess::set_now(TimePoint{});
+            RetxPolicy rp{};
+            rp.max_total_time = std::chrono::seconds(10);
+            Harness h{rp};
+            allocate_ok(h, 600);
+            // Install the permission at t=0 (refresh_at 240, expiry 300).
+            h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+            const auto cp0 = h.drain_one();
+            h.deliver(sign(make_createperm_success(txn_of(to_span(cp0.bytes)))));
+            (void)h.poll_event();  // PermissionOk
+
+            // Manual re-refresh at t=100 (armed pre-Delete).
+            h.advance(std::chrono::seconds(100));
+            h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+            const auto cp = h.drain_one();
+            h.advance(std::chrono::seconds(2));
+            h.send(make_cmd(TurnClientCmd::Kind::Delete));  // armed at 102, dies ~112
+            (void)h.drain_one();
+            // 438 at t=105 re-arms the permission window past the Delete's
+            // give-up (dies ~115).
+            h.advance(std::chrono::seconds(3));
+            while (h.tc.poll_write()) {
+            }  // discard queued retransmissions
+            h.deliver(sign(make_error(txn_of(to_span(cp.bytes)), kMethodCreatePermission, 438,
+                                      "Stale Nonce", "example.org", "nonce-5")));
+            (void)h.drain_one();                 // the re-armed request
+            h.advance(std::chrono::seconds(7));  // t=112: Delete failed
+            (void)h.poll_event();                // Delete Error
+            // Explicit ALLOCATION resume at t=112 (accepted + success).
+            while (h.tc.poll_write()) {
+            }
+            h.send(make_cmd(TurnClientCmd::Kind::Refresh));
+            const auto rf = h.drain_one();
+            h.deliver(sign(refresh_success(txn_of(to_span(rf.bytes)))));
+            (void)h.poll_event();  // AllocationRefreshed
+            // t=116: past the permission's give-up (~115); drain its
+            // retransmissions and the PermissionError quietly.
+            for (int i = 0; i < 4; ++i) {
+                h.advance(std::chrono::seconds(1));
+                while (h.tc.poll_write()) {
+                }
+                while (h.tc.poll_event()) {
+                }
+            }
+            // The give-up retry re-arm was refused: no NEW CreatePermission
+            // may appear (the installed entry's own refresh_at was cleared
+            // by the Delete).
+            bool perm_request = false;
+            for (int i = 0; i < 600; ++i) {
+                h.advance(std::chrono::seconds(1));
+                while (auto o = h.tc.poll_write()) {
+                    auto m = byoio::turn::decode(to_span(o->bytes));
+                    REQUIRE(m);
+                    perm_request |= m.value().method == kMethodCreatePermission;
+                }
+                while (h.tc.poll_event()) {
+                }
+            }
+            CHECK(!perm_request);
+        }
     }
 
     // P3-3 (v0.10.0 review): resume is resource-local. After a failed

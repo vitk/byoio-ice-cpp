@@ -2405,6 +2405,38 @@ TEST_CASE("an empty checklist at Start stays learnable and later completes") {
     CHECK(bob.state() == ChecklistState::Completed);
 }
 
+// P3-2 (v0.11.0 review, self-audit): the empty-checklist carve-out's
+// contract for LITE sessions: no premature Failed, no events, no wake-up
+// (event-driven idle, not a spin) -- inbound traffic remains the only
+// way forward.
+TEST_CASE("an empty lite checklist at Start stays Running without a wake-up") {
+    const auto lite_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26246);
+    IceAgentConfig cfg;
+    cfg.local = {"lite", "lite-password"};
+    cfg.remote = {"peer", "peer-password"};
+    cfg.role = IceRole::Controlled;
+    cfg.lite = true;
+    Agent lite{cfg};
+    // A local candidate but no remote: the checklist is empty at Start.
+    REQUIRE(lite.handle_write(add_local_candidate(host_candidate(lite_addr, kComponentRtp))));
+    REQUIRE(lite.handle_write(start_ice_checks()));
+    CHECK(drain_events(lite).empty());  // no premature Failed
+    CHECK(lite.state() == ChecklistState::Running);
+    CHECK(!lite.poll_timeout().has_value());  // lite: no pacing, no consent
+
+    // Empty trickle variant: both end-of-candidates before Start.
+    IceAgentConfig tcfg = cfg;
+    tcfg.trickle = true;
+    Agent lite2{tcfg};
+    REQUIRE(lite2.handle_write(add_local_candidate(host_candidate(lite_addr, kComponentRtp))));
+    REQUIRE(lite2.handle_write(local_candidates_done()));
+    REQUIRE(lite2.handle_write(remote_candidates_done()));
+    REQUIRE(lite2.handle_write(start_ice_checks()));
+    CHECK(drain_events(lite2).empty());
+    CHECK(lite2.state() == ChecklistState::Running);
+    CHECK(!lite2.poll_timeout().has_value());
+}
+
 TEST_CASE("both-lite with trickle is rejected at Start") {
     IceAgentConfig cfg;
     cfg.local = {"alice", "alice-password"};

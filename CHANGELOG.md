@@ -118,6 +118,12 @@ as a dependency").
 
 ### Added
 
+- Self-audit follow-up closing the v0.11.0 review's action-clause gaps:
+  the TIMEOUT outcome of a cross-resource resume (an installed
+  permission's reissued refresh giving up after another resource's
+  explicit resume — its retry re-arm stays refused; mutation red), and
+  the empty-lite-checklist contract (Running, no events, no wake-up,
+  non-trickle and pre-Start-end-of-candidates trickle variants).
 - Client-originated ChannelData on an expired channel binding is dropped
   (isolated: permission and allocation live), completing the
   direction-specific §11.3/§12 expiry coverage alongside the peer-side
