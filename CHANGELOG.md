@@ -10,6 +10,10 @@ as a dependency").
 
 _Nothing yet._
 
+## [0.6.0] — 2026-11-22
+
+_Nothing yet._
+
 ## [0.5.0] — 2026-11-21
 
 ### Added
