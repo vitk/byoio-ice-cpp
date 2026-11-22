@@ -10,6 +10,13 @@ as a dependency").
 
 ### Fixed
 
+- **Installed-permission timeout coverage** (test-only, follow-up): the
+  cross-entry timeout sub-case first installs permission B successfully
+  (the give-up retry re-arm path only fires for an existing map entry)
+  and REQUIREs B's eventual PermissionError before asserting retry
+  silence — the prior variant never installed B, so it could not
+  exercise the claimed re-arm property. The kind-wide eligibility
+  mutation now fails both sub-cases.
 - **ICE timer-first fixture fidelity** (test-only): the adverse-ordering
   responder test now routes each outbound datagram by its DESTINATION
   with the inbound source set to the sender's local address — the

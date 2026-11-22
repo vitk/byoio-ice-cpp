@@ -969,8 +969,10 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         }
         CHECK(!b_request);  // A's resume armed no B maintenance
 
-        // ... and the TIMEOUT variant: B's reissued request left
-        // UNANSWERED (it gives up); A's resume must not arm a B retry.
+        // ... and the TIMEOUT variant, against an INSTALLED permission (the
+        // give-up retry re-arm path only fires for an existing map entry):
+        // B is installed successfully first, then its pending refresh
+        // crosses the Delete and A's resume and is left unanswered.
         {
             const auto peer_a2 = TransportAddress::ipv4({203, 0, 113, 22}, 4000);
             const auto peer_b2 = TransportAddress::ipv4({203, 0, 113, 23}, 4000);
@@ -979,6 +981,14 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
             rp2.max_total_time = std::chrono::seconds(10);
             Harness h2{rp2};
             allocate_ok(h2, 600);
+            // Install B (the entry the give-up path needs).
+            h2.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer_b2));
+            const auto cinst = h2.drain_one();
+            h2.deliver(sign(make_createperm_success(txn_of(to_span(cinst.bytes)))));
+            const auto inst_ev = h2.poll_event();
+            REQUIRE(inst_ev.has_value());
+            CHECK(inst_ev->kind == TurnClientEvent::Kind::PermissionOk);
+            // The pending B refresh (armed pre-Delete).
             h2.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer_b2));
             const auto cbt = h2.drain_one();
             h2.advance(std::chrono::seconds(2));
@@ -994,19 +1004,24 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
             (void)h2.poll_event();
             while (h2.tc.poll_write()) {
             }
+            // (queued drain before A's resume -- the recurring discipline)
             h2.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer_a2));
             const auto ca2 = h2.drain_one();
             h2.deliver(sign(make_createperm_success(txn_of(to_span(ca2.bytes)))));
             (void)h2.poll_event();  // PermissionOk (A only)
-            // t=21: past the B reissue's give-up (~19); drain its
-            // retransmissions and the PermissionError quietly.
+            // t=21: past the B reissue's give-up (~19). REQUIRE B's
+            // PermissionError before the silence check, and drain the
+            // retransmissions.
+            bool saw_b_error = false;
             for (int i = 0; i < 8; ++i) {
                 h2.advance(std::chrono::seconds(1));
                 while (h2.tc.poll_write()) {
                 }
-                while (h2.tc.poll_event()) {
+                while (auto ev = h2.tc.poll_event()) {
+                    saw_b_error |= ev->kind == TurnClientEvent::Kind::PermissionError;
                 }
             }
+            REQUIRE(saw_b_error);
             bool b_retry = false;
             for (int i = 0; i < 610; ++i) {
                 h2.advance(std::chrono::seconds(1));
