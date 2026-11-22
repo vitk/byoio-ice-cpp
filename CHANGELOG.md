@@ -8,7 +8,40 @@ as a dependency").
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **Resource-local resume is outcome-correlated**: maintenance
+  eligibility is tracked per resource against a Delete-generation
+  counter — each accepted explicit resume stamps its own resource, and a
+  pending success or timeout may only re-arm maintenance for a request
+  that was armed after the last Delete or under that resource's explicit
+  resume. One resource's resume can no longer re-enable an unrelated
+  old pending outcome (kept alive past the Delete by a challenge
+  reissue); both directions (permission↔allocation) tested with the
+  438-reissue construction and red-proven against global-boolean
+  semantics.
+- **Start concludes every finalized path**: the unified tail conclusion
+  no longer requires accepted pre-Start nominations — an insufficient
+  non-empty checklist (the ordinary capped two-component both-lite flow
+  with no pre-Start USE-CANDIDATE) emits its terminal `Failed` at Start.
+  An empty checklist deliberately stays Running: peer-reflexive remotes
+  can still be learned from inbound checks (asserted by a test that
+  completes such a session).
+- **The 487 reachability gate counts transaction-specific pre-completion
+  repair**: the counter fires only when a 487 delivered to an ordinary
+  (pre-completion) check is followed by the agent dispatching a
+  replacement request with a different transaction id in the same
+  generation. The previous marker counted post-completion consent
+  traffic (the reviewer's trace showed the corpus's only "repair" was
+  exactly that false positive); the seed set gained a bootstrap-487
+  seed (the peer answers one conflict per session cooperatively), and
+  both negatives — 487s withheld, and 487s delivered only
+  post-completion — fail the gate.
+- **Long-grant expiry test boundaries**: absolute-time assertions — live
+  at t=601 (past the stale 600 deadline where the old code closed) and
+  closed by t=1010 — with each direction independently sensitive to the
+  expiry-update mutation; the inaccurate "Delete fails at t=11" comment
+  corrected.
 
 ## [0.11.0] — 2026-11-22
 

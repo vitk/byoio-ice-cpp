@@ -830,13 +830,20 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
                 m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{grant}}});
                 return unwrap(byoio::turn::encode(m));
             }()));
-            (void)h.poll_event();                // AllocationRefreshed
-            h.advance(std::chrono::seconds(1));  // Delete fails at t=11
-            (void)h.poll_event();
+            (void)h.poll_event();  // AllocationRefreshed
+            // Give the 10 s-total-time Delete room to fail (armed at t=10,
+            // it gives up by t=20; a few drives land past that).
+            for (int i = 0; i < 11; ++i) {
+                h.advance(std::chrono::seconds(1));
+                while (h.tc.poll_write()) {
+                }
+                while (h.tc.poll_event()) {
+                }
+            }
 
-            // Drive past the GRANT's deadline but before the original 600 s
-            // (short grant) or past both (long grant): closure must follow
-            // the truthful expiry, not the stale one.
+            // Absolute-time boundary checks: t is now ~21. Drive to the
+            // requested horizon; closure must follow the TRUTHFUL expiry
+            // (10 + grant), never the stale 600.
             for (int i = 0; i < drive_past.count(); ++i) {
                 h.advance(std::chrono::seconds(1));
                 while (h.tc.poll_write()) {
@@ -847,11 +854,13 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
             CHECK(h.tc.closed() == expect_closed);
         };
 
-        // Short grant (70 s): closed at the truthful deadline, not held to 600.
-        run(60, std::chrono::seconds(70), true);
-        // Long grant (1010 s): still live at 600 (the stale deadline)...
-        // drive to just before 1010.
+        // Short grant (truthful expiry t=70): closed there, not held to 600.
+        run(60, std::chrono::seconds(60), true);
+        // Long grant (truthful expiry t=1010): still live at t=601 -- past
+        // the STALE 600 deadline where the old code closed -- and closed
+        // by t=1010. Both directions independently sensitive.
         run(1000, std::chrono::seconds(580), false);
+        run(1000, std::chrono::seconds(989), true);
     }
 
     // P3-2 (v0.10.0 review): a REJECTED application command must not resume
@@ -888,6 +897,112 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
             }
         }
         CHECK(!any_out);
+    }
+
+    // P3-1 (v0.11.0 review): a resource's accepted resume must not
+    // globally re-enable UNRELATED pending outcomes. The old request is
+    // kept alive past the Delete's give-up by a 438 stale-nonce reissue
+    // (which re-arms its retransmission window), so its success/give-up
+    // lands after the OTHER resource's explicit resume.
+    TEST_CASE("one resource's resume does not re-arm another's pending outcome") {
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 13}, 4000);
+        const auto refresh_success = [](TxnId txn) {
+            TurnMessage m;
+            m.method = kMethodRefresh;
+            m.cls = MsgClass::Success;
+            m.txn_id = txn;
+            m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{600}}});
+            return unwrap(byoio::turn::encode(m));
+        };
+
+        // (a) old permission SUCCESS after an accepted allocation resume.
+        {
+            TurnClientTestAccess::set_now(TimePoint{});
+            RetxPolicy rp{};
+            rp.max_total_time = std::chrono::seconds(10);
+            Harness h{rp};
+            allocate_ok(h, 600);
+            h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+            const auto cp = h.drain_one();
+            h.advance(std::chrono::seconds(2));
+            h.send(make_cmd(TurnClientCmd::Kind::Delete));  // armed at 2, dies ~12
+            (void)h.drain_one();
+            // A 438 at t=9 re-arms the permission's window past the
+            // Delete's give-up (dies ~19, Delete ~12).
+            h.advance(std::chrono::seconds(7));
+            while (h.tc.poll_write()) {
+            }  // discard queued Delete retransmissions
+            h.deliver(sign(make_error(txn_of(to_span(cp.bytes)), kMethodCreatePermission, 438,
+                                      "Stale Nonce", "example.org", "nonce-2")));
+            const auto reissued = h.drain_one();  // the re-armed request
+            h.advance(std::chrono::seconds(4));   // t=13: Delete failed at 12
+            (void)h.poll_event();                 // Delete Error
+            // Explicit ALLOCATION resume at t=13.
+            h.send(make_cmd(TurnClientCmd::Kind::Refresh));
+            const auto rf = h.drain_one();
+            h.deliver(sign(refresh_success(txn_of(to_span(rf.bytes)))));
+            (void)h.poll_event();  // AllocationRefreshed
+            // The old permission's success arrives at t=13 (still pending:
+            // re-armed at 9, window to 19).
+            h.deliver(sign(make_createperm_success(txn_of(to_span(reissued.bytes)))));
+            const auto pok = h.poll_event();
+            CHECK(pok.has_value());  // PermissionOk reported truthfully
+            bool perm_request = false;
+            for (int i = 0; i < 610; ++i) {
+                h.advance(std::chrono::seconds(1));
+                while (auto o = h.tc.poll_write()) {
+                    auto m = byoio::turn::decode(to_span(o->bytes));
+                    REQUIRE(m);
+                    perm_request |= m.value().method == kMethodCreatePermission;
+                }
+                while (h.tc.poll_event()) {
+                }
+            }
+            CHECK(!perm_request);  // permission maintenance never resumed
+        }
+
+        // (b) reverse direction: an accepted PERMISSION resume must not
+        // re-arm an old allocation Refresh success (kept alive by a 438).
+        {
+            TurnClientTestAccess::set_now(TimePoint{});
+            RetxPolicy rp{};
+            rp.max_total_time = std::chrono::seconds(10);
+            Harness h{rp};
+            allocate_ok(h, 600);
+            h.send(make_cmd(TurnClientCmd::Kind::Refresh));
+            const auto rf = h.drain_one();
+            h.advance(std::chrono::seconds(2));
+            h.send(make_cmd(TurnClientCmd::Kind::Delete));  // armed at 2, dies ~12
+            (void)h.drain_one();
+            h.advance(std::chrono::seconds(7));  // t=9
+            while (h.tc.poll_write()) {
+            }  // discard queued retransmissions
+            h.deliver(sign(make_error(txn_of(to_span(rf.bytes)), kMethodRefresh, 438, "Stale Nonce",
+                                      "example.org", "nonce-3")));
+            const auto rf2 = h.drain_one();      // re-armed Refresh (dies ~19)
+            h.advance(std::chrono::seconds(4));  // t=13: Delete failed at 12
+            (void)h.poll_event();                // Delete Error
+            // Explicit PERMISSION resume.
+            h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+            const auto cp2 = h.drain_one();
+            h.deliver(sign(make_createperm_success(txn_of(to_span(cp2.bytes)))));
+            (void)h.poll_event();  // PermissionOk
+            // The old Refresh's success: truthful outcome, no re-arm.
+            h.deliver(sign(refresh_success(txn_of(to_span(rf2.bytes)))));
+            (void)h.poll_event();  // AllocationRefreshed
+            bool alloc_request = false;
+            for (int i = 0; i < 610; ++i) {
+                h.advance(std::chrono::seconds(1));
+                while (auto o = h.tc.poll_write()) {
+                    auto m = byoio::turn::decode(to_span(o->bytes));
+                    REQUIRE(m);
+                    alloc_request |= m.value().method == kMethodRefresh;
+                }
+                while (h.tc.poll_event()) {
+                }
+            }
+            CHECK(!alloc_request);
+        }
     }
 
     // P3-3 (v0.10.0 review): resume is resource-local. After a failed

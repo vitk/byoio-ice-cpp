@@ -223,22 +223,24 @@ public:
                 switch (cmd.kind) {
                     case TurnClientCmd::Kind::Allocate: {
                         auto r = start_allocate(cmd);
-                        if (r) maintenance_suspended_ = false;
+                        if (r && delete_generation_ > 0)
+                            alloc_resumed_gen_ = delete_generation_ + 1;
                         return r;
                     }
                     case TurnClientCmd::Kind::Refresh: {
                         auto r = start_refresh(cmd);
-                        if (r) maintenance_suspended_ = false;
+                        if (r && delete_generation_ > 0)
+                            alloc_resumed_gen_ = delete_generation_ + 1;
                         return r;
                     }
                     case TurnClientCmd::Kind::CreatePermission: {
                         auto r = start_create_permission(cmd);
-                        if (r) maintenance_suspended_ = false;
+                        if (r && delete_generation_ > 0) perm_resumed_gen_ = delete_generation_ + 1;
                         return r;
                     }
                     case TurnClientCmd::Kind::ChannelBind: {
                         auto r = start_channel_bind(cmd);
-                        if (r) maintenance_suspended_ = false;
+                        if (r && delete_generation_ > 0) chan_resumed_gen_ = delete_generation_ + 1;
                         return r;
                     }
                     default:
@@ -380,13 +382,18 @@ private:
     // expiry timestamps stay truthful throughout. Resumed only by an
     // ACCEPTED application-issued Allocate/Refresh/CreatePermission/
     // ChannelBind (a rejected command changes nothing) -- never by
-    // automatic machinery. Resume is RESOURCE-LOCAL: the accepted command
-    // clears the latch and restores its own resource's scheduling, but
-    // does NOT resurrect the other resources' cleared refresh timers --
-    // each still-live subordinate needs its own explicit command to
-    // resume maintenance (a documented contract, exercised by the
-    // resource-local resume test).
-    bool maintenance_suspended_ = false;
+    // automatic machinery. Resume is RESOURCE-LOCAL and OUTCOME-CORRELATED:
+    // each accepted resume stamps its resource's generation marker, and a
+    // re-arm (success or give-up retry) is scheduled only for requests
+    // armed under a generation that resource has explicitly resumed. An
+    // old pending outcome crossing ANOTHER resource's resume therefore
+    // cannot re-enable this one (the v0.11.0 finding), while a request
+    // issued before the Delete stays ineligible until its own resource is
+    // explicitly resumed.
+    std::uint64_t delete_generation_ = 0;  // bumped by each Delete
+    std::uint64_t alloc_resumed_gen_ = 0;  // 0 = never suspended
+    std::uint64_t perm_resumed_gen_ = 0;
+    std::uint64_t chan_resumed_gen_ = 0;
 
     struct Allocation {
         TransportAddress relayed;
@@ -419,6 +426,10 @@ private:
         bool saw_integrity_violation = false;
         std::size_t auth_rounds = 0;
         std::string auth_realm;
+        // The delete_generation_ when this request was armed: a pending
+        // outcome may only re-arm maintenance if its resource was
+        // explicitly resumed at a generation >= this one.
+        std::uint64_t armed_generation = 0;
         Bytes request_key;  // Immutable key for this transaction, not global credential state.
         // For CreatePermission/ChannelBind/Send the peer/channel to correlate responses.
         TransportAddress peer;
@@ -498,6 +509,7 @@ private:
         p.txn_id = id;
         p.peer = peer;
         p.channel = channel;
+        p.armed_generation = delete_generation_;
         p.lifetime = cmd.lifetime;
         p.requested_family = cmd.requested_family;
         p.reservation_token = cmd.reservation_token;
@@ -610,7 +622,7 @@ private:
         // failed delete -- the Error event tells the application, which
         // may re-issue Delete or explicitly resume maintenance; expiry
         // timers stay armed so the resource's state stays truthful.
-        maintenance_suspended_ = true;
+        ++delete_generation_;  // every pending outcome becomes ineligible
         alloc_refresh_at_.reset();
         for (auto& [peer, perm] : permissions_) perm.refresh_at.reset();
         for (auto& [ch, c] : channels_) c.refresh_at.reset();
@@ -867,7 +879,7 @@ private:
             // Delete). Only the automatic refresh scheduling is suppressed
             // while maintenance is suspended.
             alloc_expiry_at_ = TurnClient::now() + std::chrono::seconds(alloc_.lifetime);
-            if (!maintenance_suspended_) arm_allocation_timers();
+            if (alloc_maintenance_eligible(p)) arm_allocation_timers();
             emit(TurnClientEvent{TurnClientEvent::Kind::AllocationRefreshed,
                                  alloc_.relayed,
                                  alloc_.srflx,
@@ -883,10 +895,10 @@ private:
     result<void, Error> handle_permission_success(Pending& p, const TurnMessage& /*msg*/) {
         // Permission installed/refreshed: expiry = now + 300s (RFC 8656 §9).
         const auto now = TurnClient::now();
-        permissions_[permission_key(p.peer)] =
-            Permission{maintenance_suspended_ ? std::optional<TimePoint>{}
-                                              : std::optional<TimePoint>{now + kPermissionRefresh},
-                       now + kPermissionLifetime};
+        permissions_[permission_key(p.peer)] = Permission{
+            perm_maintenance_eligible(p) ? std::optional<TimePoint>{now + kPermissionRefresh}
+                                         : std::optional<TimePoint>{},
+            now + kPermissionLifetime};
         emit(TurnClientEvent{
             TurnClientEvent::Kind::PermissionOk, {}, {}, 0, p.peer, 0, {}, Error{}});
         return {};
@@ -896,14 +908,14 @@ private:
         const auto now = TurnClient::now();
         channels_[p.channel] =
             Channel{p.peer,
-                    maintenance_suspended_ ? std::optional<TimePoint>{}
-                                           : std::optional<TimePoint>{now + kChannelRefresh},
+                    chan_maintenance_eligible(p) ? std::optional<TimePoint>{now + kChannelRefresh}
+                                                 : std::optional<TimePoint>{},
                     now + kChannelLifetime};
         // ChannelBind also installs/refreshes a permission for the peer (RFC 8656 §12.2).
-        permissions_[permission_key(p.peer)] =
-            Permission{maintenance_suspended_ ? std::optional<TimePoint>{}
-                                              : std::optional<TimePoint>{now + kPermissionRefresh},
-                       now + kPermissionLifetime};
+        permissions_[permission_key(p.peer)] = Permission{
+            perm_maintenance_eligible(p) ? std::optional<TimePoint>{now + kPermissionRefresh}
+                                         : std::optional<TimePoint>{},
+            now + kPermissionLifetime};
         emit(TurnClientEvent{
             TurnClientEvent::Kind::ChannelBound, {}, {}, 0, p.peer, p.channel, {}, Error{}});
         return {};
@@ -1139,6 +1151,21 @@ private:
     }
 
     // ---- timers ----
+    // A pending outcome may schedule maintenance only when EITHER it was
+    // armed after the last Delete (normal operation), OR its resource was
+    // explicitly resumed at a generation newer than the request (the
+    // documented resume path). A pre-Delete request that crosses an
+    // unrelated resource's resume matches neither and stays ineligible.
+    [[nodiscard]] bool alloc_maintenance_eligible(const Pending& p) const {
+        return p.armed_generation >= delete_generation_ || alloc_resumed_gen_ > p.armed_generation;
+    }
+    [[nodiscard]] bool perm_maintenance_eligible(const Pending& p) const {
+        return p.armed_generation >= delete_generation_ || perm_resumed_gen_ > p.armed_generation;
+    }
+    [[nodiscard]] bool chan_maintenance_eligible(const Pending& p) const {
+        return p.armed_generation >= delete_generation_ || chan_resumed_gen_ > p.armed_generation;
+    }
+
     void arm_allocation_timers() {
         const auto now = TurnClient::now();
         // RFC 8656 §8: "It is suggested that the client refresh the
@@ -1303,15 +1330,16 @@ private:
                 // re-issue it.
                 const auto now = TurnClient::now();
                 const bool is_delete = method == kMethodRefresh && lifetime == 0;
-                if (!maintenance_suspended_ && method == kMethodRefresh && !is_delete &&
-                    state_ == State::Allocated && alloc_expiry_at_) {
+                if (method == kMethodRefresh && !is_delete && state_ == State::Allocated &&
+                    alloc_expiry_at_ && alloc_maintenance_eligible(it->second)) {
                     alloc_refresh_at_ = maintenance_retry_at(now, *alloc_expiry_at_);
-                } else if (!maintenance_suspended_ && method == kMethodCreatePermission) {
+                } else if (method == kMethodCreatePermission &&
+                           perm_maintenance_eligible(it->second)) {
                     if (auto pit = permissions_.find(permission_key(peer));
                         pit != permissions_.end() && pit->second.expiry_at) {
                         pit->second.refresh_at = maintenance_retry_at(now, *pit->second.expiry_at);
                     }
-                } else if (!maintenance_suspended_ && method == kMethodChannelBind) {
+                } else if (method == kMethodChannelBind && chan_maintenance_eligible(it->second)) {
                     if (auto cit = channels_.find(channel);
                         cit != channels_.end() && cit->second.expiry_at) {
                         cit->second.refresh_at = maintenance_retry_at(now, *cit->second.expiry_at);

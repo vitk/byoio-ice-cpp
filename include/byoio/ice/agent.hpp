@@ -683,7 +683,10 @@ private:
                     p.nominated = true;
                     on_nominated(component, *idx);
                 }
-                maybe_conclude();
+                // Conclusion deliberately does NOT run here: the flags are
+                // not final yet and the unified tail conclusion (below)
+                // covers this path, including its failure outcomes (a
+                // partial both-lite selection used to end Start silently).
             }
         }
         if (!cfg_.trickle) {
@@ -692,21 +695,26 @@ private:
             local_done_ = true;
             remote_done_ = true;
         }
-        // Conclusion runs only after Start has finalized every flag and the
-        // restored nominations: running it earlier let a restored
-        // insufficient checklist (e.g. a capped two-component lite session
-        // with one component's pair evicted) leave state() == Failed with
-        // no Failed event and -- for a lite agent, which has no pacing
-        // timer -- no later drive to run maybe_conclude() again (the
-        // v0.10.0 review's silent-Failed finding).
-        if (!accepted_noms.empty()) {
-            if (was_concluded && checklist_.state(cfg_.components) == ChecklistState::Completed) {
-                // Already reported pre-Start: restore the latch, don't
-                // replay the Completed event for an unchanged generation.
-                concluded_ = true;
-            } else {
-                maybe_conclude();
-            }
+        // Conclusion runs for EVERY finalized Start path (not only restored
+        // accepted nominations): running it earlier -- or gating it on
+        // accepted_noms -- left an insufficient NON-EMPTY checklist (a
+        // capped two-component both-lite selection with no pre-Start
+        // nominations) in state() == Failed with no terminal event and --
+        // for a lite agent, which has no pacing timer -- no later drive to
+        // run maybe_conclude() again (the v0.10.0/v0.11.0 silent-terminal
+        // findings). An EMPTY checklist is deliberately left Running:
+        // peer-reflexive remote candidates can still be learned from
+        // inbound checks (the responder test's flow), so it is "not yet",
+        // not "nothing worked". The pre-Start conclusion's
+        // duplicate-Completed suppression stays keyed on the
+        // accepted-nomination identity.
+        if (was_concluded && !accepted_noms.empty() &&
+            checklist_.state(cfg_.components) == ChecklistState::Completed) {
+            // Already reported pre-Start: restore the latch, don't replay
+            // the Completed event for an unchanged generation.
+            concluded_ = true;
+        } else if (!checklist_.pairs().empty()) {
+            maybe_conclude();
         }
         return {};
     }

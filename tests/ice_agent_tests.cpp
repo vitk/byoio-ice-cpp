@@ -2340,6 +2340,71 @@ TEST_CASE("both-lite: the controlling side selects the pair at Start (§6.2)") {
 // P2-9 (v0.7.0 review): both-lite + trickle cannot converge (the §6.2
 // selection runs once at Start; trickled candidates would never re-select),
 // so Start() rejects the combination instead of stalling silently.
+// P3-2 (v0.11.0 review): Start concludes every finalized path. An
+// insufficient NON-EMPTY checklist without pre-Start nominations -- the
+// ordinary capped two-component both-lite flow -- must emit its terminal
+// Failed at Start (no accepted nomination existed to gate the old
+// conclusion, and a lite agent has no pacing timer to conclude later).
+TEST_CASE(
+    "an insufficient both-lite selection fails loudly at Start without pre-Start nominations") {
+    const auto base = TransportAddress::ipv4({127, 0, 0, 1}, 26240);
+    const auto peer = TransportAddress::ipv4({127, 0, 0, 1}, 26241);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlling;
+    cfg.lite = true;
+    cfg.peer_is_lite = true;
+    cfg.max_candidate_pairs = 1;
+    cfg.components = {1, 2};
+    Agent lite{cfg};
+    // No inbound USE-CANDIDATE: nothing pre-Start. Two components whose
+    // pairs alias on (base, peer); the cap keeps only one.
+    REQUIRE(lite.handle_write(add_local_candidate(host_candidate(base, 1))));
+    REQUIRE(lite.handle_write(add_local_candidate(host_candidate(base, 2))));
+    REQUIRE(lite.handle_write(add_remote_candidate(host_candidate(peer, 1))));
+    REQUIRE(lite.handle_write(add_remote_candidate(host_candidate(peer, 2))));
+    REQUIRE(lite.handle_write(start_ice_checks()));
+    CHECK(has_kind(drain_events(lite), IceAgentEvent::Kind::Failed));
+    CHECK(lite.state() == ChecklistState::Failed);
+    CHECK(!lite.poll_timeout().has_value());  // terminal: no wake-up either
+}
+
+// P3-2 (v0.11.0 review): an EMPTY checklist at Start stays Running by
+// contract -- peer-reflexive remotes can still be learned from inbound
+// checks -- and the session remains responsive (a later inbound check
+// completes it). Empty-with-no-local-candidates lite sessions idle
+// event-driven with no timer, which is not a spin.
+TEST_CASE("an empty checklist at Start stays learnable and later completes") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26242);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26243);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlling;
+    Agent alice{cfg};
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+
+    // Bob: local candidate, empty remote list, non-trickle Start.
+    IceAgentConfig bob_cfg;
+    bob_cfg.local = {"bob", "bob-password"};
+    bob_cfg.remote = {"alice", "alice-password"};
+    bob_cfg.role = IceRole::Controlled;
+    Agent bob{bob_cfg};
+    REQUIRE(bob.handle_write(add_local_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(bob.handle_write(start_ice_checks()));
+    CHECK(bob.checklist().pairs().empty());
+    CHECK(drain_events(bob).empty());  // no premature Failed
+    CHECK(bob.state() == ChecklistState::Running);
+
+    pump(alice, bob, /*rounds=*/60);
+    REQUIRE_FALSE(bob.checklist().pairs().empty());
+    CHECK(bob.checklist().pairs().front().remote.type == CandidateType::PeerReflexive);
+    CHECK(bob.state() == ChecklistState::Completed);
+}
+
 TEST_CASE("both-lite with trickle is rejected at Start") {
     IceAgentConfig cfg;
     cfg.local = {"alice", "alice-password"};

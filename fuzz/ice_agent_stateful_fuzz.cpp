@@ -56,9 +56,19 @@ unsigned ev_nominated = 0, ev_completed = 0, ev_failed = 0, ev_checks_answered =
 // generation is Completed (a restart resets it -- counting post-restart
 // ordinary checks as consent was the v0.9.0 false positive).
 bool generation_completed = false;
-// Set when a 487 response has actually been delivered to the agent; the
-// next request the agent emits is counted as role-repair processing.
-bool saw_487_delivered = false;
+// Bumped on every Restart: correlates repair observations with the
+// generation the conflict was delivered in.
+std::uint64_t current_generation = 0;
+// Role-repair evidence: the txn id of the check we answered with a 487.
+// Repair is counted only when the agent's NEXT emitted request carries a
+// DIFFERENT txn id (the replacement check) while the generation is
+// unchanged and not yet Completed -- consent traffic and post-restart
+// ordinary checks (same or later generation, Completed state) do not
+// count (the v0.11.0 false positive).
+byoio::stun::TxnId conflicted_txn{};
+bool conflicted_txn_live = false;
+bool conflicted_pre_completion = false;  // the 487'd request was an ordinary check
+std::uint64_t conflicted_generation = 0;
 
 // Addresses real candidates used (local bases and remote targets), so the
 // feedback loop speaks from places the checklist actually knows about.
@@ -87,21 +97,30 @@ void answer(const IceOutboundDatagram& dg, const std::uint8_t* p, std::size_t n)
         return;
     }
     const auto bits = p[0 % n];
-    if (bits % 3u == 2u) return;  // silence: exercise the retransmit path
+    // A live conflict marker means the previous check was 487'd: answer the
+    // replacement cooperatively (success) so a conflict ping-pong cannot
+    // starve completion -- one conflict per session exercises the repair.
+    const unsigned mode = conflicted_txn_live ? 0u : bits % 3u;
+    if (mode == 2u) return;  // silence: exercise the retransmit path
     ++ev_checks_answered;
     if (generation_completed) ++ev_consent;
-    // Role-repair PROCESSING, not response generation: a 487 was delivered
-    // and the agent dispatched a follow-up request (the replacement check).
-    // Counting only responses proved nothing -- withholding every 487
-    // still passed the gate (v0.10.0 finding 5).
-    if (saw_487_delivered) {
+    // Transaction-specific role-repair processing: the request being
+    // answered is a REPLACEMENT for a check we 487'd (different txn id,
+    // same generation, repair still live). Consent traffic answers the
+    // same txn repeatedly and post-restart checks change generation, so
+    // neither counts (the v0.11.0 false positives).
+    if (conflicted_txn_live && conflicted_pre_completion &&
+        conflicted_generation == current_generation && m.value().txn_id != conflicted_txn) {
         ++ev_role_conflict;
-        saw_487_delivered = false;
+        conflicted_txn_live = false;
     }
-    if (bits % 3u == 1u) {
+    if (mode == 1u) {
         auto resp = build_role_conflict_response(m.value().txn_id, me.pwd, crypto);
         if (resp) {
-            saw_487_delivered = true;
+            conflicted_txn = m.value().txn_id;
+            conflicted_txn_live = true;
+            conflicted_pre_completion = !generation_completed;
+            conflicted_generation = current_generation;
             (void)agent.handle_read(IceInboundDatagram{dg.local, dg.to, std::move(resp.value())});
         }
         return;
@@ -217,6 +236,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
                 me = IceCredentials{"pr2", "pr2-p"};
                 them = IceCredentials{"fz2", "fz2-p"};
                 generation_completed = false;  // new generation: no consent yet
+                ++current_generation;
+                conflicted_txn_live = false;  // stale marker does not cross generations
             }
             break;
         }
