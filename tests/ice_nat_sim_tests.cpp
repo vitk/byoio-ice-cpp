@@ -48,6 +48,7 @@
 #include "byoio/core/transport_address.hpp"
 #include "byoio/ice/agent.hpp"
 #include "byoio/ice/gather.hpp"
+#include "byoio/ice/relay_bridge.hpp"
 #include "byoio/netsim/ice_interface_adapter.hpp"
 #include "byoio/netsim/nat.hpp"
 #include "byoio/netsim/network.hpp"
@@ -995,4 +996,117 @@ TEST_SUITE("ICE over SimNetwork: full NAT-traversal scenario matrix (M12d)") {
         REQUIRE(alice.completed);
         REQUIRE(bob.completed);
     }
+}
+
+// P3-3: the full gathered-relay pipeline -- CandidateGatherer allocates the
+// relay over netsim, the application takes the TurnClient via the handoff,
+// and RelayBridge routes agent traffic through it in both directions.
+TEST_CASE(
+    "gathered relay handoff: RelayBridge routes agent traffic through the gatherer's allocation") {
+    SimNetwork net;
+    const SegmentId pub = make_public(net);
+    const SegmentId lan = net.add_segment("lan", Ipv4{{192, 168, 1, 0}});
+    net.attach_nat(lan, pub, NatPresets::full_cone());
+    TurnServer turn_server{net, pub};
+
+    // The peer lives on the public segment.
+    SimSocket peer_sock{net, pub};
+    const auto peer_addr = peer_sock.bind();
+
+    // Gather host + relay for one agent on the private LAN.
+    GatherConfig gcfg;
+    gcfg.turn_servers = {TurnServerConfig{turn_server.addr, "alice", "secret"}};
+    CandidateGatherer<> gatherer{gcfg};
+    (void)gatherer.handle_write(start_gathering());
+    (void)gatherer.poll_event();
+    SimSocket sock{net, lan};
+    const auto local = sock.bind();
+    REQUIRE(gatherer.handle_write(supply_interfaces({byoio::ice::InterfaceAddress{local}})));
+    std::optional<Candidate> relay_candidate;
+    bool gather_done = false;
+    while (auto c = gatherer.poll_read()) {
+        if (c->kind == GatheredCandidate::Kind::Candidate &&
+            c->candidate.type == CandidateType::Relay) {
+            relay_candidate = c->candidate;
+        }
+        gather_done |= c->kind == GatheredCandidate::Kind::Complete;
+    }
+    // Drive the 401 dance + allocation to completion.
+    for (int i = 0; i < 100 && !gather_done; ++i) {
+        net.advance(std::chrono::milliseconds(10));
+        turn_server.tick(net.now());
+        while (auto pkt = sock.recvfrom()) {
+            (void)gatherer.handle_read(
+                GatherInboundDatagram{local, pkt->first, std::move(pkt->second)});
+        }
+        (void)gatherer.handle_timeout(net.now());
+        while (auto c = gatherer.poll_read()) {
+            if (c->kind == GatheredCandidate::Kind::Candidate &&
+                c->candidate.type == CandidateType::Relay) {
+                relay_candidate = c->candidate;
+            }
+            gather_done |= c->kind == GatheredCandidate::Kind::Complete;
+        }
+        while (auto out = gatherer.poll_write()) {
+            sock.sendto(out->to, to_span(out->bytes));
+        }
+    }
+    REQUIRE(gather_done);
+    REQUIRE(relay_candidate.has_value());
+
+    // Handoff: take the allocation's TurnClient out of the gatherer.
+    auto turn = gatherer.release_turn_client(0, 0);
+    REQUIRE(turn.has_value());
+    byoio::ice::RelayBridge bridge{relay_candidate->address};
+    turn->set_now(net.now());
+
+    // Install a permission for the peer through the taken-over client.
+    TurnClientCmd perm{};
+    perm.kind = TurnClientCmd::Kind::CreatePermission;
+    perm.peer = peer_addr;
+    REQUIRE(turn->handle_write(perm));
+
+    // The agent's outbound datagram for the relay pair goes through the
+    // bridge: relay-local -> TURN SendTo command.
+    IceOutboundDatagram agent_out{
+        Bytes{std::byte{0x68}, std::byte{0x65}, std::byte{0x6c}, std::byte{0x6c}, std::byte{0x6f}},
+        relay_candidate->address, peer_addr};
+    auto t = bridge.translate(std::move(agent_out));
+    REQUIRE(!t.direct);
+    REQUIRE(t.cmd.kind == TurnClientCmd::Kind::SendTo);
+    REQUIRE(t.cmd.data.size() == 5);
+    turn->set_now(net.now());
+    REQUIRE(turn->handle_write(t.cmd));
+
+    // Pump: client->server requests, relay delivery, peer echo, and the
+    // Data indication routed back through the bridge into agent shape.
+    bool peer_got_hello = false;
+    std::optional<IceInboundDatagram> inbound;
+    for (int i = 0; i < 100 && !inbound; ++i) {
+        net.advance(std::chrono::milliseconds(10));
+        turn_server.tick(net.now());
+        while (auto out = turn->poll_write()) {
+            sock.sendto(turn_server.addr, to_span(out->bytes));
+        }
+        while (auto pkt = sock.recvfrom()) {
+            (void)turn->handle_read({pkt->first, std::move(pkt->second)});
+        }
+        while (auto pkt = peer_sock.recvfrom()) {
+            if (pkt->second.size() == 5 && pkt->second[0] == std::byte{0x68}) peer_got_hello = true;
+            // Echo straight back to the relayed address.
+            peer_sock.sendto(relay_candidate->address, to_span(pkt->second));
+        }
+        turn->set_now(net.now());
+        (void)turn->handle_timeout(net.now());
+        while (auto ev = turn->poll_read()) {
+            if (auto dg = bridge.turn_event(*ev)) inbound = std::move(dg);
+        }
+    }
+    REQUIRE(peer_got_hello);
+    REQUIRE(inbound.has_value());
+    // Bridge stamps the relay base as local and the peer as the source.
+    CHECK(inbound->local == relay_candidate->address);
+    CHECK(inbound->from == peer_addr);
+    CHECK(inbound->data.size() == 5);
+    CHECK(inbound->data[0] == std::byte{0x68});
 }

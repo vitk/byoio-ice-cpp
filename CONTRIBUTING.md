@@ -11,7 +11,7 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-That builds the 24 doctest suites (all deterministic: virtual clocks, no
+That builds the 25 doctest suites (all deterministic: virtual clocks, no
 real sockets, no wall-clock waits). Useful additional configurations:
 
 | What | Configure with |

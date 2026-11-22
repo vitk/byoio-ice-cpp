@@ -60,7 +60,7 @@ jobs:
             cxx: clang++
             opts: -DBYOIO_SANITIZERS=ON
           # libFuzzer runtime is Clang-only (fuzz/CMakeLists.txt gates on it);
-          # includes the 24 test suites plus the 4 short fuzz regression runs.
+          # includes the 25 test suites plus the 5 short fuzz regression runs.
           - name: clang-fuzz
             cxx: clang++
             opts: -DBYOIO_BUILD_FUZZ=ON
@@ -80,10 +80,11 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
-  # Blocking since it has been warning-free across every CI run since the
-  # workflow landed. The asio_* suites are excluded like their CMake gate
-  # (BYOIO_BUILD_ASIO_TESTS): they need Boost headers only present in the
-  # ASIO job.
+  # Blocking: findings fail the job via -warnings-as-errors=* on the
+  # command line (.clang-tidy itself keeps WarningsAsErrors empty -- the
+  # advisory knob for local runs). The asio_* suites are excluded like
+  # their CMake gate (BYOIO_BUILD_ASIO_TESTS): they need Boost headers
+  # only present in the ASIO job.
   clang-tidy:
     name: clang-tidy
     runs-on: ubuntu-latest
@@ -97,7 +98,7 @@ jobs:
       - name: Run clang-tidy
         run: >
           find tests -name '*.cpp' ! -name 'asio_*' -print0
-          | xargs -0 clang-tidy -p build
+          | xargs -0 clang-tidy -p build --warnings-as-errors=*
 
   coverage:
     name: coverage (clang)
@@ -139,6 +140,12 @@ jobs:
         run: cmake --build build -j 4
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - name: No-skips gate
+        # A missing turnserver degrades every interop entry to skip-77 and
+        # the job still passes -- enforce that at least the two coturn
+        # fixtures genuinely ran.
+        run: |
+          ctest --test-dir build -R "byoio_coturn_.*_interop" --output-on-failure
 
   msvc:
     # windows-latest floats: the image's MSVC has moved from VS 2022 (when

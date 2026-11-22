@@ -207,12 +207,10 @@ public:
         return false;
     }
 
-    // RFC 8445 §8.2.1 "Peer Is Full": an ICE-lite agent never runs the
-    // ordinary-check scheduling algorithm (it doesn't gather beyond host
-    // candidates or nominate), but it MUST still perform a triggered check
-    // when a request reveals a pair that needs one. This is next_check()
-    // without the Waiting/Frozen fallback -- only ever returns a pair that
-    // was explicitly trigger()-ed.
+    // Pop one explicitly trigger()-ed pair (§7.2.5.4). Historically the
+    // "lite dispatch" hook; since the v0.6 lite rework (§2.5: lite agents
+    // generate no checks) IceAgent no longer calls this for lite agents,
+    // but the operation itself remains generally useful.
     [[nodiscard]] std::optional<std::size_t> next_triggered_check() { return pop_triggered(); }
 
     // RFC 8445 §7.2.5.3.3: once the pair at `index` succeeds, unfreeze every

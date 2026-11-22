@@ -194,6 +194,21 @@ public:
     using StunTxn = byoio::stun::StunClientTransaction<CP>;
     using TurnClientT = byoio::turn::TurnClient<CP>;
 
+    // P3-3 handoff: after gathering, move the (interface, server)'s
+    // TurnClient out so the application can keep driving that allocation
+    // (permissions, channels, data) -- e.g. through ice::RelayBridge --
+    // instead of the gatherer silently dropping its DataFromPeer events.
+    // Returns nullopt if no such allocation exists (or it already moved).
+    [[nodiscard]] std::optional<TurnClientT> release_turn_client(std::size_t iface_idx,
+                                                                 std::size_t server_idx) {
+        const Key key{iface_idx, server_idx};
+        auto it = turn_allocs_.find(key);
+        if (it == turn_allocs_.end()) return std::nullopt;
+        TurnClientT client = std::move(it->second);
+        turn_allocs_.erase(it);
+        return client;
+    }
+
     using rin_type = GatherInboundDatagram;
     using win_type = GatherCmd;
     using ein_type = std::monostate;

@@ -197,8 +197,13 @@ public:
         // unset tiebreaker is seeded randomly here; an explicit value wins
         // (tests rely on deterministic tiebreakers).
         if (cfg_.tiebreaker == 0) cfg_.tiebreaker = random_tiebreaker();
-        // RFC 8445 §4.2: a lite agent never controls.
-        role_ = cfg_.lite ? IceRole::Controlled : cfg_.role;
+        // RFC 8445 §4.2/§6.2: a lite agent controls only when the peer is
+        // also lite. Configuring lite + Controlling IS the application's
+        // both-lite assertion (honored per §6.2); any other lite
+        // configuration forces Controlled.
+        role_ = (cfg_.lite && cfg_.role == IceRole::Controlling) ? cfg_.role
+                : cfg_.lite                                      ? IceRole::Controlled
+                                                                 : cfg_.role;
         consent_prng_ = cfg_.tiebreaker | 1;
     }
 
@@ -332,10 +337,17 @@ public:
             }
             if (now_time >= next_pace_) {
                 next_pace_ = now_time + cfg_.ta;
-                // RFC 8445 §8.2.1: a lite agent never self-initiates an
-                // ordinary check, only ever a triggered one.
-                auto idx = cfg_.lite ? checklist_.next_triggered_check() : checklist_.next_check();
-                if (idx) begin_check(*idx, /*use_candidate=*/false);
+                // RFC 8445 §2.5: a lite agent generates no connectivity
+                // checks at all (the pre-litigation triggered dispatch was
+                // the full-agent algorithm wearing a lite badge). A lite
+                // Controlling agent concluded at Start (§6.2); a lite
+                // Controlled agent concludes per §7.3.2 on an accepted
+                // USE-CANDIDATE. Inbound checks are still answered -- a
+                // response is not a generated check.
+                if (!cfg_.lite) {
+                    auto idx = checklist_.next_check();
+                    if (idx) begin_check(*idx, /*use_candidate=*/false);
+                }
             }
         }
         // RFC 7675 consent runs *after* completion (that is its purpose);
@@ -475,6 +487,29 @@ private:
         }
         started_ = true;
         paced_ = false;
+        if (cfg_.lite && role_ == IceRole::Controlling) {
+            // RFC 8445 §6.2 (both-lite): "it selects a candidate pair based
+            // on the ones in the candidate exchange ... and then updates
+            // the peer with the new candidate information reflecting that
+            // selection, if needed (it is never needed for an IPv4-only
+            // host)". No checks are exchanged between lite agents; select
+            // the highest-priority pair per component and conclude.
+            for (const auto component : cfg_.components) {
+                std::optional<std::size_t> idx;
+                for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
+                    if (checklist_.pair(i).local.component != component) continue;
+                    if (!idx || checklist_.pair(i).priority > checklist_.pair(*idx).priority) {
+                        idx = i;
+                    }
+                }
+                if (!idx) continue;
+                CandidatePair& p = checklist_.pair(*idx);
+                p.state = CandidatePairState::Succeeded;
+                p.nominated = true;
+                on_nominated(component, *idx);
+            }
+            maybe_conclude();
+        }
         if (!cfg_.trickle) {
             // Non-trickle: every candidate is already known, so both sides
             // are trivially "done" -- preserves M8's one-shot behavior.
@@ -1005,6 +1040,21 @@ private:
         const auto idx = *admitted;
         checklist_.trigger(idx);
 
+        if (check.use_candidate && cfg_.lite) {
+            // RFC 8445 §7.3.2 (lite): an accepted USE-CANDIDATE request
+            // constructs the valid, nominated pair directly -- local = the
+            // address the request arrived on, remote = its source, "an
+            // arbitrary priority" -- with no checks of our own (§2.5: lite
+            // agents do not generate connectivity checks).
+            CandidatePair& p = checklist_.pair(idx);
+            p.state = CandidatePairState::Succeeded;
+            if (!p.nominated) {
+                p.nominated = true;
+                on_nominated(p.local.component, idx);
+                maybe_conclude();
+            }
+            return {};
+        }
         if (check.use_candidate) {
             // RFC 8445 §7.3.1.5 "Updating the Nominated Flag": the
             // controlled side learns nomination from the peer's request,

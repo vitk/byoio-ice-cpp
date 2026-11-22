@@ -380,7 +380,7 @@ TEST_SUITE("IceAgent trickle ICE (RFC 8838)") {
     }
 }
 
-TEST_SUITE("IceAgent ICE-lite (RFC 8445 §4.2/§8.2.1)") {
+TEST_SUITE("IceAgent ICE-lite (RFC 8445 §4.2/§6.2/§7.3.2)") {
     TEST_CASE("a lite agent is forced Controlled and still converges against a full peer") {
         const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 20040);
         const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 20041);
@@ -395,7 +395,9 @@ TEST_SUITE("IceAgent ICE-lite (RFC 8445 §4.2/§8.2.1)") {
         IceAgentConfig bob_cfg;
         bob_cfg.local = {"bufrag", "bpwd"};
         bob_cfg.remote = {"aufrag", "apwd"};
-        bob_cfg.role = IceRole::Controlling;  // ignored: lite always forces Controlled
+        bob_cfg.role = IceRole::Controlled;  // lite forces Controlled (§4.2);
+                                             // lite+Controlling is reserved for
+                                             // the both-lite assertion (§6.2)
         bob_cfg.tiebreaker = 50;
         bob_cfg.lite = true;
         Agent bob{bob_cfg};
@@ -1671,4 +1673,71 @@ TEST_CASE("a response on a mismatched local address is discarded") {
         succeeded |= pr.state == CandidatePairState::Succeeded;
     }
     CHECK(!succeeded);
+}
+
+// P2-3: RFC 8445 §7.3.2 -- a lite agent that accepts an authenticated
+// USE-CANDIDATE constructs the valid, nominated pair directly and concludes;
+// it must NOT emit a connectivity check of its own (§2.5). The old code ran
+// the full-agent algorithm and stayed Running.
+TEST_CASE("a lite agent concludes on an accepted USE-CANDIDATE without generating checks") {
+    const auto lite_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26140);
+    const auto peer_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26141);
+    IceAgentConfig cfg;
+    cfg.local = {"lite", "lite-password"};
+    cfg.remote = {"peer", "peer-password"};
+    cfg.role = IceRole::Controlled;
+    cfg.lite = true;
+    Agent lite{cfg};
+    REQUIRE(lite.handle_write(add_local_candidate(host_candidate(lite_addr, kComponentRtp))));
+    REQUIRE(lite.handle_write(add_remote_candidate(host_candidate(peer_addr, kComponentRtp))));
+    REQUIRE(lite.handle_write(start_ice_checks()));
+    OpenSSLCrypto crypto;
+
+    const auto req = build_check_request(TxnId{}, "peer", cfg.local, 100, IceRole::Controlling, 7,
+                                         /*use_candidate=*/true, crypto);
+    REQUIRE(req);
+    REQUIRE(lite.handle_read(IceInboundDatagram{lite_addr, peer_addr, req.value()}));
+
+    // Success response to the peer is fine (a response is not a check);
+    // a *request* of our own must never appear.
+    bool generated_check = false;
+    while (auto out = lite.poll_write()) {
+        auto m = byoio::stun::decode(to_span(out->bytes));
+        REQUIRE(m);
+        generated_check |= m.value().cls == MsgClass::Request;
+    }
+    CHECK(!generated_check);
+    CHECK(has_kind(drain_events(lite), IceAgentEvent::Kind::Nominated));
+    CHECK(lite.state() == ChecklistState::Completed);
+}
+
+// P2-3: RFC 8445 §6.2 -- when both peers are lite, the controlling one
+// selects the pair from the candidate exchange at Start (never needed to
+// update the peer for IPv4) and both conclude with no STUN at all.
+TEST_CASE("both-lite: the controlling side selects the pair at Start (§6.2)") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26150);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26151);
+    IceAgentConfig ac;
+    ac.local = {"alice", "alice-password"};
+    ac.remote = {"bob", "bob-password"};
+    ac.role = IceRole::Controlling;  // the both-lite assertion
+    ac.lite = true;
+    Agent alice{ac};
+    IceAgentConfig bc;
+    bc.local = {"bob", "bob-password"};
+    bc.remote = {"alice", "alice-password"};
+    bc.role = IceRole::Controlled;
+    bc.lite = true;
+    Agent bob{bc};
+    CHECK(alice.role() == IceRole::Controlling);
+    CHECK(bob.role() == IceRole::Controlled);
+
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    REQUIRE(alice.handle_timeout(Agent::time_type{} + std::chrono::milliseconds(5)));
+    CHECK(has_kind(drain_events(alice), IceAgentEvent::Kind::Nominated));
+    CHECK(alice.state() == ChecklistState::Completed);
+    // No datagrams at all between lite agents.
+    CHECK(!alice.poll_write().has_value());
 }

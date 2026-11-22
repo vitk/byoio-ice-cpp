@@ -239,8 +239,11 @@ A per-feature checklist with covered/partial/gap status lives in
   `netsim_nat_tests`), protocol-over-NAT tests (`netsim_stun_tests`,
   `netsim_turn_tests`), and the full ICE NAT-traversal scenario matrix
   (`ice_nat_sim_tests`).
-- `fuzz/` — libFuzzer targets (`stun_decode_fuzz`, `turn_decode_fuzz`,
-  `channel_data_fuzz`); gated behind `-DBYOIO_BUILD_FUZZ=ON` (Clang only).
+- `fuzz/` — libFuzzer targets: decoders (`stun_decode_fuzz`,
+  `turn_decode_fuzz`, `channel_data_fuzz`, `turn_stream_fuzz`) and stateful
+  drivers (`stun_client_stateful_fuzz`, `ice_agent_stateful_fuzz`,
+  `turn_server_stateful_fuzz`); gated behind `-DBYOIO_BUILD_FUZZ=ON`
+  (Clang only).
 - `examples/` — blocking-UDP STUN binding client + server + a loopback integration test
   (`stun_loopback_test`), a self-contained TURN echo loopback test (`turn_echo`) that
   runs the full client+server stack with no external server, a coturn TURN
@@ -356,7 +359,7 @@ add_subdirectory(third_party/byoio-ice-cpp)
 
 - **Footgun**: `BYOIO_BUILD_TESTS` defaults `ON` (it's meant for this repo's own
   development builds). A plain `add_subdirectory()` without overriding it also runs
-  this library's `enable_testing()` + `add_subdirectory(tests)`, registering all 24 of
+  this library's `enable_testing()` + `add_subdirectory(tests)`, registering all 25 of
   its own doctest suites inside *your* build. Set `BYOIO_BUILD_TESTS=OFF` (as above)
   before vendoring it. `BYOIO_BUILD_EXAMPLES` already defaults `OFF`, so no action is
   needed there.
@@ -659,11 +662,11 @@ with no sockets under a fake clock:
   `ice_check_transaction_tests` and indirectly via `IceAgent` in `ice_agent_tests`),
   not untested behavior.
 
-The base build has 24 doctest unit/integration suites, including two stream
+The base build has 25 doctest unit/integration suites, including two stream
 transport suites. `BYOIO_BUILD_ASIO_TESTS=ON` adds three real-socket/coturn
 checks using Boost.Asio. M11 added `byoio_ice_gather_tests` and `byoio_ice_mdns_tests`; M12
 added `byoio_netsim_network_tests`, `byoio_netsim_nat_tests`, `byoio_netsim_stun_tests`,
-`byoio_netsim_turn_tests`, and `byoio_ice_nat_sim_tests`. The Clang build adds 4
+`byoio_netsim_turn_tests`, and `byoio_ice_nat_sim_tests`. The Clang build adds 5
 libFuzzer regression runs. With `-DBYOIO_BUILD_EXAMPLES=ON` the build adds the
 `stun_loopback_test`, `turn_echo`, `turn_coturn_test`, `ice_echo`, and
 `ice_nice_interop_test` entries (`turn_coturn_test`/`ice_nice_interop_test` skip via
