@@ -8,6 +8,10 @@ as a dependency").
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.7.0] — 2026-11-22
+
 ### Added
 
 - `IceAgentConfig::peer_is_lite`: the both-lite assertion (RFC 8445 §6.2)
