@@ -2458,31 +2458,50 @@ TEST_CASE("an empty-checklist receiver survives its own timer before the peer pa
     CHECK(drain_events(bob).empty());  // no Failed: empty means waiting
     CHECK(bob.state() == ChecklistState::Running);
 
-    // Now Alice runs; every datagram flows both ways each round. The
-    // agents answer inbound checks themselves (handle_read queues the
-    // success response on the receiver's own poll_write), so pure routing
-    // suffices -- requests teach pairs, responses complete checks.
-    const auto route_all = [&](Agent& from, Agent& to, const TransportAddress& to_base) {
+    // Now Alice runs; every datagram flows both ways each round. Routing
+    // is by DESTINATION with the inbound source set to the SENDER's local
+    // address (out->local): a destination-as-source shortcut let the
+    // fixture complete after Bob learned his own address as a
+    // peer-reflexive remote (the v0.13.0 fixture-fidelity finding).
+    const auto route = [&](Agent& from) {
         while (auto out = from.poll_write()) {
-            to.set_now(now);
-            (void)to.handle_read(IceInboundDatagram{to_base, out->to, out->bytes});
+            if (out->to == bob_addr) {
+                bob.set_now(now);
+                (void)bob.handle_read(IceInboundDatagram{bob_addr, out->local, out->bytes});
+            } else if (out->to == alice_addr) {
+                alice.set_now(now);
+                (void)alice.handle_read(IceInboundDatagram{alice_addr, out->local, out->bytes});
+            }
         }
     };
+    std::vector<IceAgentEvent> alice_events, bob_events;
     for (int i = 0; i < 60 && (alice.state() != ChecklistState::Completed ||
                                bob.state() != ChecklistState::Completed);
          ++i) {
         now += std::chrono::milliseconds(50);
         (void)alice.handle_timeout(now);
         (void)bob.handle_timeout(now);
-        route_all(alice, bob, bob_addr);
-        route_all(bob, alice, alice_addr);
-        route_all(alice, bob, bob_addr);  // responses queue this round
-        drain_events(alice);
-        drain_events(bob);
+        route(alice);
+        route(bob);
+        route(alice);  // responses queued this round flow back
+        route(bob);
+        for (auto e : drain_events(alice)) alice_events.push_back(e);
+        for (auto e : drain_events(bob)) bob_events.push_back(e);
     }
-    CHECK(!has_kind(drain_events(bob), IceAgentEvent::Kind::Failed));
+    CHECK(!has_kind(bob_events, IceAgentEvent::Kind::Failed));
     CHECK(alice.state() == ChecklistState::Completed);
     CHECK(bob.state() == ChecklistState::Completed);
+    // Reciprocal selected endpoints: Bob's nominated remote is ALICE's
+    // address (not his own), and Alice's nominated remote is Bob's.
+    bool bob_nominated_alice = false, alice_nominated_bob = false;
+    for (const auto& e : bob_events) {
+        bob_nominated_alice |= e.kind == IceAgentEvent::Kind::Nominated && e.remote == alice_addr;
+    }
+    for (const auto& e : alice_events) {
+        alice_nominated_bob |= e.kind == IceAgentEvent::Kind::Nominated && e.remote == bob_addr;
+    }
+    CHECK(bob_nominated_alice);
+    CHECK(alice_nominated_bob);
 }
 
 TEST_CASE("an empty lite checklist at Start stays Running without a wake-up") {

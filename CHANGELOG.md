@@ -8,7 +8,22 @@ as a dependency").
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **ICE timer-first fixture fidelity** (test-only): the adverse-ordering
+  responder test now routes each outbound datagram by its DESTINATION
+  with the inbound source set to the sender's local address — the
+  destination-as-source shortcut let the fixture complete after Bob
+  learned his own address as a peer-reflexive remote. Events are
+  accumulated instead of discarded per iteration, and the test asserts
+  reciprocal nominated endpoints (Bob's remote is Alice's address and
+  vice versa). The destination-as-source mutation fails it.
+- **Cross-entry permission test correlation** (test-only): B's success is
+  delivered against the REISSUED transaction id (the 438 retired the
+  original — answering it was ignored, so the claimed success coverage
+  was vacuous) and PermissionOk is REQUIRED; a separate unanswered-
+  reissue timeout sub-case keeps the give-up coverage. The retired-id
+  mutation now fails the REQUIRE.
 
 ## [0.13.0] — 2026-11-22
 

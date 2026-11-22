@@ -928,17 +928,25 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         }
         h.deliver(sign(make_error(txn_of(to_span(cb.bytes)), kMethodCreatePermission, 438,
                                   "Stale Nonce", "example.org", "nonce-6")));
-        (void)h.drain_one();                 // the re-armed B request (dies ~19)
+        const auto cb2 = h.drain_one();      // the re-armed B request (dies ~19)
         h.advance(std::chrono::seconds(4));  // t=13: Delete failed at 12
         (void)h.poll_event();                // Delete Error
-        // Explicit resume of permission A ONLY.
+        // Explicit resume of permission A ONLY (drain the reissue's queued
+        // retransmissions first, or the capture picks one of them).
+        while (h.tc.poll_write()) {
+        }
         h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer_a));
         const auto ca = h.drain_one();
         h.deliver(sign(make_createperm_success(txn_of(to_span(ca.bytes)))));
         (void)h.poll_event();  // PermissionOk (A's maintenance live)
-        // The old B success arrives at t=13: truthful outcome, no B re-arm.
-        h.deliver(sign(make_createperm_success(txn_of(to_span(cb.bytes)))));
-        (void)h.poll_event();
+        // The old B success arrives at t=13 -- against the REISSUED
+        // transaction (the 438 retired the original id, so answering the
+        // pre-438 id was ignored): truthful PermissionOk, no B re-arm.
+        h.deliver(sign(make_createperm_success(txn_of(to_span(cb2.bytes)))));
+        const auto b_event = h.poll_event();
+        REQUIRE(b_event.has_value());  // the claimed B success is real
+        CHECK(b_event->kind == TurnClientEvent::Kind::PermissionOk);
+        CHECK(b_event->peer == peer_b);
         bool b_request = false;
         for (int i = 0; i < 610; ++i) {
             h.advance(std::chrono::seconds(1));
@@ -959,7 +967,66 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
             while (h.tc.poll_event()) {
             }
         }
-        CHECK(!b_request);
+        CHECK(!b_request);  // A's resume armed no B maintenance
+
+        // ... and the TIMEOUT variant: B's reissued request left
+        // UNANSWERED (it gives up); A's resume must not arm a B retry.
+        {
+            const auto peer_a2 = TransportAddress::ipv4({203, 0, 113, 22}, 4000);
+            const auto peer_b2 = TransportAddress::ipv4({203, 0, 113, 23}, 4000);
+            TurnClientTestAccess::set_now(TimePoint{});
+            RetxPolicy rp2{};
+            rp2.max_total_time = std::chrono::seconds(10);
+            Harness h2{rp2};
+            allocate_ok(h2, 600);
+            h2.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer_b2));
+            const auto cbt = h2.drain_one();
+            h2.advance(std::chrono::seconds(2));
+            h2.send(make_cmd(TurnClientCmd::Kind::Delete));
+            (void)h2.drain_one();
+            h2.advance(std::chrono::seconds(7));
+            while (h2.tc.poll_write()) {
+            }
+            h2.deliver(sign(make_error(txn_of(to_span(cbt.bytes)), kMethodCreatePermission, 438,
+                                       "Stale Nonce", "example.org", "nonce-8")));
+            (void)h2.drain_one();                 // the reissued B request -- unanswered
+            h2.advance(std::chrono::seconds(4));  // t=13: Delete failed
+            (void)h2.poll_event();
+            while (h2.tc.poll_write()) {
+            }
+            h2.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer_a2));
+            const auto ca2 = h2.drain_one();
+            h2.deliver(sign(make_createperm_success(txn_of(to_span(ca2.bytes)))));
+            (void)h2.poll_event();  // PermissionOk (A only)
+            // t=21: past the B reissue's give-up (~19); drain its
+            // retransmissions and the PermissionError quietly.
+            for (int i = 0; i < 8; ++i) {
+                h2.advance(std::chrono::seconds(1));
+                while (h2.tc.poll_write()) {
+                }
+                while (h2.tc.poll_event()) {
+                }
+            }
+            bool b_retry = false;
+            for (int i = 0; i < 610; ++i) {
+                h2.advance(std::chrono::seconds(1));
+                while (auto o = h2.tc.poll_write()) {
+                    auto m = byoio::turn::decode(to_span(o->bytes));
+                    REQUIRE(m);
+                    if (m.value().method != kMethodCreatePermission) continue;
+                    for (const auto& a : m.value().attrs) {
+                        if (a.type == kAttrXorPeerAddress) {
+                            if (const auto* v = std::get_if<XorPeerAddress>(&a.value)) {
+                                b_retry |= v->addr.ip == peer_b2.ip;
+                            }
+                        }
+                    }
+                }
+                while (h2.tc.poll_event()) {
+                }
+            }
+            CHECK(!b_retry);
+        }
     }
 
     // P3-1 (v0.12.0 review): a SECOND Delete revokes resume    // P3-1 (v0.12.0 review): a SECOND
