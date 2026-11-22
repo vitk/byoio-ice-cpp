@@ -50,7 +50,10 @@ IceCredentials them{"fuzz", "fuzz-password"};
 // crash-smoke CTest gate cannot tell a do-nothing target from a real one,
 // so the reachability test replays the committed seeds and asserts these.
 unsigned ev_nominated = 0, ev_completed = 0, ev_failed = 0, ev_checks_answered = 0,
-         ev_role_conflict = 0;
+         ev_role_conflict = 0, ev_consent = 0;
+// RFC 7675 consent checks are the only Requests a completed full agent
+// still emits; the feedback loop counts them once completion has been seen.
+bool ever_completed = false;
 
 // Addresses real candidates used (local bases and remote targets), so the
 // feedback loop speaks from places the checklist actually knows about.
@@ -81,6 +84,7 @@ void answer(const IceOutboundDatagram& dg, const std::uint8_t* p, std::size_t n)
     const auto bits = p[0 % n];
     if (bits % 3u == 2u) return;  // silence: exercise the retransmit path
     ++ev_checks_answered;
+    if (ever_completed) ++ev_consent;
     if (bits % 3u == 1u) {
         ++ev_role_conflict;
         auto resp = build_role_conflict_response(m.value().txn_id, me.pwd, crypto);
@@ -228,6 +232,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             (void)agent.handle_write(IceAgentCmd{IceAgentCmd::Kind::RemoteCandidatesDone});
             (void)agent.handle_write(IceAgentCmd{IceAgentCmd::Kind::Start});
             fuzz_now += std::chrono::milliseconds(50);
+            (void)agent.handle_timeout(fuzz_now);  // first check; answered below
+            fuzz_now += std::chrono::seconds(8);   // past the 5 s consent interval
             (void)agent.handle_timeout(fuzz_now);
             break;
         }
@@ -244,6 +250,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
                 break;
             case IceAgentEvent::Kind::Completed:
                 ++ev_completed;
+                ever_completed = true;
                 break;
             case IceAgentEvent::Kind::Failed:
                 ++ev_failed;

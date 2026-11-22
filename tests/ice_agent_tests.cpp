@@ -1816,6 +1816,123 @@ TEST_CASE(
     CHECK(alice.state() == ChecklistState::Completed);
 }
 
+// P2-2 (v0.8.0 review, self-review follow-up): multi-component coverage --
+// the victim ordering matters most when an incomplete component's best
+// route competes with a protected nomination for cap slots.
+TEST_CASE("the cap keeps each component's best unprotected pair (multi-component)") {
+    const auto c1_local = TransportAddress::ipv4({127, 0, 0, 1}, 26214);
+    const auto c2_local = TransportAddress::ipv4({127, 0, 0, 1}, 26215);
+    const auto r1_hi = TransportAddress::ipv4({127, 0, 0, 1}, 26216);
+    const auto r1_mid = TransportAddress::ipv4({127, 0, 0, 1}, 26217);
+    const auto r2 = TransportAddress::ipv4({127, 0, 0, 1}, 26218);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlled;
+    cfg.max_candidate_pairs = 2;
+    cfg.components = {1, 2};
+    cfg.retx_policy = RetxPolicy{.rto = std::chrono::milliseconds(50)};
+    Agent alice{cfg};
+    OpenSSLCrypto crypto;
+    auto remote = [](TransportAddress a, std::uint32_t prio, std::uint16_t comp) {
+        Candidate c = host_candidate(a, comp);
+        c.priority = prio;
+        return c;
+    };
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(c1_local, 1))));
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(c2_local, 2))));
+    REQUIRE(alice.handle_write(add_remote_candidate(remote(r1_hi, 300, 1))));
+    REQUIRE(alice.handle_write(add_remote_candidate(remote(r1_mid, 200, 1))));
+    REQUIRE(alice.handle_write(add_remote_candidate(remote(r2, 100, 2))));
+
+    // Deferred nominations on both components (a Controlled agent only
+    // nominates via the peer's USE-CANDIDATE): r1_hi for component 1 and
+    // r2 -- the overall lowest priority, the natural eviction victim --
+    // for component 2.
+    for (auto [local, peer] : {std::pair{c1_local, r1_hi}, std::pair{c2_local, r2}}) {
+        const auto req = build_check_request(byoio::stun::random_txn_id(), "bob", cfg.local, 100,
+                                             IceRole::Controlling, 7,
+                                             /*use_candidate=*/true, crypto);
+        REQUIRE(req);
+        REQUIRE(alice.handle_read(IceInboundDatagram{local, peer, req.value()}));
+    }
+    REQUIRE(alice.handle_write(start_ice_checks()));
+
+    // Cap 2 of three pairs: {r1_hi (protected), r2 (protected)}.
+    // The v0.8.0 forward scan kept r1_mid instead -- component 1 lost its
+    // best route.
+    Agent::time_type now{};
+    bool saw_r1_hi = false, completed = false;
+    for (int tick = 0; tick < 80 && !completed; ++tick) {
+        now += std::chrono::milliseconds(50);
+        REQUIRE(alice.handle_timeout(now));
+        while (auto out = alice.poll_write()) {
+            auto m = byoio::stun::decode(to_span(out->bytes));
+            REQUIRE(m);
+            if (m.value().cls != MsgClass::Request) continue;
+            saw_r1_hi |= out->to == r1_hi;
+            auto resp =
+                build_check_success_response(m.value().txn_id, out->local, "bob-password", crypto);
+            REQUIRE(resp);
+            REQUIRE(alice.handle_read(IceInboundDatagram{out->local, out->to, resp.value()}));
+        }
+        while (auto ev = alice.poll_event()) {
+            completed |= ev->kind == IceAgentEvent::Kind::Completed;
+        }
+    }
+    CHECK(saw_r1_hi);  // component 1's best unprotected pair survived
+    CHECK(completed);
+}
+
+// P2-2 (v0.8.0 review, self-review follow-up): the default cap (100) takes
+// the same protection path -- a deferred nomination displaces the lowest
+// unprotected pair, not the best.
+TEST_CASE("a deferred nomination displaces the lowest pair at the default cap") {
+    const auto local_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26220);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlled;
+    cfg.retx_policy = RetxPolicy{.rto = std::chrono::milliseconds(50)};
+    Agent alice{cfg};
+    OpenSSLCrypto crypto;
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(local_addr, kComponentRtp))));
+    // 101 remote candidates -> 101 pairs, one over the default cap of 100.
+    // r0 is the highest priority; the deferred nomination lands on r100,
+    // the lowest.
+    const auto remote_addr = [](int i) {
+        return TransportAddress::ipv4({127, 0, 0, 2}, static_cast<std::uint16_t>(26000 + i));
+    };
+    for (int i = 0; i <= 100; ++i) {
+        Candidate c = host_candidate(remote_addr(i), kComponentRtp);
+        c.priority = static_cast<std::uint32_t>(1000 - i);
+        REQUIRE(alice.handle_write(add_remote_candidate(c)));
+    }
+    const auto req = build_check_request(TxnId{}, "bob", cfg.local, 100, IceRole::Controlling, 7,
+                                         /*use_candidate=*/true, crypto);
+    REQUIRE(req);
+    REQUIRE(alice.handle_read(IceInboundDatagram{local_addr, remote_addr(100), req.value()}));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+
+    // The cap must keep {r0 .. r98, r100(protected)}: r99 (the lowest
+    // unprotected) is displaced. If r0 were evicted (the forward-scan
+    // regression), no check would ever go to r0.
+    Agent::time_type now{};
+    bool saw_r0 = false;
+    for (int tick = 0; tick < 40 && !saw_r0; ++tick) {
+        now += std::chrono::milliseconds(50);
+        REQUIRE(alice.handle_timeout(now));
+        while (auto out = alice.poll_write()) {
+            auto m = byoio::stun::decode(to_span(out->bytes));
+            REQUIRE(m);
+            saw_r0 |= m.value().cls == MsgClass::Request && out->to == remote_addr(0);
+        }
+        while (alice.poll_event()) {
+        }
+    }
+    CHECK(saw_r0);
+}
+
 // P3-12 (v0.7.0 review): a lite agent generates no checks (§2.5) and no
 // consent -- an uncompleted lite session must not schedule idle Ta
 // wake-ups.

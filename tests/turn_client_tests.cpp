@@ -618,6 +618,74 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         CHECK(retried);
     }
 
+    // P3-10 (v0.8.0 review, self-review follow-up): the lifetime-bounded
+    // retry must fire while the resource is live under the default policy
+    // for the allocation and the channel binding too (the permission case
+    // is covered above).
+    TEST_CASE("a timed-out allocation retry fires before expiry under the default policy") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;  // kDefaultRetxPolicy
+        allocate_ok(h, 600);
+
+        // The allocation auto-refresh fires at 540 s; let it give up
+        // (~39.5 s more), then the clamped retry must beat the 600 s expiry.
+        h.advance(std::chrono::seconds(540));
+        (void)h.drain_one();
+        for (int i = 0; i < 42; ++i) h.advance(std::chrono::seconds(1));  // t=582
+        bool saw_error = false;
+        while (auto ev = h.poll_event()) {
+            saw_error |= ev->kind == TurnClientEvent::Kind::Error;
+        }
+        REQUIRE(saw_error);
+        while (h.tc.poll_write()) {
+        }  // drain the give-up phase's queued retransmissions
+
+        bool retried = false;
+        for (int i = 0; i < 17 && !retried; ++i) {  // drive to t=599
+            h.advance(std::chrono::seconds(1));
+            while (auto o = h.tc.poll_write()) {
+                auto m = byoio::turn::decode(to_span(o->bytes));
+                REQUIRE(m);
+                retried |= m.value().method == kMethodRefresh;
+            }
+            while (h.tc.poll_event()) {
+            }
+        }
+        CHECK(retried);
+    }
+
+    TEST_CASE("a timed-out channel retry fires before expiry under the default policy") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        allocate_ok(h, 600);
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 7}, 4000);
+        h.send(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, 0x4100));
+        const auto cb = h.drain_one();
+        h.deliver(sign(make_channelbind_success(txn_of(to_span(cb.bytes)))));
+        (void)h.poll_event();  // ChannelBound; binding expires at +600 s
+
+        h.advance(std::chrono::seconds(540));
+        (void)h.drain_one();
+        for (int i = 0; i < 42; ++i) h.advance(std::chrono::seconds(1));  // t=582
+        while (h.tc.poll_event()) {
+        }  // Error (channel rebind give-up)
+        while (h.tc.poll_write()) {
+        }
+
+        bool retried = false;
+        for (int i = 0; i < 17 && !retried; ++i) {
+            h.advance(std::chrono::seconds(1));
+            while (auto o = h.tc.poll_write()) {
+                auto m = byoio::turn::decode(to_span(o->bytes));
+                REQUIRE(m);
+                retried |= m.value().method == kMethodChannelBind;
+            }
+            while (h.tc.poll_event()) {
+            }
+        }
+        CHECK(retried);
+    }
+
     // P3-12 (v0.7.0 review): a timed-out Delete must not arm an allocation
     // refresh -- that silently started extending an allocation the caller
     // asked to close.

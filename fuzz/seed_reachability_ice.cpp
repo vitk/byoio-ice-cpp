@@ -56,6 +56,7 @@ int main(int argc, char** argv) {
     check("Nominated", ev_nominated);
     check("Completed", ev_completed);
     check("role-conflict (487) repair traffic", ev_role_conflict);
+    check("consent requests after completion (RFC 7675)", ev_consent);
     if (failures == 0) std::printf("ice seed reachability: OK (%zu seeds)\n", seeds.size());
     return failures == 0 ? 0 : 1;
 }

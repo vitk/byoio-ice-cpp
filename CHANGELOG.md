@@ -57,6 +57,13 @@ as a dependency").
 
 ### Added
 
+- Self-review follow-ups closing the v0.8.0 review's action-clause test
+  gaps: multi-component and default-cap pair-capping coverage (each
+  component's best unprotected pair provably survives a protected
+  displacement), a consent-reachability assertion in the ICE seed gate
+  (the bootstrap seed now drives past the consent interval; two
+  negative controls), and default-policy maintenance-retry tests for
+  the allocation and the channel binding alongside the permission one.
 - Isolated expiry tests for the TURN permission (Send dropped while
   client ChannelData still forwards, §12's direction-specific rules) and
   channel binding (peer reply falls back to a Data indication, asserted
