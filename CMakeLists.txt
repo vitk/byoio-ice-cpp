@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(byoio_ice_cpp LANGUAGES CXX VERSION 0.11.0)
+project(byoio_ice_cpp LANGUAGES CXX VERSION 0.12.0)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

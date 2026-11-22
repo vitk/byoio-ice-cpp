@@ -8,6 +8,10 @@ as a dependency").
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.12.0] — 2026-11-22
+
 ### Fixed
 
 - **Resource-local resume is outcome-correlated**: maintenance
