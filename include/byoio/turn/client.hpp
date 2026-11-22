@@ -235,12 +235,18 @@ public:
                     }
                     case TurnClientCmd::Kind::CreatePermission: {
                         auto r = start_create_permission(cmd);
-                        if (r && delete_generation_ > 0) perm_resumed_gen_ = delete_generation_ + 1;
+                        if (r && delete_generation_ > 0)
+                            perm_resumed_gen_[permission_key(cmd.peer)] = delete_generation_ + 1;
                         return r;
                     }
                     case TurnClientCmd::Kind::ChannelBind: {
                         auto r = start_channel_bind(cmd);
-                        if (r && delete_generation_ > 0) chan_resumed_gen_ = delete_generation_ + 1;
+                        if (r && delete_generation_ > 0) {
+                            chan_resumed_gen_[cmd.channel] = delete_generation_ + 1;
+                            // The bind also installs the peer's permission
+                            // (§12.2): the explicit action covers it too.
+                            perm_resumed_gen_[permission_key(cmd.peer)] = delete_generation_ + 1;
+                        }
                         return r;
                     }
                     default:
@@ -392,8 +398,14 @@ private:
     // explicitly resumed.
     std::uint64_t delete_generation_ = 0;  // bumped by each Delete
     std::uint64_t alloc_resumed_gen_ = 0;  // 0 = never suspended
-    std::uint64_t perm_resumed_gen_ = 0;
-    std::uint64_t chan_resumed_gen_ = 0;
+    // Resume authorization is per ENTRY, not per kind: permission A's
+    // explicit resume must not re-enable permission B's old pending work
+    // (the v0.12.0 finding). ChannelBind stamps both its channel entry and
+    // its peer's permission -- an explicit application action that
+    // legitimately touches both resources (RFC 8656 §12.2 installs the
+    // permission as part of the bind).
+    std::map<TransportAddress, std::uint64_t> perm_resumed_gen_;
+    std::map<std::uint16_t, std::uint64_t> chan_resumed_gen_;
 
     struct Allocation {
         TransportAddress relayed;
@@ -622,7 +634,14 @@ private:
         // failed delete -- the Error event tells the application, which
         // may re-issue Delete or explicitly resume maintenance; expiry
         // timers stay armed so the resource's state stays truthful.
-        ++delete_generation_;  // every pending outcome becomes ineligible
+        // Each Delete revokes every earlier resume authorization: a
+        // request resumed after a PREVIOUS Delete, still pending when this
+        // one begins, must not re-enable maintenance after this Delete
+        // fails without a fresh application resume (the v0.12.0 finding).
+        ++delete_generation_;
+        alloc_resumed_gen_ = 0;
+        perm_resumed_gen_.clear();
+        chan_resumed_gen_.clear();
         alloc_refresh_at_.reset();
         for (auto& [peer, perm] : permissions_) perm.refresh_at.reset();
         for (auto& [ch, c] : channels_) c.refresh_at.reset();
@@ -1160,10 +1179,14 @@ private:
         return p.armed_generation >= delete_generation_ || alloc_resumed_gen_ > p.armed_generation;
     }
     [[nodiscard]] bool perm_maintenance_eligible(const Pending& p) const {
-        return p.armed_generation >= delete_generation_ || perm_resumed_gen_ > p.armed_generation;
+        if (p.armed_generation >= delete_generation_) return true;
+        auto it = perm_resumed_gen_.find(permission_key(p.peer));
+        return it != perm_resumed_gen_.end() && it->second > p.armed_generation;
     }
     [[nodiscard]] bool chan_maintenance_eligible(const Pending& p) const {
-        return p.armed_generation >= delete_generation_ || chan_resumed_gen_ > p.armed_generation;
+        if (p.armed_generation >= delete_generation_) return true;
+        auto it = chan_resumed_gen_.find(p.channel);
+        return it != chan_resumed_gen_.end() && it->second > p.armed_generation;
     }
 
     void arm_allocation_timers() {

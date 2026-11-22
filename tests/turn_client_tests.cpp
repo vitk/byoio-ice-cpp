@@ -899,6 +899,126 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         CHECK(!any_out);
     }
 
+    // P3-2 (v0.12.0 review): resume authorization is per ENTRY. Permission
+    // A's explicit resume must not re-enable permission B's old pending
+    // work at a different peer address.
+    TEST_CASE("one permission's resume does not re-arm another permission's outcome") {
+        const auto peer_a = TransportAddress::ipv4({203, 0, 113, 20}, 4000);
+        const auto peer_b = TransportAddress::ipv4({203, 0, 113, 21}, 4000);
+        TurnClientTestAccess::set_now(TimePoint{});
+        RetxPolicy rp{};
+        rp.max_total_time = std::chrono::seconds(10);
+        Harness h{rp};
+        allocate_ok(h, 600);
+        // Install both permissions.
+        for (auto peer : {peer_a, peer_b}) {
+            h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+            const auto cp = h.drain_one();
+            h.deliver(sign(make_createperm_success(txn_of(to_span(cp.bytes)))));
+            (void)h.poll_event();
+        }
+        // Old B request armed at t=0 (kept alive by a 438 at t=9).
+        h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer_b));
+        const auto cb = h.drain_one();
+        h.advance(std::chrono::seconds(2));
+        h.send(make_cmd(TurnClientCmd::Kind::Delete));  // armed at 2, dies ~12
+        (void)h.drain_one();
+        h.advance(std::chrono::seconds(7));  // t=9
+        while (h.tc.poll_write()) {
+        }
+        h.deliver(sign(make_error(txn_of(to_span(cb.bytes)), kMethodCreatePermission, 438,
+                                  "Stale Nonce", "example.org", "nonce-6")));
+        (void)h.drain_one();                 // the re-armed B request (dies ~19)
+        h.advance(std::chrono::seconds(4));  // t=13: Delete failed at 12
+        (void)h.poll_event();                // Delete Error
+        // Explicit resume of permission A ONLY.
+        h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer_a));
+        const auto ca = h.drain_one();
+        h.deliver(sign(make_createperm_success(txn_of(to_span(ca.bytes)))));
+        (void)h.poll_event();  // PermissionOk (A's maintenance live)
+        // The old B success arrives at t=13: truthful outcome, no B re-arm.
+        h.deliver(sign(make_createperm_success(txn_of(to_span(cb.bytes)))));
+        (void)h.poll_event();
+        bool b_request = false;
+        for (int i = 0; i < 610; ++i) {
+            h.advance(std::chrono::seconds(1));
+            while (auto o = h.tc.poll_write()) {
+                auto m = byoio::turn::decode(to_span(o->bytes));
+                REQUIRE(m);
+                if (m.value().method == kMethodCreatePermission) {
+                    // Distinguish B from A: the request's XOR-PEER-ADDRESS.
+                    for (const auto& a : m.value().attrs) {
+                        if (a.type == kAttrXorPeerAddress) {
+                            if (const auto* v = std::get_if<XorPeerAddress>(&a.value)) {
+                                b_request |= v->addr.ip == peer_b.ip;
+                            }
+                        }
+                    }
+                }
+            }
+            while (h.tc.poll_event()) {
+            }
+        }
+        CHECK(!b_request);
+    }
+
+    // P3-1 (v0.12.0 review): a SECOND Delete revokes resume    // P3-1 (v0.12.0 review): a SECOND
+    // Delete revokes resume authorizations issued after the first. A request resumed after Delete 1
+    // but still pending when Delete 2 begins must not re-enable maintenance after Delete 2 fails.
+    // One representative kind here (allocation); the per-kind cycles below cover the others.
+    TEST_CASE("a second Delete revokes earlier resume authorizations") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        RetxPolicy rp{};
+        rp.max_total_time = std::chrono::seconds(10);
+        Harness h{rp};
+        allocate_ok(h, 600);
+
+        // Delete 1 fails.
+        h.send(make_cmd(TurnClientCmd::Kind::Delete));
+        (void)h.drain_one();
+        h.advance(std::chrono::seconds(11));
+        (void)h.poll_event();  // Delete Error
+
+        // Accepted resume after Delete 1: the Refresh is issued at t=11
+        // and kept pending past Delete 2's give-up by a 438 reissue.
+        h.send(make_cmd(TurnClientCmd::Kind::Refresh));
+        const auto rf = h.drain_one();  // armed under generation 1
+        h.advance(std::chrono::seconds(2));
+        h.send(make_cmd(TurnClientCmd::Kind::Delete));  // Delete 2, dies ~23
+        (void)h.drain_one();
+        h.advance(std::chrono::seconds(5));  // t=18
+        while (h.tc.poll_write()) {
+        }  // discard queued retransmissions
+        h.deliver(sign(make_error(txn_of(to_span(rf.bytes)), kMethodRefresh, 438, "Stale Nonce",
+                                  "example.org", "nonce-7")));
+        const auto rf2 = h.drain_one();      // re-armed (dies ~28)
+        h.advance(std::chrono::seconds(6));  // t=24: Delete 2 failed at 23
+        (void)h.poll_event();                // Delete Error
+
+        // The old Refresh's success NOW arrives (still pending): its
+        // outcome is reported but its authorization was revoked by
+        // Delete 2 -- no re-arm.
+        h.deliver(sign([&] {
+            TurnMessage m;
+            m.method = kMethodRefresh;
+            m.cls = MsgClass::Success;
+            m.txn_id = txn_of(to_span(rf2.bytes));
+            m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{600}}});
+            return unwrap(byoio::turn::encode(m));
+        }()));
+        (void)h.poll_event();  // AllocationRefreshed (truthful, no re-arm)
+        while (h.tc.poll_write()) {
+        }  // drain the reissue phase's queued retransmissions
+        bool any_out = false;
+        for (int i = 0; i < 610; ++i) {
+            h.advance(std::chrono::seconds(1));
+            while (h.tc.poll_write()) any_out = true;
+            while (h.tc.poll_event()) {
+            }
+        }
+        CHECK(!any_out);
+    }
+
     // P3-1 (v0.11.0 review): a resource's accepted resume must not
     // globally re-enable UNRELATED pending outcomes. The old request is
     // kept alive past the Delete's give-up by a 438 stale-nonce reissue

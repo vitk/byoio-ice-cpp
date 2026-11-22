@@ -69,6 +69,12 @@ byoio::stun::TxnId conflicted_txn{};
 bool conflicted_txn_live = false;
 bool conflicted_pre_completion = false;  // the 487'd request was an ordinary check
 std::uint64_t conflicted_generation = 0;
+// The agent's role observed at 487 delivery: repair is only counted when
+// the agent's CURRENT role differs from it (the agent processed the
+// conflict and switched). A different txn id alone was satisfiable by an
+// unrelated check -- the v0.12.0 false positive (repair=1 with zero
+// actual role changes in the withheld-delivery control).
+IceRole role_at_conflict = IceRole::Controlling;
 
 // Addresses real candidates used (local bases and remote targets), so the
 // feedback loop speaks from places the checklist actually knows about.
@@ -109,8 +115,19 @@ void answer(const IceOutboundDatagram& dg, const std::uint8_t* p, std::size_t n)
     // same generation, repair still live). Consent traffic answers the
     // same txn repeatedly and post-restart checks change generation, so
     // neither counts (the v0.11.0 false positives).
+    if (conflicted_txn_live && conflicted_generation == current_generation &&
+        m.value().txn_id == conflicted_txn) {
+        // The ORIGINAL transaction is being answered (a retransmission we
+        // now answer cooperatively): it succeeded without conflict
+        // processing -- the marker is stale.
+        conflicted_txn_live = false;
+    }
     if (conflicted_txn_live && conflicted_pre_completion &&
-        conflicted_generation == current_generation && m.value().txn_id != conflicted_txn) {
+        conflicted_generation == current_generation && m.value().txn_id != conflicted_txn &&
+        agent.role() != role_at_conflict) {
+        // Causal repair: a different txn (the replacement check) observed
+        // WHILE the agent's role actually changed from what it was at 487
+        // delivery.
         ++ev_role_conflict;
         conflicted_txn_live = false;
     }
@@ -121,6 +138,7 @@ void answer(const IceOutboundDatagram& dg, const std::uint8_t* p, std::size_t n)
             conflicted_txn_live = true;
             conflicted_pre_completion = !generation_completed;
             conflicted_generation = current_generation;
+            role_at_conflict = agent.role();
             (void)agent.handle_read(IceInboundDatagram{dg.local, dg.to, std::move(resp.value())});
         }
         return;

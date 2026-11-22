@@ -405,7 +405,10 @@ public:
         // consent runs after completion.
         // A lite agent generates no checks (§2.5) and no consent, so its
         // Ta pacing deadline is pure idle wake-up; a full agent's pacing
-        // is dead once concluded.
+        // is dead once concluded. A full agent with an EMPTY checklist
+        // still advertises pacing on purpose: the deadline is what wakes
+        // the adapter to drive the triggered check once an inbound
+        // request teaches a peer-reflexive pair (the responder flow).
         if (started_ && !concluded_ && !cfg_.lite) best = next_pace_;
         for (auto& [idx, txn] : active_checks_) {
             auto t = txn.poll_timeout();
@@ -713,8 +716,8 @@ private:
             // Already reported pre-Start: restore the latch, don't replay
             // the Completed event for an unchanged generation.
             concluded_ = true;
-        } else if (!checklist_.pairs().empty()) {
-            maybe_conclude();
+        } else {
+            maybe_conclude();  // empty checklists stay Running (see above)
         }
         return {};
     }
@@ -1101,11 +1104,17 @@ private:
         // agent_failed_ there disabled consent for a session that Start()
         // then completes.
         if (!started_) return;
-        // An empty checklist reports Running (see Checklist::state()), which
-        // is correct while candidates may still arrive but wrong once both
-        // sides are done and nothing was ever paired -- treat that as Failed
-        // too.
-        if (st == ChecklistState::Failed || checklist_.pairs().empty()) {
+        // An empty checklist is peer-reflexive WAITING, never failure:
+        // inbound checks can still teach remote candidates (the responder
+        // flow -- a peer that knows our address needs no signaling on our
+        // side). This is the same policy Start() applies, centralized here
+        // so the outcome cannot depend on whether the peer's first check
+        // or our own timer lands first (the v0.12.0 ordering finding);
+        // latching Failed on empty+done made the receiver terminal before
+        // the peer packet arrived. Failure requires a NON-EMPTY exhausted
+        // checklist. An application wanting a hard deadline on a silent
+        // peer owns that deadline itself.
+        if (st == ChecklistState::Failed) {
             concluded_ = true;
             agent_failed_ = true;
             // Consent is gated on !agent_failed_, so nothing would ever

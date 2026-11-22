@@ -8,7 +8,39 @@ as a dependency").
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **Empty-checklist behavior is order-independent**: `maybe_conclude()`
+  applies the same peer-reflexive-waiting policy as Start — an EMPTY
+  checklist never latches terminal failure (failure requires a non-empty
+  exhausted checklist). A responder whose own advertised pacing deadline
+  fires before the peer's first check arrives used to latch Failed and
+  never complete (pure event-ordering dependence); both orderings now
+  complete (tested). The empty-checklist pacing deadline is kept and its
+  purpose documented (it wakes the adapter to dispatch the triggered
+  check once an inbound request teaches a pair). The trickle
+  end-of-candidates-with-nothing-paired expectation changed accordingly:
+  empty stays Running and the application owns any hard deadline —
+  a deliberate behavior change, replacement coverage included.
+- **Each Delete revokes all earlier resume authorizations**: resume
+  stamps are zeroed when a Delete begins, so a request resumed after a
+  previous Delete but still pending across this one cannot re-enable
+  maintenance after this Delete fails without a fresh application
+  resume (tested with the 438-reissue construction; mutation red).
+- **Resume authorization is per entry, not per kind**: permission and
+  channel resume markers are keyed by peer address / channel number.
+  Permission A's explicit resume no longer re-enables permission B's old
+  pending outcome (cross-entry test asserts B's requests stay silent by
+  XOR-PEER-ADDRESS; mutation red). An accepted ChannelBind stamps both
+  its channel entry and its peer's permission (§12.2 installs it) —
+  documented.
+- **The 487 reachability gate asserts causal repair**: the counter now
+  requires the agent's observed role to differ from the role recorded
+  at 487 delivery (in addition to pre-completion, same-generation and
+  different-transaction conditions), and the marker is cleared when the
+  original transaction is answered instead. The reviewer's
+  withheld-delivery control (marker set, no delivery) fails the gate;
+  the loose different-txn form is shown insufficient alongside.
 
 ## [0.12.0] — 2026-11-22
 

@@ -303,8 +303,17 @@ TEST_SUITE("IceAgent trickle ICE (RFC 8838)") {
         CHECK(mid_events.empty());  // remote side hasn't signaled done yet
 
         (void)agent.handle_write(remote_candidates_done());
+        // v0.12.0 review behavior change: an EMPTY checklist is
+        // peer-reflexive waiting even with both done flags -- inbound
+        // checks can still teach remotes (the responder flow), so this
+        // stays Running and the application owns any hard deadline. The
+        // old expectation here (Failed) was the event-ordering-dependent
+        // terminal latch the review flagged; non-empty exhausted
+        // checklists still fail (covered by the terminal-failure and
+        // failed-pair tests).
         auto final_events = drain_events(agent);
-        REQUIRE(has_kind(final_events, IceAgentEvent::Kind::Failed));
+        CHECK(final_events.empty());
+        CHECK(agent.state() == ChecklistState::Running);
     }
 
     TEST_CASE("a redundant trickled pair is pruned in favor of the higher-priority pair") {
@@ -2409,6 +2418,73 @@ TEST_CASE("an empty checklist at Start stays learnable and later completes") {
 // contract for LITE sessions: no premature Failed, no events, no wake-up
 // (event-driven idle, not a spin) -- inbound traffic remains the only
 // way forward.
+// P2 (v0.12.0 review): the empty-checklist responder must not depend on
+// event ordering. Consuming the receiver's OWN advertised timeout before
+// the peer's first check arrives used to latch terminal Failed (the
+// empty+done branch in maybe_conclude), killing the session before the
+// peer packet could teach a pair. Both orderings must complete.
+TEST_CASE("an empty-checklist receiver survives its own timer before the peer packet") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26250);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26251);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlling;
+    cfg.retx_policy = RetxPolicy{.rto = std::chrono::milliseconds(100)};
+    Agent alice{cfg};
+
+    // Bob: local candidate, no signalled remote -- his checklist is empty
+    // at Start and his pacing deadline is advertised (it is what will
+    // dispatch the triggered check once Alice's first check teaches him).
+    IceAgentConfig bob_cfg;
+    bob_cfg.local = {"bob", "bob-password"};
+    bob_cfg.remote = {"alice", "alice-password"};
+    bob_cfg.role = IceRole::Controlled;
+    bob_cfg.retx_policy = RetxPolicy{.rto = std::chrono::milliseconds(100)};
+    Agent bob{bob_cfg};
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    REQUIRE(bob.handle_write(add_local_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(bob.handle_write(start_ice_checks()));
+    CHECK(bob.checklist().pairs().empty());
+    REQUIRE(bob.poll_timeout().has_value());  // the advertised wake-up
+
+    Agent::time_type now{};
+    // Alice's first check is NOT delivered yet: Bob's own deadline fires
+    // first (the adverse ordering).
+    now += std::chrono::milliseconds(50);
+    (void)bob.handle_timeout(now);
+    CHECK(drain_events(bob).empty());  // no Failed: empty means waiting
+    CHECK(bob.state() == ChecklistState::Running);
+
+    // Now Alice runs; every datagram flows both ways each round. The
+    // agents answer inbound checks themselves (handle_read queues the
+    // success response on the receiver's own poll_write), so pure routing
+    // suffices -- requests teach pairs, responses complete checks.
+    const auto route_all = [&](Agent& from, Agent& to, const TransportAddress& to_base) {
+        while (auto out = from.poll_write()) {
+            to.set_now(now);
+            (void)to.handle_read(IceInboundDatagram{to_base, out->to, out->bytes});
+        }
+    };
+    for (int i = 0; i < 60 && (alice.state() != ChecklistState::Completed ||
+                               bob.state() != ChecklistState::Completed);
+         ++i) {
+        now += std::chrono::milliseconds(50);
+        (void)alice.handle_timeout(now);
+        (void)bob.handle_timeout(now);
+        route_all(alice, bob, bob_addr);
+        route_all(bob, alice, alice_addr);
+        route_all(alice, bob, bob_addr);  // responses queue this round
+        drain_events(alice);
+        drain_events(bob);
+    }
+    CHECK(!has_kind(drain_events(bob), IceAgentEvent::Kind::Failed));
+    CHECK(alice.state() == ChecklistState::Completed);
+    CHECK(bob.state() == ChecklistState::Completed);
+}
+
 TEST_CASE("an empty lite checklist at Start stays Running without a wake-up") {
     const auto lite_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26246);
     IceAgentConfig cfg;
