@@ -8,7 +8,46 @@ as a dependency").
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **Nomination identity is component-aware**: the pre-Start
+  protection/restoration key now carries the component (matching the
+  checklist's own redundancy key), so two components sharing a local
+  base and remote address can no longer have one component's nomination
+  protect or restore the other's pair; the pair cap is enforced outright
+  when every retained pair is protected (the newcomer is dropped, never
+  an overflow).
+- **Admission protects pending nominations**: `admit_pair()` refuses to
+  replace a slot holding a deferred nomination (a higher-priority
+  inbound pair used to evict it and silently erase the pending
+  nomination before Start could snapshot the identity); with no
+  evictable slot the newcomer is rejected — bounded, never a loss.
+- **Delete maintenance suspension is a latch**: a `maintenance_suspended_`
+  flag set by Delete is honored at every re-arm site (sibling
+  Refresh/CreatePermission/ChannelBind successes, give-up retries), so
+  requests straddling the Delete can no longer restart automatic
+  maintenance for an allocation the application asked to close. Resource
+  expiry timestamps stay truthful; outcomes are still reported. Resumed
+  only by an application-issued Allocate/Refresh/CreatePermission/
+  ChannelBind.
+- **Consent reachability is current-generation-aware**: the ICE seed
+  gate's counter resets on restart and counts only requests answered
+  while the current generation is Completed; the bootstrap's consent
+  drive runs after the feedback loop completes the connectivity check.
+  The reviewer's false-positive scenario (restart + bootstrap with
+  consent disabled) now counts zero; the corpus coupling (post-completion
+  487 traffic rides consent requests) is documented in the gate.
+- Documentation: the `peer_is_lite` knob comment describes dual-role
+  single-pair behavior and the both-peers requirement;
+  `terminal_recover`'s comment matches the transaction-owned code; a
+  cap-test comment no longer overstates its coverage.
+
+### Added
+
+- Client-originated ChannelData on an expired channel binding is dropped
+  (isolated: permission and allocation live), completing the
+  direction-specific §11.3/§12 expiry coverage alongside the peer-side
+  fallback test.
 
 ## [0.9.0] — 2026-11-22
 
