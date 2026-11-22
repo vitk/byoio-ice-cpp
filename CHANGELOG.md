@@ -8,6 +8,10 @@ as a dependency").
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.8.0] — 2026-11-22
+
 ### Added
 
 - `IceAgent::set_now(t)` and `CandidateGatherer::set_now(t)`: the composite
