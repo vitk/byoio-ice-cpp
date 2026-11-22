@@ -8,6 +8,10 @@ as a dependency").
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.10.0] — 2026-11-22
+
 ### Fixed
 
 - **Nomination identity is component-aware**: the pre-Start
