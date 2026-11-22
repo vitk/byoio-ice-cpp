@@ -686,6 +686,172 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         CHECK(retried);
     }
 
+    // P2-3 (v0.9.0 review): the Delete suspension is a LATCH, not a one-time
+    // clear. A sibling request straddling the Delete (success or timeout)
+    // used to re-arm maintenance, so after the Delete failed the allocation
+    // silently resumed being extended. All three resource types.
+    TEST_CASE("sibling outcomes during a Delete cannot re-arm maintenance") {
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 9}, 4000);
+        const auto drain_quietly = [](Harness& h) {
+            while (h.tc.poll_event()) {
+            }
+        };
+
+        // (a) ordinary Refresh already pending when the Delete starts; its
+        // success must not re-arm allocation maintenance.
+        {
+            TurnClientTestAccess::set_now(TimePoint{});
+            RetxPolicy rp{};
+            rp.max_total_time = std::chrono::seconds(10);
+            Harness h{rp};
+            allocate_ok(h, 600);
+            h.send(make_cmd(TurnClientCmd::Kind::Refresh));
+            const auto rf = h.drain_one();
+            h.send(make_cmd(TurnClientCmd::Kind::Delete));
+            (void)h.drain_one();
+            h.deliver(sign([&] {
+                TurnMessage m;
+                m.method = kMethodRefresh;
+                m.cls = MsgClass::Success;
+                m.txn_id = txn_of(to_span(rf.bytes));
+                m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{600}}});
+                return unwrap(byoio::turn::encode(m));
+            }()));
+            (void)h.poll_event();                 // AllocationRefreshed (truthful, no re-arm)
+            h.advance(std::chrono::seconds(11));  // Delete times out
+            drain_quietly(h);
+            bool any_out = false;
+            for (int i = 0; i < 610; ++i) {  // through the original deadline
+                h.advance(std::chrono::seconds(1));
+                while (h.tc.poll_write()) any_out = true;
+                drain_quietly(h);
+            }
+            CHECK(!any_out);
+        }
+
+        // (b) CreatePermission success during the Delete.
+        {
+            TurnClientTestAccess::set_now(TimePoint{});
+            RetxPolicy rp{};
+            rp.max_total_time = std::chrono::seconds(10);
+            Harness h{rp};
+            allocate_ok(h, 600);
+            h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+            const auto cp = h.drain_one();
+            h.send(make_cmd(TurnClientCmd::Kind::Delete));
+            (void)h.drain_one();
+            h.deliver(sign(make_createperm_success(txn_of(to_span(cp.bytes)))));
+            (void)h.poll_event();  // PermissionOk (truthful, no refresh_at)
+            h.advance(std::chrono::seconds(11));
+            drain_quietly(h);
+            bool any_out = false;
+            for (int i = 0; i < 610; ++i) {
+                h.advance(std::chrono::seconds(1));
+                while (h.tc.poll_write()) any_out = true;
+                drain_quietly(h);
+            }
+            CHECK(!any_out);
+        }
+
+        // (c) ChannelBind success during the Delete.
+        {
+            TurnClientTestAccess::set_now(TimePoint{});
+            RetxPolicy rp{};
+            rp.max_total_time = std::chrono::seconds(10);
+            Harness h{rp};
+            allocate_ok(h, 600);
+            h.send(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, 0x4100));
+            const auto cb = h.drain_one();
+            h.send(make_cmd(TurnClientCmd::Kind::Delete));
+            (void)h.drain_one();
+            h.deliver(sign(make_channelbind_success(txn_of(to_span(cb.bytes)))));
+            (void)h.poll_event();
+            h.advance(std::chrono::seconds(11));
+            drain_quietly(h);
+            bool any_out = false;
+            for (int i = 0; i < 610; ++i) {
+                h.advance(std::chrono::seconds(1));
+                while (h.tc.poll_write()) any_out = true;
+                drain_quietly(h);
+            }
+            CHECK(!any_out);
+        }
+
+        // (d) timed-out sibling (permission give-up) during the Delete: the
+        // retry re-arm is refused too.
+        {
+            TurnClientTestAccess::set_now(TimePoint{});
+            RetxPolicy rp{};
+            rp.max_total_time = std::chrono::seconds(10);
+            Harness h{rp};
+            allocate_ok(h, 600);
+            h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+            (void)h.drain_one();
+            h.send(make_cmd(TurnClientCmd::Kind::Delete));
+            (void)h.drain_one();
+            h.advance(std::chrono::seconds(11));  // both give up
+            drain_quietly(h);
+            bool any_out = false;
+            for (int i = 0; i < 610; ++i) {
+                h.advance(std::chrono::seconds(1));
+                while (h.tc.poll_write()) any_out = true;
+                drain_quietly(h);
+            }
+            CHECK(!any_out);
+        }
+    }
+
+    // P2-3 (v0.9.0 review): the documented resume path -- an
+    // application-issued request clears the suspension latch.
+    TEST_CASE("an application-issued Refresh resumes suspended maintenance") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        RetxPolicy rp{};
+        rp.max_total_time = std::chrono::seconds(10);
+        Harness h{rp};
+        allocate_ok(h, 600);
+        h.send(make_cmd(TurnClientCmd::Kind::Delete));
+        (void)h.drain_one();
+        h.advance(std::chrono::seconds(11));  // Delete times out
+        (void)h.poll_event();                 // Error: delete failed
+
+        bool any_out = false;
+        for (int i = 0; i < 30 && !any_out; ++i) {
+            h.advance(std::chrono::seconds(1));
+            while (h.tc.poll_write()) any_out = true;
+            while (h.tc.poll_event()) {
+            }
+        }
+        CHECK(!any_out);  // suspension holds
+
+        // The application explicitly resumes maintenance: the Refresh
+        // succeeds and automatic refresh is armed again.
+        h.send(make_cmd(TurnClientCmd::Kind::Refresh));
+        const auto rf = h.drain_one();
+        h.deliver(sign([&] {
+            TurnMessage m;
+            m.method = kMethodRefresh;
+            m.cls = MsgClass::Success;
+            m.txn_id = txn_of(to_span(rf.bytes));
+            m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{600}}});
+            return unwrap(byoio::turn::encode(m));
+        }()));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::AllocationRefreshed);
+        bool resumed = false;
+        for (int i = 0; i < 560 && !resumed; ++i) {  // the new 540 s deadline
+            h.advance(std::chrono::seconds(1));
+            while (auto o = h.tc.poll_write()) {
+                auto m = byoio::turn::decode(to_span(o->bytes));
+                REQUIRE(m);
+                resumed |= m.value().method == kMethodRefresh;
+            }
+            while (h.tc.poll_event()) {
+            }
+        }
+        CHECK(resumed);
+    }
+
     // P3-12 (v0.7.0 review): a timed-out Delete must not arm an allocation
     // refresh -- that silently started extending an allocation the caller
     // asked to close.

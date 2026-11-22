@@ -212,14 +212,18 @@ public:
     result<void, Error> handle_write(TurnClientCmd cmd) {
         switch (cmd.kind) {
             case TurnClientCmd::Kind::Allocate:
+                maintenance_suspended_ = false;  // explicit app action resumes
                 return start_allocate(cmd);
             case TurnClientCmd::Kind::Refresh:
+                maintenance_suspended_ = false;
                 return start_refresh(cmd);
             case TurnClientCmd::Kind::Delete:
                 return start_delete();
             case TurnClientCmd::Kind::CreatePermission:
+                maintenance_suspended_ = false;
                 return start_create_permission(cmd);
             case TurnClientCmd::Kind::ChannelBind:
+                maintenance_suspended_ = false;
                 return start_channel_bind(cmd);
             case TurnClientCmd::Kind::SendTo:
                 return start_send(cmd);
@@ -343,6 +347,18 @@ private:
         Deleting,
         Closed
     } state_{State::Idle};
+
+    // Deletion intent latches maintenance suspension: every re-arm site
+    // (refresh/permission/channel successes, give-up retries) honors it, so
+    // a sibling request landing during -- or straddling -- a Delete cannot
+    // restart automatic maintenance for an allocation the application
+    // asked to close (the one-time timer clear in start_delete alone
+    // missed these; the v0.9.0 review reproduced all variants). Resource
+    // expiry timestamps stay truthful throughout. Resumed only by an
+    // application-issued Allocate/Refresh/CreatePermission/ChannelBind
+    // (which clears the latch at handle_write) -- never by automatic
+    // machinery.
+    bool maintenance_suspended_ = false;
 
     struct Allocation {
         TransportAddress relayed;
@@ -559,13 +575,14 @@ private:
         cmd.lifetime = 0;
         auto& p = arm_pending(m.txn_id, kMethodRefresh, {}, 0, cmd);
         state_ = State::Deleting;
-        // Deletion intent suspends maintenance: a later automatic refresh
-        // would silently extend an allocation the caller asked to close
-        // (the v0.8.0 review caught the original Allocate-armed refresh
-        // still firing at its 540 s deadline after a failed Delete). The
-        // suspension survives a failed delete -- the Error event tells the
-        // application, which may re-issue Delete or re-Allocate; expiry
+        // Deletion intent latches maintenance suspension (see the member
+        // comment): existing timers are cleared AND every later re-arm is
+        // refused, so sibling successes/timeouts straddling the Delete
+        // cannot restart automatic maintenance. The latch survives a
+        // failed delete -- the Error event tells the application, which
+        // may re-issue Delete or explicitly resume maintenance; expiry
         // timers stay armed so the resource's state stays truthful.
+        maintenance_suspended_ = true;
         alloc_refresh_at_.reset();
         for (auto& [peer, perm] : permissions_) perm.refresh_at.reset();
         for (auto& [ch, c] : channels_) c.refresh_at.reset();
@@ -815,7 +832,9 @@ private:
             emit(TurnClientEvent{
                 TurnClientEvent::Kind::AllocationClosed, {}, {}, 0, {}, 0, {}, Error{}});
         } else {
-            arm_allocation_timers();
+            // Sibling Refresh success during a Delete suspension: the
+            // outcome is reported (truthful) but no maintenance re-arm.
+            if (!maintenance_suspended_) arm_allocation_timers();
             emit(TurnClientEvent{TurnClientEvent::Kind::AllocationRefreshed,
                                  alloc_.relayed,
                                  alloc_.srflx,
@@ -832,7 +851,9 @@ private:
         // Permission installed/refreshed: expiry = now + 300s (RFC 8656 §9).
         const auto now = TurnClient::now();
         permissions_[permission_key(p.peer)] =
-            Permission{now + kPermissionRefresh, now + kPermissionLifetime};
+            Permission{maintenance_suspended_ ? std::optional<TimePoint>{}
+                                              : std::optional<TimePoint>{now + kPermissionRefresh},
+                       now + kPermissionLifetime};
         emit(TurnClientEvent{
             TurnClientEvent::Kind::PermissionOk, {}, {}, 0, p.peer, 0, {}, Error{}});
         return {};
@@ -840,10 +861,16 @@ private:
 
     result<void, Error> handle_channel_bind_success(Pending& p, const TurnMessage& /*msg*/) {
         const auto now = TurnClient::now();
-        channels_[p.channel] = Channel{p.peer, now + kChannelRefresh, now + kChannelLifetime};
+        channels_[p.channel] =
+            Channel{p.peer,
+                    maintenance_suspended_ ? std::optional<TimePoint>{}
+                                           : std::optional<TimePoint>{now + kChannelRefresh},
+                    now + kChannelLifetime};
         // ChannelBind also installs/refreshes a permission for the peer (RFC 8656 §12.2).
         permissions_[permission_key(p.peer)] =
-            Permission{now + kPermissionRefresh, now + kPermissionLifetime};
+            Permission{maintenance_suspended_ ? std::optional<TimePoint>{}
+                                              : std::optional<TimePoint>{now + kPermissionRefresh},
+                       now + kPermissionLifetime};
         emit(TurnClientEvent{
             TurnClientEvent::Kind::ChannelBound, {}, {}, 0, p.peer, p.channel, {}, Error{}});
         return {};
@@ -1158,15 +1185,15 @@ private:
         }
     }
 
-    // One method-aware terminal transition, shared by the error-response,
-    // challenge-failure, 300-alternate, reliable-integrity-failure and
-    // timeout paths: a finished Allocate returns to Idle (reusable); any
-    // method's terminal failure while a delete is in flight keeps the
-    // still-live allocation usable (a failed Refresh(0) means the
-    // allocation exists until it expires; §8.2 -- and method-gating that
-    // recovery on Refresh alone wedged the state when some other request
-    // was the one that failed). Wedged states left every later command
-    // rejected.
+    // One transaction-owned terminal transition, shared by the
+    // error-response, challenge-failure, 300-alternate,
+    // reliable-integrity-failure and timeout paths: a finished Allocate
+    // returns to Idle (reusable); the Delete transaction's own terminal
+    // failure (a Refresh with LIFETIME=0) keeps the still-live allocation
+    // usable (§8.2 -- a failed delete means the allocation exists until it
+    // expires). Recovery is keyed to the failing transaction, not global
+    // state: an unrelated sibling's failure must not undo an in-flight
+    // Delete whose later success would then read as an ordinary refresh.
     void terminal_recover(std::uint16_t method, std::optional<std::uint32_t> lifetime) {
         if (method == kMethodAllocate && state_ == State::Allocating) {
             state_ = State::Idle;
@@ -1243,15 +1270,15 @@ private:
                 // re-issue it.
                 const auto now = TurnClient::now();
                 const bool is_delete = method == kMethodRefresh && lifetime == 0;
-                if (method == kMethodRefresh && !is_delete && state_ == State::Allocated &&
-                    alloc_expiry_at_) {
+                if (!maintenance_suspended_ && method == kMethodRefresh && !is_delete &&
+                    state_ == State::Allocated && alloc_expiry_at_) {
                     alloc_refresh_at_ = maintenance_retry_at(now, *alloc_expiry_at_);
-                } else if (method == kMethodCreatePermission) {
+                } else if (!maintenance_suspended_ && method == kMethodCreatePermission) {
                     if (auto pit = permissions_.find(permission_key(peer));
                         pit != permissions_.end() && pit->second.expiry_at) {
                         pit->second.refresh_at = maintenance_retry_at(now, *pit->second.expiry_at);
                     }
-                } else if (method == kMethodChannelBind) {
+                } else if (!maintenance_suspended_ && method == kMethodChannelBind) {
                     if (auto cit = channels_.find(channel);
                         cit != channels_.end() && cit->second.expiry_at) {
                         cit->second.refresh_at = maintenance_retry_at(now, *cit->second.expiry_at);

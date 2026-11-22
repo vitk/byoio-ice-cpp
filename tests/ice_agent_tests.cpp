@@ -1858,9 +1858,11 @@ TEST_CASE("the cap keeps each component's best unprotected pair (multi-component
     }
     REQUIRE(alice.handle_write(start_ice_checks()));
 
-    // Cap 2 of three pairs: {r1_hi (protected), r2 (protected)}.
-    // The v0.8.0 forward scan kept r1_mid instead -- component 1 lost its
-    // best route.
+    // Cap 2 of three pairs: {r1_hi, r2}, both carrying deferred
+    // nominations here. (Ranking of genuinely unprotected routes is
+    // covered by the aliasing-free default-cap test; this one pins the
+    // multi-component restoration.) The v0.8.0 forward scan kept r1_mid
+    // instead -- component 1 lost its best route.
     Agent::time_type now{};
     bool saw_r1_hi = false, completed = false;
     for (int tick = 0; tick < 80 && !completed; ++tick) {
@@ -1882,6 +1884,153 @@ TEST_CASE("the cap keeps each component's best unprotected pair (multi-component
     }
     CHECK(saw_r1_hi);  // component 1's best unprotected pair survived
     CHECK(completed);
+}
+
+// P2-1 (v0.9.0 review): nomination identity is component-aware. Two
+// components can share a local base and a remote address (the checklist's
+// redundancy key includes the component); an address-only identity
+// protected/restored the wrong component's pair.
+TEST_CASE("a nomination restores onto its own component when addresses alias") {
+    const auto base = TransportAddress::ipv4({127, 0, 0, 1}, 26230);
+    const auto peer = TransportAddress::ipv4({127, 0, 0, 1}, 26231);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlled;
+    cfg.lite = true;
+    cfg.components = {1, 2};
+    Agent lite{cfg};
+    OpenSSLCrypto crypto;
+    // Same base and same peer for both components; component 2's candidates
+    // get HIGHER priorities so the rebuilt checklist sorts its pair first
+    // (where an address-only restore loop would land).
+    auto local = host_candidate(base, 1);
+    auto local2 = host_candidate(base, 2);
+    local2.priority += 1000;
+    auto remote = host_candidate(peer, 1);
+    auto remote2 = host_candidate(peer, 2);
+    remote2.priority += 1000;
+    REQUIRE(lite.handle_write(add_local_candidate(local)));
+    REQUIRE(lite.handle_write(add_local_candidate(local2)));
+    REQUIRE(lite.handle_write(add_remote_candidate(remote)));
+    REQUIRE(lite.handle_write(add_remote_candidate(remote2)));
+
+    // The inbound datagram's `local` is just an address: the nomination
+    // lands on the FIRST matching pair, component 1's.
+    const auto req = build_check_request(TxnId{}, "bob", cfg.local, 100, IceRole::Controlling, 7,
+                                         /*use_candidate=*/true, crypto);
+    REQUIRE(req);
+    REQUIRE(lite.handle_read(IceInboundDatagram{base, peer, req.value()}));
+    const auto pre = drain_events(lite);
+    REQUIRE(has_kind(pre, IceAgentEvent::Kind::Nominated));
+    REQUIRE(pre.back().component == 1);
+
+    REQUIRE(lite.handle_write(start_ice_checks()));
+    // Restoration must nominate ONLY component 1's pair even though
+    // component 2's (address-aliased, higher-priority) pair now sorts
+    // first. Component 2 stays unnominated: the session is Running.
+    bool comp1_nominated = false, comp2_nominated = false;
+    for (std::size_t i = 0; i < lite.checklist().pairs().size(); ++i) {
+        const auto& p = lite.checklist().pair(i);
+        if (p.local.component == 1) comp1_nominated = p.nominated;
+        if (p.local.component == 2) comp2_nominated = p.nominated;
+    }
+    CHECK(comp1_nominated);
+    CHECK(!comp2_nominated);
+    CHECK(drain_events(lite).empty());  // no replayed lifecycle events
+    CHECK(lite.state() == ChecklistState::Running);
+}
+
+// P2-2 (v0.9.0 review): admission protects a pair holding a pending
+// (deferred) nomination. A higher-priority inbound pair used to replace its
+// slot and erase the pending nomination before Start() could snapshot the
+// identity -- a loss the Start-time protection cannot recover.
+TEST_CASE("admission does not evict a pair holding a deferred nomination") {
+    const auto local_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26234);
+    const auto r_lo = TransportAddress::ipv4({127, 0, 0, 1}, 26235);
+    const auto r_hi = TransportAddress::ipv4({127, 0, 0, 1}, 26236);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlled;
+    cfg.max_candidate_pairs = 1;
+    cfg.retx_policy = RetxPolicy{.rto = std::chrono::milliseconds(50)};
+    Agent alice{cfg};
+    OpenSSLCrypto crypto;
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(local_addr, kComponentRtp))));
+
+    // USE-CANDIDATE on the lower-priority remote: creates the pair (cap 1)
+    // and holds a deferred nomination on it.
+    auto req = build_check_request(TxnId{}, "bob", cfg.local, 100, IceRole::Controlling, 7,
+                                   /*use_candidate=*/true, crypto);
+    REQUIRE(req);
+    REQUIRE(alice.handle_read(IceInboundDatagram{local_addr, r_lo, req.value()}));
+
+    // A higher-priority ordinary inbound check for a different remote would
+    // replace the slot under the old admission rules, erasing the pending
+    // nomination. It must be rejected instead (bounded, no silent loss).
+    auto higher = build_check_request(TxnId{}, "bob", cfg.local, 9000, IceRole::Controlling, 7,
+                                      /*use_candidate=*/false, crypto);
+    REQUIRE(higher);
+    REQUIRE(alice.handle_read(IceInboundDatagram{local_addr, r_hi, higher.value()}));
+
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    Agent::time_type now{};
+    bool saw_lo_check = false, nominated_lo = false;
+    for (int tick = 0; tick < 60 && !nominated_lo; ++tick) {
+        now += std::chrono::milliseconds(50);
+        REQUIRE(alice.handle_timeout(now));
+        while (auto out = alice.poll_write()) {
+            auto m = byoio::stun::decode(to_span(out->bytes));
+            REQUIRE(m);
+            if (m.value().cls != MsgClass::Request) continue;
+            saw_lo_check |= out->to == r_lo;
+            auto resp =
+                build_check_success_response(m.value().txn_id, out->local, "bob-password", crypto);
+            REQUIRE(resp);
+            REQUIRE(alice.handle_read(IceInboundDatagram{out->local, out->to, resp.value()}));
+        }
+        while (auto ev = alice.poll_event()) {
+            nominated_lo |= ev->kind == IceAgentEvent::Kind::Nominated && ev->remote == r_lo;
+        }
+    }
+    CHECK(saw_lo_check);    // the nominated pair survived admission
+    REQUIRE(nominated_lo);  // its deferred nomination completed
+    CHECK(alice.state() == ChecklistState::Completed);
+}
+
+// P2-1 (v0.9.0 review): the cap holds even when every retained pair would
+// be protected -- address-aliased nominations across components could push
+// the protected set past the bound, which the old loop appended past.
+TEST_CASE("the pair cap holds when every retained pair is protected") {
+    const auto base = TransportAddress::ipv4({127, 0, 0, 1}, 26232);
+    const auto peer = TransportAddress::ipv4({127, 0, 0, 1}, 26233);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlled;
+    cfg.lite = true;
+    cfg.max_candidate_pairs = 1;
+    cfg.components = {1, 2};
+    Agent lite{cfg};
+    OpenSSLCrypto crypto;
+    // Two components whose pairs alias on (base, peer): an address-only
+    // identity protects BOTH, overflowing the cap of 1.
+    REQUIRE(lite.handle_write(add_local_candidate(host_candidate(base, 1))));
+    REQUIRE(lite.handle_write(add_local_candidate(host_candidate(base, 2))));
+    REQUIRE(lite.handle_write(add_remote_candidate(host_candidate(peer, 1))));
+    REQUIRE(lite.handle_write(add_remote_candidate(host_candidate(peer, 2))));
+    const auto req = build_check_request(TxnId{}, "bob", cfg.local, 100, IceRole::Controlling, 7,
+                                         /*use_candidate=*/true, crypto);
+    REQUIRE(req);
+    REQUIRE(lite.handle_read(IceInboundDatagram{base, peer, req.value()}));
+    (void)drain_events(lite);
+
+    REQUIRE(lite.handle_write(start_ice_checks()));
+    // The component-aware identity protects one pair; the cap of 1 holds
+    // (an aliased identity would have appended the second past the bound).
+    CHECK(lite.checklist().pairs().size() <= 1);
+    CHECK(drain_events(lite).empty());
 }
 
 // P2-2 (v0.8.0 review, self-review follow-up): the default cap (100) takes

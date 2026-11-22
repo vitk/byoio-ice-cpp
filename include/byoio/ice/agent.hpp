@@ -79,10 +79,13 @@ struct IceAgentConfig {
     // an accepted USE-CANDIDATE. See README.md.
     bool lite = false;
     // RFC 8445 §6.2 (both-lite): the application's assertion that the peer
-    // is also a lite implementation. With lite + peer_is_lite, the agent
-    // takes the Controlling role and selects the pair from the candidate
-    // exchange at Start(), concluding with no STUN exchanged. `lite` alone
-    // always means Controlled — the standard lite-server-versus-full-peer
+    // is also a lite implementation, to be set on BOTH peers. With lite +
+    // peer_is_lite, each side selects from the candidate exchange at
+    // Start() and concludes with no STUN exchanged (both roles when every
+    // component has one pair; only the Controlling side for multiple
+    // pairs, per the documented §8.2 limitation); an explicitly configured
+    // role is preserved. `lite` alone always means Controlled — the
+    // standard lite-server-versus-full-peer
     // setup (the v0.6.0 reading, where lite + role=Controlling implied
     // both-lite, broke that default: the default role is Controlling, so a
     // bare cfg.lite = true self-concluded with no STUN and could starve
@@ -470,8 +473,16 @@ private:
             const auto& p = checklist_.pair(i);
             if (p.state != CandidatePairState::Waiting && p.state != CandidatePairState::Frozen)
                 continue;
-            if (checked_pairs_.count(i) || active_checks_.count(i) || nominating_.count(i))
+            // A pair holding a pending (deferred) nomination is as
+            // protected as an in-flight one: admission used to evict it
+            // and erase the pending nomination before Start() could
+            // snapshot the identity (the v0.9.0 review's admission-path
+            // finding). With no evictable slot the newcomer is rejected --
+            // bounded, never a silent nomination loss.
+            if (checked_pairs_.count(i) || active_checks_.count(i) || nominating_.count(i) ||
+                pending_nomination_.count(i)) {
                 continue;
+            }
             if (!lowest || p.priority < checklist_.pair(*lowest).priority) lowest = i;
         }
         if (!lowest || checklist_.pair(*lowest).priority >= pair.priority) return std::nullopt;
@@ -497,29 +508,34 @@ private:
         }
         // A USE-CANDIDATE accepted before Start() must survive the rebuild:
         // snapshot the affected pairs by identity (local base + remote
-        // address -- two local candidates can reach one remote peer, so the
-        // remote address alone is ambiguous) and re-apply them to the
-        // re-sorted checklist. Indices are meaningless across initialize(),
-        // and so is any concluded/nominated state computed against the old
-        // ordering. Deferred nominations (full agent, pair not yet
-        // Succeeded) and accepted ones (lite §7.3.2, nominated directly)
-        // are handled separately: the latter restore bookkeeping WITHOUT
-        // replaying Nominated/Completed the consumer already saw.
+        // address + component -- the checklist's own redundancy key: two
+        // components can share a local base and a remote address, so an
+        // address-only identity aliases across components and can protect
+        // or restore the wrong pair) and re-apply them to the re-sorted
+        // checklist. Indices are meaningless across initialize(), and so is
+        // any concluded/nominated state computed against the old ordering.
+        // Deferred nominations (full agent, pair not yet Succeeded) and
+        // accepted ones (lite §7.3.2, nominated directly) are handled
+        // separately: the latter restore bookkeeping WITHOUT replaying
+        // Nominated/Completed the consumer already saw.
         struct NomIdentity {
             TransportAddress local_base;
             TransportAddress remote;
+            std::uint16_t component;
         };
         std::vector<NomIdentity> deferred_noms;
         std::vector<NomIdentity> accepted_noms;
         deferred_noms.reserve(pending_nomination_.size());
         accepted_noms.reserve(nominated_pair_.size());
         for (const auto idx : pending_nomination_) {
-            deferred_noms.push_back(
-                {checklist_.pair(idx).local.base, checklist_.pair(idx).remote.address});
+            deferred_noms.push_back({checklist_.pair(idx).local.base,
+                                     checklist_.pair(idx).remote.address,
+                                     checklist_.pair(idx).local.component});
         }
         for (const auto& [component, idx] : nominated_pair_) {
-            accepted_noms.push_back(
-                {checklist_.pair(idx).local.base, checklist_.pair(idx).remote.address});
+            accepted_noms.push_back({checklist_.pair(idx).local.base,
+                                     checklist_.pair(idx).remote.address,
+                                     checklist_.pair(idx).local.component});
         }
         const bool was_concluded = concluded_;  // pre-Start lite acceptance
         // Protection-aware pair cap: bounded_pairs() keeps only the
@@ -536,10 +552,16 @@ private:
         auto pairs = prune_pairs(form_pairs(local_candidates_, remote_candidates_, role_));
         const auto is_protected = [&](const CandidatePair& p) {
             for (const auto& n : accepted_noms) {
-                if (p.local.base == n.local_base && p.remote.address == n.remote) return true;
+                if (p.local.component == n.component && p.local.base == n.local_base &&
+                    p.remote.address == n.remote) {
+                    return true;
+                }
             }
             for (const auto& n : deferred_noms) {
-                if (p.local.base == n.local_base && p.remote.address == n.remote) return true;
+                if (p.local.component == n.component && p.local.base == n.local_base &&
+                    p.remote.address == n.remote) {
+                    return true;
+                }
             }
             return false;
         };
@@ -551,18 +573,22 @@ private:
             std::vector<CandidatePair> kept;
             kept.reserve(cfg_.max_candidate_pairs);
             for (auto& p : pairs) {
-                if (kept.size() < cfg_.max_candidate_pairs || is_protected(p)) {
-                    if (kept.size() >= cfg_.max_candidate_pairs) {
-                        // Displace the lowest-priority unprotected entry:
-                        // `kept` inherits the descending sort, so the last
-                        // unprotected element is the minimum.
-                        auto vit =
-                            std::find_if(kept.rbegin(), kept.rend(),
-                                         [&](const CandidatePair& k) { return !is_protected(k); });
-                        if (vit != kept.rend()) kept.erase(vit.base() - 1);
-                    }
-                    kept.push_back(std::move(p));
+                if (kept.size() >= cfg_.max_candidate_pairs && !is_protected(p)) continue;
+                if (kept.size() >= cfg_.max_candidate_pairs) {
+                    // Displace the lowest-priority unprotected entry:
+                    // `kept` inherits the descending sort, so the last
+                    // unprotected element is the minimum. When every kept
+                    // entry is protected the bound wins outright: the
+                    // newcomer is dropped rather than appending past the
+                    // cap (address-aliased nominations across components
+                    // can otherwise overflow it).
+                    auto vit =
+                        std::find_if(kept.rbegin(), kept.rend(),
+                                     [&](const CandidatePair& k) { return !is_protected(k); });
+                    if (vit == kept.rend()) continue;
+                    kept.erase(vit.base() - 1);
                 }
+                kept.push_back(std::move(p));
             }
             pairs = std::move(kept);
         }
@@ -583,8 +609,8 @@ private:
         for (const auto& n : deferred_noms) {
             for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
                 const CandidatePair& p = checklist_.pair(i);
-                if (p.local.base == n.local_base && p.remote.address == n.remote &&
-                    pending_nomination_.count(i) == 0) {
+                if (p.local.component == n.component && p.local.base == n.local_base &&
+                    p.remote.address == n.remote && pending_nomination_.count(i) == 0) {
                     pending_nomination_.insert(i);
                     break;
                 }
@@ -593,7 +619,10 @@ private:
         for (const auto& n : accepted_noms) {
             for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
                 CandidatePair& p = checklist_.pair(i);
-                if (p.local.base != n.local_base || p.remote.address != n.remote) continue;
+                if (p.local.component != n.component || p.local.base != n.local_base ||
+                    p.remote.address != n.remote) {
+                    continue;
+                }
                 p.state = CandidatePairState::Succeeded;
                 if (!p.nominated) {
                     p.nominated = true;

@@ -52,8 +52,10 @@ IceCredentials them{"fuzz", "fuzz-password"};
 unsigned ev_nominated = 0, ev_completed = 0, ev_failed = 0, ev_checks_answered = 0,
          ev_role_conflict = 0, ev_consent = 0;
 // RFC 7675 consent checks are the only Requests a completed full agent
-// still emits; the feedback loop counts them once completion has been seen.
-bool ever_completed = false;
+// still emits; the feedback loop counts them only while the CURRENT
+// generation is Completed (a restart resets it -- counting post-restart
+// ordinary checks as consent was the v0.9.0 false positive).
+bool generation_completed = false;
 
 // Addresses real candidates used (local bases and remote targets), so the
 // feedback loop speaks from places the checklist actually knows about.
@@ -84,7 +86,7 @@ void answer(const IceOutboundDatagram& dg, const std::uint8_t* p, std::size_t n)
     const auto bits = p[0 % n];
     if (bits % 3u == 2u) return;  // silence: exercise the retransmit path
     ++ev_checks_answered;
-    if (ever_completed) ++ev_consent;
+    if (generation_completed) ++ev_consent;
     if (bits % 3u == 1u) {
         ++ev_role_conflict;
         auto resp = build_role_conflict_response(m.value().txn_id, me.pwd, crypto);
@@ -127,6 +129,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 
     static FuzzAgent::time_type fuzz_now{};  // virtual clock for the timeout drive
     static bool started = false;
+    bool did_bootstrap = false;  // case 7: consent drive runs post-feedback
     if (!started) {
         started = true;
         (void)agent.handle_write(IceAgentCmd{IceAgentCmd::Kind::Start});
@@ -202,6 +205,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             if (agent.handle_write(std::move(restart_cmd))) {
                 me = IceCredentials{"pr2", "pr2-p"};
                 them = IceCredentials{"fz2", "fz2-p"};
+                generation_completed = false;  // new generation: no consent yet
             }
             break;
         }
@@ -233,8 +237,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             (void)agent.handle_write(IceAgentCmd{IceAgentCmd::Kind::Start});
             fuzz_now += std::chrono::milliseconds(50);
             (void)agent.handle_timeout(fuzz_now);  // first check; answered below
-            fuzz_now += std::chrono::seconds(8);   // past the 5 s consent interval
-            (void)agent.handle_timeout(fuzz_now);
+            did_bootstrap = true;
             break;
         }
     }
@@ -250,13 +253,25 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
                 break;
             case IceAgentEvent::Kind::Completed:
                 ++ev_completed;
-                ever_completed = true;
+                generation_completed = true;
                 break;
             case IceAgentEvent::Kind::Failed:
                 ++ev_failed;
                 break;
             default:
                 break;
+        }
+    }
+    // The bootstrap's consent drive runs only AFTER the feedback loop has
+    // completed the connectivity check (driving it before left the consent
+    // interval unwatched and the counter fed on post-restart ordinary
+    // checks -- the v0.9.0 false positive).
+    if (did_bootstrap) {
+        did_bootstrap = false;
+        fuzz_now += std::chrono::seconds(8);  // past the 5 s consent interval
+        (void)agent.handle_timeout(fuzz_now);
+        while (auto dg = agent.poll_write()) answer(*dg, payload, n);
+        while (agent.poll_event()) {
         }
     }
     return 0;

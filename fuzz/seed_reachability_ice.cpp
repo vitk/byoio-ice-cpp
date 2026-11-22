@@ -55,8 +55,13 @@ int main(int argc, char** argv) {
     check("an answered connectivity check", ev_checks_answered);
     check("Nominated", ev_nominated);
     check("Completed", ev_completed);
+    // Note the coupling: after completion, consent checks are the only
+    // requests this corpus still answers, so disabling consent starves the
+    // 487 assertion too (both fail together -- a dependency, not a false
+    // positive; the consent assertion itself fails under consent-off,
+    // which is the signal the v0.9.0 false positive lacked).
     check("role-conflict (487) repair traffic", ev_role_conflict);
-    check("consent requests after completion (RFC 7675)", ev_consent);
+    check("consent requests after completion (RFC 7675, current generation only)", ev_consent);
     if (failures == 0) std::printf("ice seed reachability: OK (%zu seeds)\n", seeds.size());
     return failures == 0 ? 0 : 1;
 }

@@ -2338,6 +2338,51 @@ TEST_CASE("an expired permission alone drops Send but keeps channel forwarding")
     CHECK(!h.try_write().has_value());
 }
 
+// P3-5 (v0.9.0 review): the channel-isolation test covers the peer-side
+// Data-indication fallback; the client-originated direction follows §12's
+// own rules (a channel binding alone authorizes client->peer ChannelData)
+// and is exercised separately here.
+TEST_CASE("an expired channel binding drops client-originated ChannelData") {
+    TestAccess::set_now(TimePoint{});
+    Harness h;
+    complete_allocate(h, client, relayed);
+
+    h.agent.set_now(TimePoint{} + std::chrono::seconds(150));
+    TxnId cp{};
+    cp[0] = std::byte{0xD1};
+    h.deliver(client, make_create_permission(cp, peer));
+    (void)h.drain_one();
+    TxnId cb{};
+    cb[0] = std::byte{0xD2};
+    h.deliver(client, make_channel_bind(cb, 0x4102, peer));  // binding: 750
+    (void)h.drain_one();
+    // Refresh while the allocation (600 s from t=0) is still live, with a
+    // longer lifetime so it outlives the binding (150 + 1200 = 1350).
+    TxnId rf{};
+    rf[0] = std::byte{0xD3};
+    h.deliver(client, make_refresh(rf, 1200));
+    (void)h.drain_one();
+    h.actions.clear();
+    while (h.try_write()) {
+    }
+
+    // At 700: re-permission (live to 1000), so at 800 the channel binding
+    // (750) is the ONLY expired resource (allocation 1150, permission
+    // 1000).
+    h.agent.set_now(TimePoint{} + std::chrono::seconds(700));
+    TxnId cp2{};
+    cp2[0] = std::byte{0xD4};
+    h.deliver(client, make_create_permission(cp2, peer));
+    (void)h.drain_one();
+    h.actions.clear();
+    while (h.try_write()) {
+    }
+
+    h.agent.set_now(TimePoint{} + std::chrono::seconds(800));
+    h.deliver(client, make_channel_data_msg(0x4102, from_hex("05")));
+    CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);
+}
+
 TEST_CASE("an expired channel binding alone falls back to the permission") {
     TestAccess::set_now(TimePoint{});
     Harness h;
