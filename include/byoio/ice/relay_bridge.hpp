@@ -49,7 +49,10 @@ public:
     // Classify one agent outbound datagram. Direct datagrams (host/srflx
     // bases) pass through; relay-local ones become a TURN SendTo command
     // for the owned TurnClient.
-    [[nodiscard]] bool is_relayed(const IceOutboundDatagram& dg) const noexcept {
+    // Not noexcept-declared: TransportAddress's operator== is not marked
+    // noexcept, and declaring this noexcept trips bugprone-exception-escape
+    // for the (theoretical) throwing comparison.
+    [[nodiscard]] bool is_relayed(const IceOutboundDatagram& dg) const {
         return dg.local == relay_;
     }
 

@@ -461,6 +461,7 @@ private:
         // snapshot the nominating peers by address and re-apply them to the
         // re-sorted checklist (indices are meaningless across initialize()).
         std::vector<TransportAddress> pending_nom_peers;
+        pending_nom_peers.reserve(pending_nomination_.size());
         for (const auto idx : pending_nomination_) {
             pending_nom_peers.push_back(checklist_.pair(idx).remote.address);
         }
