@@ -8,6 +8,10 @@ as a dependency").
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.13.0] — 2026-11-22
+
 ### Fixed
 
 - **Empty-checklist behavior is order-independent**: `maybe_conclude()`
