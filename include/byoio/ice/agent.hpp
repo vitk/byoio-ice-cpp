@@ -631,15 +631,6 @@ private:
                 break;
             }
         }
-        if (!accepted_noms.empty()) {
-            if (was_concluded && checklist_.state(cfg_.components) == ChecklistState::Completed) {
-                // Already reported pre-Start: restore the latch, don't
-                // replay the Completed event for an unchanged generation.
-                concluded_ = true;
-            } else {
-                maybe_conclude();
-            }
-        }
         started_ = true;
         paced_ = false;
         if (cfg_.lite && cfg_.peer_is_lite && cfg_.trickle) {
@@ -700,6 +691,22 @@ private:
             // are trivially "done" -- preserves M8's one-shot behavior.
             local_done_ = true;
             remote_done_ = true;
+        }
+        // Conclusion runs only after Start has finalized every flag and the
+        // restored nominations: running it earlier let a restored
+        // insufficient checklist (e.g. a capped two-component lite session
+        // with one component's pair evicted) leave state() == Failed with
+        // no Failed event and -- for a lite agent, which has no pacing
+        // timer -- no later drive to run maybe_conclude() again (the
+        // v0.10.0 review's silent-Failed finding).
+        if (!accepted_noms.empty()) {
+            if (was_concluded && checklist_.state(cfg_.components) == ChecklistState::Completed) {
+                // Already reported pre-Start: restore the latch, don't
+                // replay the Completed event for an unchanged generation.
+                concluded_ = true;
+            } else {
+                maybe_conclude();
+            }
         }
         return {};
     }

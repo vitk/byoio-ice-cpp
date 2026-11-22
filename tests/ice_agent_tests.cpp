@@ -2030,7 +2030,14 @@ TEST_CASE("the pair cap holds when every retained pair is protected") {
     // The component-aware identity protects one pair; the cap of 1 holds
     // (an aliased identity would have appended the second past the bound).
     CHECK(lite.checklist().pairs().size() <= 1);
-    CHECK(drain_events(lite).empty());
+    // The restored single nomination cannot satisfy both components: the
+    // session must terminate LOUDLY -- a Failed event at Start, not a
+    // silent Running/Failed state with no event and (for a lite agent,
+    // which has no pacing timer) no later drive to conclude (the v0.10.0
+    // review's silent-Failed finding).
+    CHECK(has_kind(drain_events(lite), IceAgentEvent::Kind::Failed));
+    CHECK(lite.state() == ChecklistState::Failed);
+    CHECK(!lite.poll_timeout().has_value());  // terminal: no timers either
 }
 
 // P2-2 (v0.8.0 review, self-review follow-up): the default cap (100) takes

@@ -56,6 +56,9 @@ unsigned ev_nominated = 0, ev_completed = 0, ev_failed = 0, ev_checks_answered =
 // generation is Completed (a restart resets it -- counting post-restart
 // ordinary checks as consent was the v0.9.0 false positive).
 bool generation_completed = false;
+// Set when a 487 response has actually been delivered to the agent; the
+// next request the agent emits is counted as role-repair processing.
+bool saw_487_delivered = false;
 
 // Addresses real candidates used (local bases and remote targets), so the
 // feedback loop speaks from places the checklist actually knows about.
@@ -87,10 +90,18 @@ void answer(const IceOutboundDatagram& dg, const std::uint8_t* p, std::size_t n)
     if (bits % 3u == 2u) return;  // silence: exercise the retransmit path
     ++ev_checks_answered;
     if (generation_completed) ++ev_consent;
-    if (bits % 3u == 1u) {
+    // Role-repair PROCESSING, not response generation: a 487 was delivered
+    // and the agent dispatched a follow-up request (the replacement check).
+    // Counting only responses proved nothing -- withholding every 487
+    // still passed the gate (v0.10.0 finding 5).
+    if (saw_487_delivered) {
         ++ev_role_conflict;
+        saw_487_delivered = false;
+    }
+    if (bits % 3u == 1u) {
         auto resp = build_role_conflict_response(m.value().txn_id, me.pwd, crypto);
         if (resp) {
+            saw_487_delivered = true;
             (void)agent.handle_read(IceInboundDatagram{dg.local, dg.to, std::move(resp.value())});
         }
         return;

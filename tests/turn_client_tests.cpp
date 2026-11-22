@@ -801,6 +801,157 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         }
     }
 
+    // P2-1 (v0.10.0 review): expiry bookkeeping is truthful even while
+    // maintenance is suspended. A sibling Refresh's grant used to leave the
+    // allocation's expiry at its pre-Delete value -- the client then closed
+    // a live allocation early (short grant) or stayed Allocated past its
+    // real deadline (long grant) after the Delete failed.
+    TEST_CASE("a suspended Refresh success still updates allocation expiry") {
+        const auto run = [](std::uint32_t grant, std::chrono::seconds drive_past,
+                            bool expect_closed) {
+            TurnClientTestAccess::set_now(TimePoint{});
+            RetxPolicy rp{};
+            rp.max_total_time = std::chrono::seconds(10);
+            Harness h{rp};
+            allocate_ok(h, 600);  // original expiry at t=600
+
+            // Ordinary Refresh and Delete at t=10; the grant lands at t=10
+            // (expiry should become 10 + grant).
+            h.advance(std::chrono::seconds(10));
+            h.send(make_cmd(TurnClientCmd::Kind::Refresh));
+            const auto rf = h.drain_one();
+            h.send(make_cmd(TurnClientCmd::Kind::Delete));
+            (void)h.drain_one();
+            h.deliver(sign([&] {
+                TurnMessage m;
+                m.method = kMethodRefresh;
+                m.cls = MsgClass::Success;
+                m.txn_id = txn_of(to_span(rf.bytes));
+                m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{grant}}});
+                return unwrap(byoio::turn::encode(m));
+            }()));
+            (void)h.poll_event();                // AllocationRefreshed
+            h.advance(std::chrono::seconds(1));  // Delete fails at t=11
+            (void)h.poll_event();
+
+            // Drive past the GRANT's deadline but before the original 600 s
+            // (short grant) or past both (long grant): closure must follow
+            // the truthful expiry, not the stale one.
+            for (int i = 0; i < drive_past.count(); ++i) {
+                h.advance(std::chrono::seconds(1));
+                while (h.tc.poll_write()) {
+                }
+                while (h.tc.poll_event()) {
+                }
+            }
+            CHECK(h.tc.closed() == expect_closed);
+        };
+
+        // Short grant (70 s): closed at the truthful deadline, not held to 600.
+        run(60, std::chrono::seconds(70), true);
+        // Long grant (1010 s): still live at 600 (the stale deadline)...
+        // drive to just before 1010.
+        run(1000, std::chrono::seconds(580), false);
+    }
+
+    // P3-2 (v0.10.0 review): a REJECTED application command must not resume
+    // maintenance -- only an accepted operation changes policy.
+    TEST_CASE("a rejected command does not resume suspended maintenance") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        RetxPolicy rp{};
+        rp.max_total_time = std::chrono::seconds(10);
+        Harness h{rp};
+        allocate_ok(h, 600);
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 11}, 4000);
+        h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+        const auto cp = h.drain_one();
+        h.send(make_cmd(TurnClientCmd::Kind::Delete));
+        (void)h.drain_one();
+
+        // Allocate while Deleting: rejected (invalid state), no request sent.
+        const auto rej = h.tc.handle_write(make_cmd(TurnClientCmd::Kind::Allocate));
+        CHECK(!rej);
+        CHECK(!h.tc.poll_write().has_value());
+
+        // The pending permission succeeds; the Delete then fails. The
+        // rejected Allocate must not have cleared the latch: no automatic
+        // permission maintenance may follow.
+        h.deliver(sign(make_createperm_success(txn_of(to_span(cp.bytes)))));
+        (void)h.poll_event();  // PermissionOk
+        h.advance(std::chrono::seconds(11));
+        (void)h.poll_event();  // Delete Error
+        bool any_out = false;
+        for (int i = 0; i < 610; ++i) {
+            h.advance(std::chrono::seconds(1));
+            while (h.tc.poll_write()) any_out = true;
+            while (h.tc.poll_event()) {
+            }
+        }
+        CHECK(!any_out);
+    }
+
+    // P3-3 (v0.10.0 review): resume is resource-local. After a failed
+    // Delete, an accepted explicit Refresh restores ALLOCATION maintenance
+    // only -- the still-live permission's cleared refresh timer is NOT
+    // resurrected and needs its own explicit command.
+    TEST_CASE("explicit resume is resource-local after a failed Delete") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        RetxPolicy rp{};
+        rp.max_total_time = std::chrono::seconds(10);
+        Harness h{rp};
+        allocate_ok(h, 600);
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 12}, 4000);
+        h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+        const auto cp = h.drain_one();
+        h.deliver(sign(make_createperm_success(txn_of(to_span(cp.bytes)))));
+        (void)h.poll_event();  // PermissionOk (refresh at +240, expiry +300)
+
+        h.send(make_cmd(TurnClientCmd::Kind::Delete));
+        (void)h.drain_one();
+        h.advance(std::chrono::seconds(11));  // Delete fails
+        (void)h.poll_event();
+
+        // Explicit allocation resume: Refresh accepted + success.
+        h.send(make_cmd(TurnClientCmd::Kind::Refresh));
+        const auto rf = h.drain_one();
+        h.deliver(sign([&] {
+            TurnMessage m;
+            m.method = kMethodRefresh;
+            m.cls = MsgClass::Success;
+            m.txn_id = txn_of(to_span(rf.bytes));
+            m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{600}}});
+            return unwrap(byoio::turn::encode(m));
+        }()));
+        (void)h.poll_event();  // AllocationRefreshed
+
+        // Drive through the permission's original refresh deadline and its
+        // expiry: the permission gets NO automatic maintenance (it expires),
+        // while the allocation's resumed refresh REQUEST fires at its new
+        // deadline (unanswered -- the request itself is the evidence).
+        bool alloc_refresh_request = false, perm_request = false;
+        for (int i = 0; i < 560; ++i) {
+            h.advance(std::chrono::seconds(1));
+            while (auto o = h.tc.poll_write()) {
+                auto m = byoio::turn::decode(to_span(o->bytes));
+                REQUIRE(m);
+                perm_request |= m.value().method == kMethodCreatePermission;
+                alloc_refresh_request |= m.value().method == kMethodRefresh;
+            }
+            while (h.tc.poll_event()) {
+            }
+        }
+        CHECK(alloc_refresh_request);  // allocation maintenance resumed
+        CHECK(!perm_request);          // permission maintenance stayed suspended
+
+        // ... and its own explicit command resumes the permission.
+        h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+        const auto cp2 = h.drain_one();
+        h.deliver(sign(make_createperm_success(txn_of(to_span(cp2.bytes)))));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::PermissionOk);
+    }
+
     // P2-3 (v0.9.0 review): the documented resume path -- an
     // application-issued request clears the suspension latch.
     TEST_CASE("an application-issued Refresh resumes suspended maintenance") {

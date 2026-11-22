@@ -212,19 +212,42 @@ public:
     result<void, Error> handle_write(TurnClientCmd cmd) {
         switch (cmd.kind) {
             case TurnClientCmd::Kind::Allocate:
-                maintenance_suspended_ = false;  // explicit app action resumes
-                return start_allocate(cmd);
             case TurnClientCmd::Kind::Refresh:
-                maintenance_suspended_ = false;
-                return start_refresh(cmd);
+            case TurnClientCmd::Kind::CreatePermission:
+            case TurnClientCmd::Kind::ChannelBind: {
+                // Resume maintenance only when the command is ACCEPTED: a
+                // rejected one (wrong state, invalid arguments) must not
+                // change maintenance policy without a request ever being
+                // sent. start_* validates state before arming anything, so
+                // the latch is cleared only on their success.
+                switch (cmd.kind) {
+                    case TurnClientCmd::Kind::Allocate: {
+                        auto r = start_allocate(cmd);
+                        if (r) maintenance_suspended_ = false;
+                        return r;
+                    }
+                    case TurnClientCmd::Kind::Refresh: {
+                        auto r = start_refresh(cmd);
+                        if (r) maintenance_suspended_ = false;
+                        return r;
+                    }
+                    case TurnClientCmd::Kind::CreatePermission: {
+                        auto r = start_create_permission(cmd);
+                        if (r) maintenance_suspended_ = false;
+                        return r;
+                    }
+                    case TurnClientCmd::Kind::ChannelBind: {
+                        auto r = start_channel_bind(cmd);
+                        if (r) maintenance_suspended_ = false;
+                        return r;
+                    }
+                    default:
+                        break;
+                }
+                return {};
+            }
             case TurnClientCmd::Kind::Delete:
                 return start_delete();
-            case TurnClientCmd::Kind::CreatePermission:
-                maintenance_suspended_ = false;
-                return start_create_permission(cmd);
-            case TurnClientCmd::Kind::ChannelBind:
-                maintenance_suspended_ = false;
-                return start_channel_bind(cmd);
             case TurnClientCmd::Kind::SendTo:
                 return start_send(cmd);
             case TurnClientCmd::Kind::SendDataChannel:
@@ -355,9 +378,14 @@ private:
     // asked to close (the one-time timer clear in start_delete alone
     // missed these; the v0.9.0 review reproduced all variants). Resource
     // expiry timestamps stay truthful throughout. Resumed only by an
-    // application-issued Allocate/Refresh/CreatePermission/ChannelBind
-    // (which clears the latch at handle_write) -- never by automatic
-    // machinery.
+    // ACCEPTED application-issued Allocate/Refresh/CreatePermission/
+    // ChannelBind (a rejected command changes nothing) -- never by
+    // automatic machinery. Resume is RESOURCE-LOCAL: the accepted command
+    // clears the latch and restores its own resource's scheduling, but
+    // does NOT resurrect the other resources' cleared refresh timers --
+    // each still-live subordinate needs its own explicit command to
+    // resume maintenance (a documented contract, exercised by the
+    // resource-local resume test).
     bool maintenance_suspended_ = false;
 
     struct Allocation {
@@ -832,8 +860,13 @@ private:
             emit(TurnClientEvent{
                 TurnClientEvent::Kind::AllocationClosed, {}, {}, 0, {}, 0, {}, Error{}});
         } else {
-            // Sibling Refresh success during a Delete suspension: the
-            // outcome is reported (truthful) but no maintenance re-arm.
+            // Expiry bookkeeping is always truthful -- the grant extends
+            // the allocation regardless of maintenance policy (skipping it
+            // left the client closing a live allocation early, or Allocated
+            // past its real deadline, after a suspended Refresh + failed
+            // Delete). Only the automatic refresh scheduling is suppressed
+            // while maintenance is suspended.
+            alloc_expiry_at_ = TurnClient::now() + std::chrono::seconds(alloc_.lifetime);
             if (!maintenance_suspended_) arm_allocation_timers();
             emit(TurnClientEvent{TurnClientEvent::Kind::AllocationRefreshed,
                                  alloc_.relayed,

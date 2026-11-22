@@ -8,7 +8,40 @@ as a dependency").
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **Suspended Refresh success still updates allocation expiry**: expiry
+  bookkeeping is now separated from maintenance scheduling — a sibling
+  Refresh's grant extends the allocation's truthful deadline even while
+  maintenance is suspended (the v0.10.0 latch had left the stale
+  pre-Delete expiry, closing a live allocation early on short grants or
+  staying Allocated past the real deadline on long ones). Tests cover
+  both grant directions past the original deadline.
+- **Rejected commands no longer resume maintenance**: the suspension
+  latch clears only after an application command is *accepted* — a
+  rejected Allocate/Refresh/CreatePermission/ChannelBind (wrong state,
+  invalid arguments) changes no policy. Negative test: a rejected
+  Allocate during Delete leaves the latch intact.
+- **Lite Start concludes loudly**: `start()` finalizes `started_` and the
+  end-of-candidates flags *before* running conclusion, so an
+  intrinsically insufficient restored checklist (capped two-component
+  lite session) emits a terminal `Failed` event at Start instead of
+  exposing a silent Failed state with no event and — for a lite agent,
+  which has no pacing timer — no later drive to conclude.
+- **The 487 reachability gate counts repair processing**: the counter
+  increments when a delivered 487 is followed by the agent dispatching a
+  replacement request, not when a response is generated — withholding
+  every 487 now fails the gate (the v0.10.0 review's control passed it).
+
+### Changed
+
+- **Documented resource-local resume semantics**: after a failed Delete,
+  an accepted explicit command restores *its own* resource's maintenance
+  only; still-live subordinates keep their cleared refresh timers until
+  each gets its own explicit command. Contract documented on the latch
+  and exercised by a resource-local resume test (allocation refresh
+  resumes, permission maintenance stays suspended until explicitly
+  re-issued).
 
 ## [0.10.0] — 2026-11-22
 
