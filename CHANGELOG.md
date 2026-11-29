@@ -31,7 +31,24 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **Documentation only.** A comment block in `.github/workflows/ci.yml`
+  describing the clang-tidy job had been stranded above the ThreadSanitizer
+  job (inserted between the comment and its job when `tsan` was added in
+  v0.15.1). It is back above `clang-tidy`. No job definition changed: all
+  eight parsed jobs are identical before and after.
+
+### Changed
+
+- **Documentation only.** The top-level `README.md` now states that every
+  `CryptoProvider` method must be `const` (required since v0.15.0) in the
+  feature list, the module table, and the `-DBYOIO_CRYPTO=none`
+  "bring your own provider" instruction, with the migration note for a
+  provider written against an earlier release. The requirement was
+  previously documented only in `include/byoio/crypto/README.md` and this
+  changelog. The feature list and module table also gain `random_bytes`
+  (added in v0.14.0), which they still omitted.
 
 ## [0.15.1] — 2026-11-29
 

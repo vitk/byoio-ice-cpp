@@ -138,11 +138,6 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
-  # Blocking: findings fail the job via -warnings-as-errors=* on the
-  # command line (.clang-tidy itself keeps WarningsAsErrors empty -- the
-  # advisory knob for local runs). The asio_* suites are excluded like
-  # their CMake gate (BYOIO_BUILD_ASIO_TESTS): they need Boost headers
-  # only present in the ASIO job.
   tsan:
     name: thread sanitizer
     runs-on: ubuntu-latest
@@ -175,6 +170,11 @@ jobs:
           export TSAN_OPTIONS="halt_on_error=1"
           ctest --test-dir build-tsan --output-on-failure --timeout 180
 
+  # Blocking: findings fail the job via -warnings-as-errors=* on the
+  # command line (.clang-tidy itself keeps WarningsAsErrors empty -- the
+  # advisory knob for local runs). The asio_* suites are excluded like
+  # their CMake gate (BYOIO_BUILD_ASIO_TESTS): they need Boost headers
+  # only present in the ASIO job.
   clang-tidy:
     name: clang-tidy
     runs-on: ubuntu-latest

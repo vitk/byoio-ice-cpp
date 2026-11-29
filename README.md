@@ -61,7 +61,9 @@ duplicating it.
   and [`include/byoio/ice/README.md`](include/byoio/ice/README.md) for the
   architecture diagrams.
 - **Pluggable crypto**: `CryptoProvider` concept (HMAC-SHA1/SHA256, SHA-256, MD5,
-  CRC-32); `OpenSSLCrypto` default backend, `NullCrypto`/stub for tests.
+  CRC-32, `random_bytes`); `OpenSSLCrypto` default backend, `NullCrypto`/stub for
+  tests. Every provider method must be `const` (since v0.15.0) — a provider
+  with a non-`const` method does not satisfy the concept.
 - **Simulated-network NAT-traversal testing (`byoio::netsim`, M12)**: a configurable
   fake UDP fabric:
   - Segments with their own address pools; a `NatBox` modeling every RFC 4787 axis
@@ -184,7 +186,7 @@ the sans-IO design principle this library follows). The namespaces mirror the de
 | Namespace | Role |
 | --- | --- |
 | `byoio::core` | Sans-IO primitives: `Protocol` concept, `result`/`Error`, byte spans, bounds-checked `Cursor`/`Writer`, big-endian codec, `TransportAddress`, `Clock` |
-| `byoio::crypto` | `CryptoProvider` concept (HMAC-SHA1/SHA256, SHA-256, MD5, CRC-32); `NullCrypto` for tests, `OpenSSLCrypto` default backend |
+| `byoio::crypto` | `CryptoProvider` concept (HMAC-SHA1/SHA256, SHA-256, MD5, CRC-32, `random_bytes`; every method `const`); `NullCrypto` for tests, `OpenSSLCrypto` default backend |
 | `byoio::stun` | STUN (RFC 8489): message/attribute codec, message-type encoding, MESSAGE-INTEGRITY / -SHA256 / FINGERPRINT, short- and long-term auth key derivation, RFC 7983 demux, `stun:`/`stuns:` URI parsing + sans-IO `StunDiscovery`/`DnsResolver` |
 | `byoio::turn` | TURN (RFC 8656):<br/>• message + attribute codec, ChannelData framing<br/>• sans-IO `TurnClient`/`TurnServer` state machines (Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data)<br/>• server enforces 401/437/440/441/442/443/486/508 + allocation/permission/channel expiry |
 | `byoio::ice` | ICE (RFC 8445, M6-M11):<br/>• candidate model + priority/foundation (§5.1), pairing/pruning (§6.1.2)<br/>• `Checklist` scheduler (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks)<br/>• new STUN attributes (PRIORITY/USE-CANDIDATE/ICE-CONTROL(LED\|LING)) added to `byoio::stun::attr`<br/>• `CheckClientTransaction` (per-pair check with retransmission)<br/>• `IceAgent` (Ta pacing, inbound checks, peer-reflexive learning, role conflict, nomination, trickle, ICE-lite, consent freshness, ICE restart)<br/>• `CandidateGatherer` (host/srflx/relay gathering, RFC 8828 mDNS opt-in)<br/>• SDP candidate-attribute parse/format (RFC 8839 §5.1, with opt-in mDNS `.local` support) |
@@ -396,7 +398,11 @@ Build once, install, then consume from any CMake or pkg-config-based project -- 
 - `-DBYOIO_CRYPTO=none`: skips the OpenSSL backend entirely. Bring your own
   `CryptoProvider`-concept type instead (see
   [`include/byoio/crypto/README.md`](include/byoio/crypto/README.md)) if you want to
-  avoid an OpenSSL dependency altogether.
+  avoid an OpenSSL dependency altogether. A custom provider must define all six
+  methods, including `random_bytes` (added in v0.14.0), **and every method must be
+  `const`** (required since v0.15.0; before that the concept accepted non-`const`
+  methods, so a provider written for an earlier release fails
+  `static_assert(CryptoProvider<...>)` until `const` is added).
   - Requires `-DBYOIO_BUILD_TESTS=OFF`: every test target links `byoio::crypto::openssl`
     directly, so configuring `BYOIO_CRYPTO=none` with tests on (the default) fails fast
     with an explicit error rather than a cryptic missing-target one.
