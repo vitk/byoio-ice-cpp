@@ -31,6 +31,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.15.0] — 2026-11-29
+
 ### Changed (breaking while 0.x)
 
 - **`CryptoProvider` now requires every method to be `const`.** The
