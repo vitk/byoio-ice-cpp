@@ -31,6 +31,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.15.2] — 2026-11-29
+
 ### Fixed
 
 - **Documentation only.** A comment block in `.github/workflows/ci.yml`
