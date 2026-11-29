@@ -1,5 +1,4 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
-#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -10,6 +9,7 @@
 
 #include "byoio/core/bytes.hpp"
 #include "byoio/core/transport_address.hpp"
+#include "byoio/crypto/null_crypto.hpp"
 #include "byoio/crypto/openssl_crypto.hpp"
 #include "byoio/stun/attr.hpp"
 #include "byoio/stun/auth.hpp"
@@ -53,36 +53,12 @@ Bytes from_hex(std::string_view h) {
 }
 
 // Deterministic crypto stub.
-class StubCrypto {
-public:
-    std::array<std::byte, 20> hmac_sha1(ByteSpan, ByteSpan) const noexcept { return {}; }
-    std::array<std::byte, 32> hmac_sha256(ByteSpan, ByteSpan) const noexcept { return {}; }
-    std::array<std::byte, 32> sha256(ByteSpan) const noexcept { return {}; }
-    std::array<std::byte, 16> md5(ByteSpan) const noexcept { return {}; }
-    std::uint32_t crc32(ByteSpan) const noexcept { return 0; }
-    // random_bytes: deterministic strictly-increasing sequence, NOT zeros.
-    // All-zero ids collide in the (address, txn-id)-keyed pending/cache
-    // maps (a 401 reissue would equal its original request). See
-    // NullCrypto for the rationale; these stubs predate that class and are
-    // kept per-suite so each test TU stays self-contained.
-    void random_bytes(MutByteSpan out) const noexcept {
-        // Atomic (relaxed): machines may run on separate threads; only
-        // uniqueness is required, never ordering. A plain counter lost
-        // increments under ThreadSanitizer (duplicate ids).
-        static std::atomic<std::uint64_t> seq{0};
-        const auto v = seq.fetch_add(1, std::memory_order_relaxed) + 1;
-        for (std::size_t i = 0; i < out.size(); ++i) {
-            out[i] = static_cast<std::byte>((v >> (8u * (i % 8u))) & 0xFFu);
-        }
-    }
-};
-static_assert(byoio::crypto::CryptoProvider<StubCrypto>);
+static_assert(byoio::crypto::CryptoProvider<byoio::crypto::NullCrypto>);
 
-using Server = StunServerAgent<StubCrypto>;
-// Randomness for test-built requests. The suite's StubCrypto yields a
-// deterministic sequence, so ids are reproducible and never collide across
-// independently built messages.
-StubCrypto test_id_crypto{};
+using Server = StunServerAgent<byoio::crypto::NullCrypto>;
+// Randomness for test-built requests. NullCrypto yields a deterministic
+// sequence, so ids never collide across independently built messages.
+byoio::crypto::NullCrypto test_id_crypto{};
 
 // Injectable clock: file-scope time; Harness seeds each instance.
 namespace {

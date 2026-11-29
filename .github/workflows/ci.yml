@@ -6,12 +6,17 @@
 #   const-time- the fixed-time MAC comparison has no data-dependent branch.
 #               A property of the optimized machine code, so it is checked by
 #               disassembly (tools/check_constant_time.sh), not by a unit test.
-#               The job also runs the gate's NEGATIVE control (a std::equal
-#               body must make it fail), so a gate that stops detecting can't
+#               Both clang and g++ (downstream builds with both), at -O2 and
+#               -O3. The job also runs the gate's NEGATIVE control for every
+#               compiler/level pair (a std::equal body must make it fail), so
+#               a gate that stops detecting -- on either compiler -- can't
 #               pass vacuously.
 #   build     - gcc/clang matrix x {base, ASan+UBSan, examples} + a clang
 #               libFuzzer smoke job (the 4 fuzzers run 2s regression passes
 #               via ctest, see fuzz/CMakeLists.txt).
+#   tsan      - ThreadSanitizer build + full ctest (clang). The asan/ubsan
+#               jobs cannot see data races; this job can. Any race fails it
+#               (a race makes the test binary exit 66).
 #   clang-tidy- blocking lint pass (--warnings-as-errors=* on the CLI).
 #   coverage  - Clang source-based coverage; uploads the HTML report artifact.
 #   msvc      - MSVC build+test on windows-latest (floating toolchain), blocking.
@@ -51,6 +56,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install clang and binutils
+        # g++ ships on ubuntu-latest; clang and objdump do not.
         run: sudo apt-get update && sudo apt-get install -y clang binutils
       - name: Gate passes on the real helper (clang -O2)
         run: tools/check_constant_time.sh clang++ -O2
@@ -58,10 +64,16 @@ jobs:
         # -O3 is where a future clang is most likely to "optimize" the fold
         # back into an early exit; check the aggressive level too.
         run: tools/check_constant_time.sh clang++ -O3
+      - name: Gate passes on the real helper (g++ -O2)
+        run: tools/check_constant_time.sh g++ -O2
+      - name: Gate passes on the real helper (g++ -O3)
+        run: tools/check_constant_time.sh g++ -O3
       - name: NEGATIVE control - the gate must FAIL on a std::equal body
-        # Prove the gate still detects what it exists to detect. If this step
-        # finds the mutated helper "OK", the gate has rotted and the two steps
-        # above prove nothing -- so fail the job loudly.
+        # Prove the gate still detects what it exists to detect, for EVERY
+        # compiler/level the positive steps check -- a control that only ran
+        # on clang would say nothing about g++'s different code generation.
+        # If any pair finds the mutated helper "OK", the gate has rotted for
+        # that compiler and its positive step proves nothing: fail loudly.
         run: |
           set -euo pipefail
           mut="$(mktemp -d)"
@@ -70,11 +82,18 @@ jobs:
           # with its message. Without -e the step would run the gate on an
           # unmutated copy, see it pass, and then blame the gate.
           tools/mutate_constant_time.py "$mut/include/byoio/stun/integrity.hpp"
-          if INCLUDE="$mut/include" tools/check_constant_time.sh clang++ -O2; then
-            echo "::error::constant-time gate did NOT fail on a std::equal body -- the gate is broken"
-            exit 1
-          fi
-          echo "negative control OK: the gate rejects a short-circuiting compare"
+          broken=0
+          for cc in clang++ g++; do
+            for opt in -O2 -O3; do
+              if INCLUDE="$mut/include" tools/check_constant_time.sh "$cc" "$opt" > /dev/null 2>&1; then
+                echo "::error::constant-time gate did NOT fail on a std::equal body with $cc $opt -- the gate is broken for that compiler"
+                broken=1
+              else
+                echo "negative control OK: $cc $opt rejects a short-circuiting compare"
+              fi
+            done
+          done
+          exit "$broken"
 
   build:
     name: ${{ matrix.name }}
@@ -124,6 +143,38 @@ jobs:
   # advisory knob for local runs). The asio_* suites are excluded like
   # their CMake gate (BYOIO_BUILD_ASIO_TESTS): they need Boost headers
   # only present in the ASIO job.
+  tsan:
+    name: thread sanitizer
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev clang
+      - name: Configure (ThreadSanitizer, its own build dir)
+        # TSan cannot be combined with the ASan+UBSan flags that
+        # BYOIO_SANITIZERS=ON adds, so this job passes the flags itself and
+        # never sets that option. The whole test suite is built and run, not
+        # a hand-picked subset: it takes ~1.5 minutes, and a race can
+        # surface in any test that happens to use threads.
+        run: >
+          cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_CXX_COMPILER=clang++
+          -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer"
+          -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"
+      - name: Build
+        run: cmake --build build-tsan -j 4
+      - name: Test under ThreadSanitizer
+        # halt_on_error=1: stop at the first race. The exit status is 66
+        # either way (verified by reintroducing a race in a copy of the
+        # tree), so ctest reports the test as failed; the option makes that
+        # intent explicit instead of relying on the runtime's default.
+        # The two interop fixtures (coturn, libnice) are not provisioned in
+        # this job; they are exercised by the asan and coturn-interop jobs.
+        run: |
+          export TSAN_OPTIONS="halt_on_error=1"
+          ctest --test-dir build-tsan --output-on-failure --timeout 180
+
   clang-tidy:
     name: clang-tidy
     runs-on: ubuntu-latest

@@ -31,7 +31,30 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Changed
+
+- **CI runs a ThreadSanitizer job.** A new `thread sanitizer` job builds the
+  whole test suite with `-fsanitize=thread` (clang, its own build
+  directory) and runs every suite under `TSAN_OPTIONS=halt_on_error=1`.
+  The existing sanitizer jobs use AddressSanitizer + UndefinedBehaviorSanitizer,
+  which cannot see data races -- the `NullCrypto::random_bytes` race fixed in
+  v0.14.1 would have been invisible to them. Verified both ways with the job's
+  own scripts: the clean tree passes 25/25 with zero reports; with the race
+  deliberately reintroduced the job fails (`byoio_crypto_tests` fails, one
+  race reported).
+- **The constant-time gate now also checks g++.** The `constant-time compare`
+  job runs `tools/check_constant_time.sh` with g++ at `-O2` and `-O3` in
+  addition to clang, and its negative control now runs for every
+  compiler/level pair (a `std::equal` body must make the gate fail on each)
+  rather than on clang alone.
+
+### Removed
+
+- The four per-suite `StubCrypto` test doubles (`stun_client`, `stun_server`,
+  `turn_client`, `turn_server` tests) were byte-for-byte identical to
+  `byoio::crypto::NullCrypto` apart from namespace spelling. They are gone;
+  the suites use `NullCrypto` directly. The duplication was why the v0.14.1
+  race fix had to be applied five times.
 
 ## [0.15.0] — 2026-11-29
 

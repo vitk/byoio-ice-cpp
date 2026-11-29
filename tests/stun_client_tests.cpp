@@ -1,5 +1,4 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
-#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -10,6 +9,7 @@
 
 #include "byoio/core/bytes.hpp"
 #include "byoio/core/transport_address.hpp"
+#include "byoio/crypto/null_crypto.hpp"
 #include "byoio/crypto/openssl_crypto.hpp"
 #include "byoio/stun/attr.hpp"
 #include "byoio/stun/auth.hpp"
@@ -37,32 +37,9 @@ T unwrap(byoio::core::result<T, byoio::core::Error> r) {
 namespace {
 
 // Deterministic crypto stub.
-class StubCrypto {
-public:
-    std::array<std::byte, 20> hmac_sha1(ByteSpan, ByteSpan) const noexcept { return {}; }
-    std::array<std::byte, 32> hmac_sha256(ByteSpan, ByteSpan) const noexcept { return {}; }
-    std::array<std::byte, 32> sha256(ByteSpan) const noexcept { return {}; }
-    std::array<std::byte, 16> md5(ByteSpan) const noexcept { return {}; }
-    std::uint32_t crc32(ByteSpan) const noexcept { return 0; }
-    // random_bytes: deterministic strictly-increasing sequence, NOT zeros.
-    // All-zero ids collide in the (address, txn-id)-keyed pending/cache
-    // maps (a 401 reissue would equal its original request). See
-    // NullCrypto for the rationale; these stubs predate that class and are
-    // kept per-suite so each test TU stays self-contained.
-    void random_bytes(MutByteSpan out) const noexcept {
-        // Atomic (relaxed): machines may run on separate threads; only
-        // uniqueness is required, never ordering. A plain counter lost
-        // increments under ThreadSanitizer (duplicate ids).
-        static std::atomic<std::uint64_t> seq{0};
-        const auto v = seq.fetch_add(1, std::memory_order_relaxed) + 1;
-        for (std::size_t i = 0; i < out.size(); ++i) {
-            out[i] = static_cast<std::byte>((v >> (8u * (i % 8u))) & 0xFFu);
-        }
-    }
-};
-static_assert(byoio::crypto::CryptoProvider<StubCrypto>);
+static_assert(byoio::crypto::CryptoProvider<byoio::crypto::NullCrypto>);
 
-using Client = StunClientTransaction<StubCrypto>;
+using Client = StunClientTransaction<byoio::crypto::NullCrypto>;
 static_assert(Protocol<Client, RawDatagram, StunClientCmd, std::monostate>);
 
 // Injectable clock: a file-scope time the Harness seeds each instance
@@ -150,20 +127,20 @@ TxnId txn_of(ByteSpan bytes) {
     return r.value().txn_id;
 }
 
-// Append MESSAGE-INTEGRITY via StubCrypto, whose HMAC ignores its inputs and
+// Append MESSAGE-INTEGRITY via byoio::crypto::NullCrypto, whose HMAC ignores its inputs and
 // always returns zero bytes -- so any key "verifies", but the attribute must
 // still be *present* once the client has a key, per the fix in stun/client.hpp
 // requiring MESSAGE-INTEGRITY on responses to keyed requests.
 Bytes sign(Bytes enc) {
-    StubCrypto crypto;
+    byoio::crypto::NullCrypto crypto;
     (void)add_message_integrity(enc, to_span(Bytes{}), crypto);
     return enc;
 }
 
-// Like sign(), but adds MESSAGE-INTEGRITY-SHA256 instead -- StubCrypto's HMAC
+// Like sign(), but adds MESSAGE-INTEGRITY-SHA256 instead -- byoio::crypto::NullCrypto's HMAC
 // ignores its inputs and always returns zero bytes, so any key "verifies".
 Bytes sign_sha256(Bytes enc) {
-    StubCrypto crypto;
+    byoio::crypto::NullCrypto crypto;
     (void)add_message_integrity_sha256(enc, to_span(Bytes{}), crypto);
     return enc;
 }
@@ -363,7 +340,7 @@ TEST_SUITE("StunClientTransaction: long-term vs short-term SHA256 responses") {
 }
 
 TEST_SUITE("StunClientTransaction: SHA256 HMAC uses the MD5-derived key (no negotiation)") {
-    // StubCrypto's HMAC ignores its key entirely, so the suite above can't
+    // byoio::crypto::NullCrypto's HMAC ignores its key entirely, so the suite above can't
     // distinguish a correctly- from an incorrectly-keyed SHA256 response.
     // These tests use real OpenSSL HMACs to actually exercise key reuse.
     using RealClient = StunClientTransaction<byoio::crypto::OpenSSLCrypto>;
@@ -463,7 +440,7 @@ TEST_SUITE("StunClientTransaction: fingerprint") {
         CHECK(!h.poll_event().has_value());  // discarded
 
         auto good = make_binding_success(txn, srflx);
-        REQUIRE(add_fingerprint(good, StubCrypto{}));
+        REQUIRE(add_fingerprint(good, byoio::crypto::NullCrypto{}));
         h.deliver(std::move(good));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
@@ -479,7 +456,7 @@ TEST_SUITE("StunClientTransaction: fingerprint") {
         REQUIRE(r);
         const auto txn = r.value().txn_id;
         auto bad = make_binding_success(txn, TransportAddress::ipv4({192, 0, 2, 1}, 32853));
-        REQUIRE(add_fingerprint(bad, StubCrypto{}));
+        REQUIRE(add_fingerprint(bad, byoio::crypto::NullCrypto{}));
         bad[bad.size() - 1] ^= std::byte{0xFF};
         h.deliver(std::move(bad));
         CHECK(!h.poll_event().has_value());

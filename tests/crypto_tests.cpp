@@ -133,11 +133,17 @@ TEST_SUITE("NullCrypto") {
         // The library documents that machines may run on separate threads
         // (IceAgent: "agents on two threads no longer share one mutable
         // static"), so the shared id counter must not race. A plain
-        // ++counter was measured losing most increments under
-        // ThreadSanitizer -- 8 threads x 20000 draws gave only ~48000
-        // DISTINCT ids. This test asserts the observable consequence
-        // (uniqueness), which holds without TSan too; under TSan the same
-        // test additionally reports the race itself on a non-atomic counter.
+        // ++counter was measured losing most increments -- 8 threads x
+        // 20000 draws gave only ~48000 DISTINCT ids.
+        //
+        // Two layers enforce this, and both are checked in CI:
+        //  - this test asserts the observable consequence (uniqueness), and
+        //    runs in EVERY configuration: on a non-atomic counter it fails
+        //    8 of 8 runs without any sanitizer (lost updates are real
+        //    duplicates);
+        //  - the "thread sanitizer" CI job builds the suite with
+        //    ThreadSanitizer, which additionally reports the data race
+        //    itself at the exact line.
         constexpr int kThreads = 8, kIters = 4000;
         byoio::crypto::NullCrypto c;
         std::vector<std::vector<std::uint64_t>> seen(kThreads);

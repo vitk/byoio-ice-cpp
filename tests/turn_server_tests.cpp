@@ -1,5 +1,4 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
-#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -11,6 +10,7 @@
 
 #include "byoio/core/bytes.hpp"
 #include "byoio/core/transport_address.hpp"
+#include "byoio/crypto/null_crypto.hpp"
 #include "byoio/crypto/openssl_crypto.hpp"
 #include "byoio/stun/attr.hpp"
 #include "byoio/stun/auth.hpp"
@@ -57,40 +57,16 @@ Bytes from_hex(std::string_view h) {
 // Deterministic crypto stub: HMAC/MD5/SHA256 return zeros.  This lets us build
 // integrity-protected requests with a known key and have the server verify them
 // (zeros == zeros) without depending on real OpenSSL in the state-machine tests.
-class StubCrypto {
-public:
-    std::array<std::byte, 20> hmac_sha1(ByteSpan, ByteSpan) const noexcept { return {}; }
-    std::array<std::byte, 32> hmac_sha256(ByteSpan, ByteSpan) const noexcept { return {}; }
-    std::array<std::byte, 32> sha256(ByteSpan) const noexcept { return {}; }
-    std::array<std::byte, 16> md5(ByteSpan) const noexcept { return {}; }
-    std::uint32_t crc32(ByteSpan) const noexcept { return 0; }
-    // random_bytes: deterministic strictly-increasing sequence, NOT zeros.
-    // All-zero ids collide in the (address, txn-id)-keyed pending/cache
-    // maps (a 401 reissue would equal its original request). See
-    // NullCrypto for the rationale; these stubs predate that class and are
-    // kept per-suite so each test TU stays self-contained.
-    void random_bytes(MutByteSpan out) const noexcept {
-        // Atomic (relaxed): machines may run on separate threads; only
-        // uniqueness is required, never ordering. A plain counter lost
-        // increments under ThreadSanitizer (duplicate ids).
-        static std::atomic<std::uint64_t> seq{0};
-        const auto v = seq.fetch_add(1, std::memory_order_relaxed) + 1;
-        for (std::size_t i = 0; i < out.size(); ++i) {
-            out[i] = static_cast<std::byte>((v >> (8u * (i % 8u))) & 0xFFu);
-        }
-    }
-};
-static_assert(byoio::crypto::CryptoProvider<StubCrypto>);
+static_assert(byoio::crypto::CryptoProvider<byoio::crypto::NullCrypto>);
 
 namespace {
 TimePoint test_now{};
 }
 
-using Server = TurnServerAgent<StubCrypto>;
-// Randomness for test-built requests. The suite's StubCrypto yields a
-// deterministic sequence, so ids are reproducible and never collide across
-// independently built messages.
-StubCrypto test_id_crypto{};
+using Server = TurnServerAgent<byoio::crypto::NullCrypto>;
+// Randomness for test-built requests. NullCrypto yields a deterministic
+// sequence, so ids never collide across independently built messages.
+byoio::crypto::NullCrypto test_id_crypto{};
 static_assert(byoio::core::Protocol<Server, TurnServerDatagram, std::monostate, TurnServerEvent>);
 
 // Test access to the injectable clock.
@@ -261,10 +237,10 @@ Bytes make_send_empty_data(TxnId txn, TransportAddress p) {
 }
 
 // An integrity-protected Allocate (long-term creds).  `key` is the ha1 the
-// server's policy will return for this username; with StubCrypto the HMAC is
+// server's policy will return for this username; with byoio::crypto::NullCrypto the HMAC is
 // all zeros, so verification succeeds iff the policy returns the same key.
 Bytes make_authed_allocate(TxnId txn, std::string username, std::string realm, std::string nonce,
-                           ByteSpan key, const StubCrypto& crypto) {
+                           ByteSpan key, const byoio::crypto::NullCrypto& crypto) {
     TurnMessage m;
     m.method = kMethodAllocate;
     m.cls = MsgClass::Request;
@@ -1201,7 +1177,7 @@ TEST_SUITE("TurnServerAgent: authentication") {
         TxnId txn{};
         txn[0] = std::byte{0xA2};
         h.deliver(client, make_authed_allocate(txn, "baduser", "example.org", "nonce-abc",
-                                               to_span(key), StubCrypto{}));
+                                               to_span(key), byoio::crypto::NullCrypto{}));
         const auto out = h.drain_one();
         const auto resp = decode_resp(to_span(out.bytes));
         CHECK(resp.cls == MsgClass::Error);
@@ -1219,7 +1195,7 @@ TEST_SUITE("TurnServerAgent: authentication") {
         txn[0] = std::byte{0xA3};
         h.deliver(client,
                   make_authed_allocate(txn, "alice", "example.org", issued_nonce(h.agent, client),
-                                       to_span(key), StubCrypto{}));
+                                       to_span(key), byoio::crypto::NullCrypto{}));
         REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) != nullptr);
 
         // The deferred success response is integrity-protected.
@@ -1237,7 +1213,7 @@ TEST_SUITE("TurnServerAgent: authentication") {
 }
 
 TEST_SUITE("TurnServerAgent: SHA1/SHA256 sibling consistency") {
-    // Real credential policies (unlike StubCrypto's always-zero HMAC, real
+    // Real credential policies (unlike byoio::crypto::NullCrypto's always-zero HMAC, real
     // OpenSSL HMACs actually distinguish a correct key/algorithm from an
     // incorrect one, which these tests need).
     using RealServer = TurnServerAgent<byoio::crypto::OpenSSLCrypto>;
