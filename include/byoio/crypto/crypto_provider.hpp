@@ -28,8 +28,17 @@ namespace byoio::crypto {
 // (response spoofing, forcing the ICE role), so failing loudly is the only
 // safe outcome. The method is `const` so it can be called from `const`
 // members (nonce issuance) and from a constructor body.
+// `const C& c`: a provider must be callable through a const reference.
+// Every method is logically a pure computation, so requiring them to be
+// const lets every protocol function take the provider by `const CP&`. The
+// concept previously spelled `C& c`, which also accepted providers whose
+// methods were non-const -- and then had to pass the provider by non-const
+// reference everywhere (ServerNonces still did), while half the library was
+// already `const CP&` and simply failed to compile for such a provider. A
+// provider with non-const methods is now rejected at the static_assert
+// instead of deep inside whichever machine first needs const.
 template <class C>
-concept CryptoProvider = requires(C& c, byoio::core::ByteSpan key, byoio::core::ByteSpan msg,
+concept CryptoProvider = requires(const C& c, byoio::core::ByteSpan key, byoio::core::ByteSpan msg,
                                   byoio::core::MutByteSpan out) {
     { c.hmac_sha1(key, msg) } -> std::same_as<std::array<std::byte, 20>>;
     { c.hmac_sha256(key, msg) } -> std::same_as<std::array<std::byte, 32>>;

@@ -41,6 +41,31 @@ definition, so a signature mismatch is a compile error at the point of
 definition, not a confusing error deep inside whichever protocol class
 first instantiates it.
 
+### Every method must be `const`
+
+The concept requires each method through a **`const`** reference
+(`requires(const C& c, ...)`), so all six must be declared `const`. Crypto
+is a pure computation -- nothing about computing an HMAC or drawing random
+bytes needs to mutate the provider -- so the library takes the provider by
+`const CP&` everywhere, and a `const` provider instance can be passed to
+any machine, including constructing `ServerNonces`.
+
+A provider whose methods are **not** `const` fails the concept's
+`static_assert`. Before v0.15.0 the concept spelled `C& c` and accepted
+such a provider, but half the library was already `const CP&`, so the
+provider only compiled until it reached a function that needed `const`
+(such as `random_txn_id`). To migrate, add `const` to each method:
+
+```cpp
+std::array<std::byte, 20> hmac_sha1(byoio::core::ByteSpan key,
+                                    byoio::core::ByteSpan msg) const;
+// likewise: hmac_sha256, sha256, md5, crc32, random_bytes
+```
+
+If the provider genuinely must mutate (a hardware token that advances
+state), keep the mutable state behind `mutable` or a `std::atomic` /
+`std::mutex` member and still mark the method `const`.
+
 `NullCrypto`'s all-zero MACs make MESSAGE-INTEGRITY checks trivially pass
 on both sides of a test (since both the signer and verifier compute the
 same all-zero HMAC), which is useful when a test wants to exercise

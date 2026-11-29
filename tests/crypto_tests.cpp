@@ -1,12 +1,14 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <array>
 #include <chrono>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "byoio/core/bytes.hpp"
@@ -55,6 +57,58 @@ template <std::size_t N>
 std::string to_hex(const std::array<std::byte, N>& a) {
     return to_hex(a.data(), N);
 }
+}  // namespace
+
+// ---- The CryptoProvider concept is const-correct (option A).  These are
+// compile-time checks on purpose: a concept that loosens back to `C&` would
+// not fail any runtime test, it would just quietly start accepting providers
+// that mutate -- and then break deep inside whichever machine needs const.
+namespace {
+struct ConstProvider {
+    std::array<std::byte, 20> hmac_sha1(byoio::core::ByteSpan, byoio::core::ByteSpan) const {
+        return {};
+    }
+    std::array<std::byte, 32> hmac_sha256(byoio::core::ByteSpan, byoio::core::ByteSpan) const {
+        return {};
+    }
+    std::array<std::byte, 32> sha256(byoio::core::ByteSpan) const { return {}; }
+    std::array<std::byte, 16> md5(byoio::core::ByteSpan) const { return {}; }
+    std::uint32_t crc32(byoio::core::ByteSpan) const noexcept { return 0; }
+    void random_bytes(byoio::core::MutByteSpan out) const {
+        std::fill(out.begin(), out.end(), std::byte{1});
+    }
+};
+// Same shape, every method NON-const: must NOT be a CryptoProvider.
+struct MutatingProvider {
+    std::array<std::byte, 20> hmac_sha1(byoio::core::ByteSpan, byoio::core::ByteSpan) { return {}; }
+    std::array<std::byte, 32> hmac_sha256(byoio::core::ByteSpan, byoio::core::ByteSpan) {
+        return {};
+    }
+    std::array<std::byte, 32> sha256(byoio::core::ByteSpan) { return {}; }
+    std::array<std::byte, 16> md5(byoio::core::ByteSpan) { return {}; }
+    std::uint32_t crc32(byoio::core::ByteSpan) noexcept { return 0; }
+    void random_bytes(byoio::core::MutByteSpan out) {
+        for (auto& b : out) b = std::byte{2};
+    }
+};
+
+static_assert(byoio::crypto::CryptoProvider<ConstProvider>);
+static_assert(byoio::crypto::CryptoProvider<byoio::crypto::OpenSSLCrypto>);
+static_assert(byoio::crypto::CryptoProvider<byoio::crypto::NullCrypto>);
+static_assert(!byoio::crypto::CryptoProvider<MutatingProvider>,
+              "a provider with non-const methods must be rejected");
+
+// A const provider must be usable with every machine that takes one.
+static_assert(requires(const ConstProvider& c) {
+    byoio::stun::random_txn_id(c);
+    byoio::ice::generate_mdns_name(c);
+    { byoio::stun::ServerNonces<ConstProvider>{c} };
+    {
+        std::declval<const byoio::stun::ServerNonces<ConstProvider>&>().issue(
+            std::declval<byoio::core::TransportAddress&>(), std::declval<byoio::stun::TimePoint&>(),
+            c)
+    } -> std::same_as<std::string>;
+});
 }  // namespace
 
 TEST_SUITE("crypto concept") {

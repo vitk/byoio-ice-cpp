@@ -31,7 +31,24 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Changed (breaking while 0.x)
+
+- **`CryptoProvider` now requires every method to be `const`.** The
+  concept is spelled `requires(const C& c, ...)`, so `hmac_sha1`,
+  `hmac_sha256`, `sha256`, `md5`, `crc32` and `random_bytes` must all be
+  declared `const`. A provider with a non-`const` method fails
+  `static_assert(CryptoProvider<...>)` and no longer compiles. Crypto is a
+  pure computation, so nothing needs to mutate the provider; before this
+  change the concept accepted such a provider but most of the library
+  already took the provider by `const CP&`, so it compiled only until it
+  reached a function that needed `const`. To migrate, add `const` to each
+  method; if the provider must mutate internally, keep that state in a
+  `mutable` / atomic member.
+- **`byoio::stun::ServerNonces` takes the provider by `const CP&`** in its
+  constructor, `issue()` and `valid()` (previously `CP&`). This is the
+  other side of the same change: a `const` provider instance can now
+  construct and drive a `ServerNonces`. Existing callers passing a
+  non-const provider bind to the `const&` and need no change.
 
 ## [0.14.1] — 2026-11-29
 

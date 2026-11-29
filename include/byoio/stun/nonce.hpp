@@ -73,10 +73,10 @@ public:
     // a nonce validator with no provider would have no secure way to seed
     // its secret, and a weak secret here would let a client mint valid
     // nonces for any source address. The constructing server MUST pass its
-    // crypto member, which must be declared BEFORE this object (members
-    // initialize in declaration order -- passing a not-yet-constructed
+    // crypto member (by const reference -- nothing here mutates it), which must be declared BEFORE
+    // this object (members initialize in declaration order -- passing a not-yet-constructed
     // provider compiles and silently yields a predictable secret).
-    explicit ServerNonces(CP& crypto) {
+    explicit ServerNonces(const CP& crypto) {
         // One direct draw of a full 32 bytes: the HMAC-SHA256 key size. (An
         // earlier version assembled 24 bytes out of two 12-byte transaction
         // IDs, which worked but coupled the secret's size to the txn-id
@@ -84,7 +84,7 @@ public:
         // HMAC key -- so its length is free to match the primitive.
         crypto.random_bytes(core::MutByteSpan{secret_.data(), secret_.size()});
     }
-    std::string issue(const core::TransportAddress& source, TimePoint now, CP& crypto) const {
+    std::string issue(const core::TransportAddress& source, TimePoint now, const CP& crypto) const {
         core::Bytes body(39);
         const auto expires =
             std::chrono::floor<std::chrono::seconds>(now.time_since_epoch()).count() + 3600;
@@ -98,7 +98,7 @@ public:
         return "byoio1:" + detail::base64url_encode(core::to_span(body));
     }
     bool valid(std::string_view token, const core::TransportAddress& source, TimePoint now,
-               CP& crypto) const {
+               const CP& crypto) const {
         if (!token.starts_with("byoio1:")) return false;
         core::Bytes bytes;
         if (!detail::base64url_decode(token.substr(7), bytes) || bytes.size() != 71) return false;
