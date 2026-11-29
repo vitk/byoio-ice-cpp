@@ -375,7 +375,11 @@ private:
     // seed-reachability gate distinguishes the two so a corpus that only
     // ever sweeps cannot pass as use-time coverage.
     unsigned use_time_retirements = 0;
-    byoio::stun::ServerNonces<CP> nonces_;
+    // Declared BEFORE nonces_: the nonce validator seeds its secret from
+    // this object in the member-init list, and members initialize in
+    // declaration order.
+    CP crypto_{};
+    byoio::stun::ServerNonces<CP> nonces_{crypto_};  // default member init: never mis-ordered
     std::map<TransportAddress, PendingAllocate> pending_allocates_;
     std::set<std::pair<TransportAddress, TxnId>> in_flight_;
     // Size-capped retransmission cache (see finish_response).
@@ -426,7 +430,6 @@ private:
     std::string default_realm_{"example.org"};
     std::chrono::seconds cache_ttl_{40};
 
-    CP crypto_{};
     TimePoint now_{seed_now()};  // last-seen time (handle_timeout advances)
 
     // ---- helpers ----
@@ -435,7 +438,7 @@ private:
         // RFC 8489 §6.2.2 ("SHOULD be cryptographically secure... uniform"),
         // not the old predictable 1,2,3... sequence (harmless functionally,
         // but trivially distinguishable and never colliding-proof).
-        return byoio::stun::random_txn_id();
+        return byoio::stun::random_txn_id(crypto_);
     }
 
     void emit_action(ServerAction a) { actions_.push_back(std::move(a)); }

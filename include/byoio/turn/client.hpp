@@ -578,7 +578,7 @@ private:
         }
         TurnMessage m;
         m.method = kMethodAllocate;
-        m.txn_id = byoio::stun::random_txn_id();
+        m.txn_id = byoio::stun::random_txn_id(crypto_provider_);
         m.attrs.push_back({kAttrRequestedTransport, TurnAttrValue{RequestedTransport{kProtoUdp}}});
         if (cmd.requested_family) {
             m.attrs.push_back({kAttrRequestedAddressFamily,
@@ -604,7 +604,7 @@ private:
         }
         TurnMessage m;
         m.method = kMethodRefresh;
-        m.txn_id = byoio::stun::random_txn_id();
+        m.txn_id = byoio::stun::random_txn_id(crypto_provider_);
         if (cmd.lifetime) {
             m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{*cmd.lifetime}}});
         }
@@ -620,7 +620,7 @@ private:
         // because state_ is already Allocated and we're about to Delete.
         TurnMessage m;
         m.method = kMethodRefresh;
-        m.txn_id = byoio::stun::random_txn_id();
+        m.txn_id = byoio::stun::random_txn_id(crypto_provider_);
         m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{0}}});
         TurnClientCmd cmd{};  // for arm_pending bookkeeping
         cmd.kind = TurnClientCmd::Kind::Refresh;
@@ -654,7 +654,7 @@ private:
         }
         TurnMessage m;
         m.method = kMethodCreatePermission;
-        m.txn_id = byoio::stun::random_txn_id();
+        m.txn_id = byoio::stun::random_txn_id(crypto_provider_);
         m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{cmd.peer}}});
         auto& p = arm_pending(m.txn_id, kMethodCreatePermission, cmd.peer, 0, cmd);
         return send_request(p, m);
@@ -682,7 +682,7 @@ private:
         }
         TurnMessage m;
         m.method = kMethodChannelBind;
-        m.txn_id = byoio::stun::random_txn_id();
+        m.txn_id = byoio::stun::random_txn_id(crypto_provider_);
         m.attrs.push_back({kAttrChannelNumber, TurnAttrValue{ChannelNumber{cmd.channel}}});
         m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{cmd.peer}}});
         auto& p = arm_pending(m.txn_id, kMethodChannelBind, cmd.peer, cmd.channel, cmd);
@@ -696,7 +696,7 @@ private:
         TurnMessage m;
         m.method = kMethodSend;
         m.cls = MsgClass::Indication;
-        m.txn_id = byoio::stun::random_txn_id();
+        m.txn_id = byoio::stun::random_txn_id(crypto_provider_);
         m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{cmd.peer}}});
         m.attrs.push_back({kAttrData, TurnAttrValue{Data{cmd.data}}});
         auto encoded_r = byoio::turn::encode(m);
@@ -1056,7 +1056,7 @@ private:
     // Re-issue the original request with a fresh transaction id and the new nonce.
     result<void, Error> reissue(Pending& p) {
         auto old_txn = p.txn_id;
-        auto new_id = byoio::stun::random_txn_id();
+        auto new_id = byoio::stun::random_txn_id(crypto_provider_);
         // Re-decode the original request, patch txn id + USERNAME/NONCE/REALM, re-encode.
         auto decoded = byoio::turn::decode(to_span(p.encoded));
         if (!decoded) return decoded.error();

@@ -63,6 +63,18 @@ public:
     std::array<std::byte, 32> sha256(ByteSpan) const noexcept { return {}; }
     std::array<std::byte, 16> md5(ByteSpan) const noexcept { return {}; }
     std::uint32_t crc32(ByteSpan) const noexcept { return 0; }
+    // random_bytes: deterministic strictly-increasing sequence, NOT zeros.
+    // All-zero ids collide in the (address, txn-id)-keyed pending/cache
+    // maps (a 401 reissue would equal its original request). See
+    // NullCrypto for the rationale; these stubs predate that class and are
+    // kept per-suite so each test TU stays self-contained.
+    void random_bytes(MutByteSpan out) const noexcept {
+        static std::uint64_t seq = 0;
+        const auto v = ++seq;
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            out[i] = static_cast<std::byte>((v >> (8u * (i % 8u))) & 0xFFu);
+        }
+    }
 };
 static_assert(byoio::crypto::CryptoProvider<StubCrypto>);
 
@@ -71,6 +83,10 @@ TimePoint test_now{};
 }
 
 using Server = TurnServerAgent<StubCrypto>;
+// Randomness for test-built requests. The suite's StubCrypto yields a
+// deterministic sequence, so ids are reproducible and never collide across
+// independently built messages.
+StubCrypto test_id_crypto{};
 static_assert(byoio::core::Protocol<Server, TurnServerDatagram, std::monostate, TurnServerEvent>);
 
 // Test access to the injectable clock.
@@ -112,7 +128,7 @@ Bytes make_allocate(TxnId txn, std::uint8_t proto = kProtoUdp,
 
 template <class Agent>
 std::string issued_nonce(Agent& agent, TransportAddress source) {
-    REQUIRE(agent.handle_read({source, make_allocate(random_txn_id())}));
+    REQUIRE(agent.handle_read({source, make_allocate(random_txn_id(test_id_crypto))}));
     auto out = agent.poll_write();
     REQUIRE(out);
     auto message = byoio::turn::decode(to_span(out->bytes));
@@ -542,7 +558,8 @@ TEST_SUITE("TurnServerAgent: Allocate") {
         server.set_allocation_quota(1);
 
         auto signed_allocate = [&](TransportAddress who, const std::string& user) {
-            auto message = byoio::turn::decode(to_span(make_allocate(random_txn_id())));
+            auto message =
+                byoio::turn::decode(to_span(make_allocate(random_txn_id(test_id_crypto))));
             REQUIRE(message);
             message.value().attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{user}}));
             message.value().attrs.push_back(
@@ -1602,7 +1619,7 @@ TEST_CASE("TURN nonce validation rejects an authenticated request from a new sou
     RealServer agent(&policy);
     agent.set_now(TimePoint{});
     const auto nonce = issued_nonce(agent, client);
-    auto message = byoio::turn::decode(to_span(make_allocate(random_txn_id())));
+    auto message = byoio::turn::decode(to_span(make_allocate(random_txn_id(test_id_crypto))));
     REQUIRE(message);
     message.value().attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{"alice"}}));
     message.value().attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{"example.org"}}));
@@ -1630,7 +1647,7 @@ TEST_CASE("TURN authenticates only the configured realm and challenges without i
     RealServer agent(&policy, "configured.realm");
     agent.set_now(TimePoint{});
     const auto nonce = issued_nonce(agent, client);
-    auto message = byoio::turn::decode(to_span(make_allocate(random_txn_id())));
+    auto message = byoio::turn::decode(to_span(make_allocate(random_txn_id(test_id_crypto))));
     REQUIRE(message);
     message.value().attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{"alice"}}));
     message.value().attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{"attacker.realm"}}));
@@ -1669,7 +1686,7 @@ TEST_CASE("a deferred TURN response retains the key that authenticated its reque
     RealServer agent(&policy);
     agent.set_now(TimePoint{});
     const auto nonce = issued_nonce(agent, client);
-    auto message = byoio::turn::decode(to_span(make_allocate(random_txn_id())));
+    auto message = byoio::turn::decode(to_span(make_allocate(random_txn_id(test_id_crypto))));
     REQUIRE(message);
     message.value().attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{"alice"}}));
     message.value().attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{"example.org"}}));
@@ -1701,7 +1718,8 @@ TEST_CASE("TURN lifetime bounds apply to Allocate and Refresh") {
     for (const auto requested : {0u, 1u, 599u, 600u, 1200u, 3600u, 0xffffffffu}) {
         TestAccess::set_now(TimePoint{});
         Harness h;
-        auto req = byoio::turn::decode(to_span(make_allocate(random_txn_id()))).value();
+        auto req =
+            byoio::turn::decode(to_span(make_allocate(random_txn_id(test_id_crypto)))).value();
         req.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{requested}}});
         h.deliver(client, unwrap(byoio::turn::encode(req)));
         REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket));
@@ -1709,7 +1727,7 @@ TEST_CASE("TURN lifetime bounds apply to Allocate and Refresh") {
         CHECK(lifetime_of(decode_resp(to_span(h.drain_one().bytes))) ==
               (requested < 600 ? 600u : (requested > 3600 ? 3600u : requested)));
         h.actions.clear();
-        h.deliver(client, make_refresh(random_txn_id(), requested));
+        h.deliver(client, make_refresh(random_txn_id(test_id_crypto), requested));
         CHECK(lifetime_of(decode_resp(to_span(h.drain_one().bytes))) ==
               (requested == 0 ? 0u
                               : (requested < 600 ? 600u : (requested > 3600 ? 3600u : requested))));
@@ -1720,19 +1738,19 @@ TEST_CASE("TURN ChannelBind conflicts preserve the original binding") {
     TestAccess::set_now(TimePoint{});
     Harness h;
     complete_allocate(h, client, relayed);
-    h.deliver(client, make_channel_bind(random_txn_id(), 0x4001, peer));
+    h.deliver(client, make_channel_bind(random_txn_id(test_id_crypto), 0x4001, peer));
     CHECK(decode_resp(to_span(h.drain_one().bytes)).cls == MsgClass::Success);
     h.actions.clear();
     const auto other = TransportAddress::ipv4({203, 0, 113, 6}, 4000);
     SUBCASE("channel already belongs to another peer") {
-        h.deliver(client, make_channel_bind(random_txn_id(), 0x4001, other));
+        h.deliver(client, make_channel_bind(random_txn_id(test_id_crypto), 0x4001, other));
     }
     SUBCASE("peer already belongs to another channel") {
-        h.deliver(client, make_channel_bind(random_txn_id(), 0x4002, peer));
+        h.deliver(client, make_channel_bind(random_txn_id(test_id_crypto), 0x4002, peer));
     }
     CHECK(error_code_of(decode_resp(to_span(h.drain_one().bytes))) == 400);
     CHECK(h.actions.empty());
-    h.deliver(client, make_channel_bind(random_txn_id(), 0x4001, peer));
+    h.deliver(client, make_channel_bind(random_txn_id(test_id_crypto), 0x4001, peer));
     CHECK(decode_resp(to_span(h.drain_one().bytes)).cls == MsgClass::Success);
 }
 
@@ -1741,7 +1759,7 @@ TEST_CASE("TURN Allocate rejects missing transport and conflicting optional attr
     TurnMessage req;
     req.method = kMethodAllocate;
     req.cls = MsgClass::Request;
-    req.txn_id = random_txn_id();
+    req.txn_id = random_txn_id(test_id_crypto);
     unsigned expected = 400;
     SUBCASE("missing transport") {}
     SUBCASE("token plus even port") {
@@ -1772,19 +1790,19 @@ TEST_CASE("TURN Allocate rejects missing transport and conflicting optional attr
 TEST_CASE("TURN Refresh rejects mismatched requested family without refreshing") {
     Harness h;
     complete_allocate(h, client, relayed);
-    auto req = byoio::turn::decode(to_span(make_refresh(random_txn_id(), 0))).value();
+    auto req = byoio::turn::decode(to_span(make_refresh(random_txn_id(test_id_crypto), 0))).value();
     req.attrs.push_back(
         {kAttrRequestedAddressFamily, TurnAttrValue{RequestedAddressFamily{kFamilyIpv6}}});
     h.deliver(client, unwrap(byoio::turn::encode(req)));
     CHECK(error_code_of(decode_resp(to_span(h.drain_one().bytes))) == 443);
     CHECK(h.actions.empty());
-    h.deliver(client, make_refresh(random_txn_id(), 600));
+    h.deliver(client, make_refresh(random_txn_id(test_id_crypto), 600));
     CHECK(decode_resp(to_span(h.drain_one().bytes)).cls == MsgClass::Success);
 }
 
 TEST_CASE("TURN malformed REQUESTED-TRANSPORT gets 400 instead of silent discard") {
     Harness h;
-    auto bytes = make_allocate(random_txn_id());
+    auto bytes = make_allocate(random_txn_id(test_id_crypto));
     // The TLV is well framed and padded, but the transport value has three bytes.
     byoio::core::store_be16(byoio::core::as_u8(bytes.data()) + 22, 3);
     h.deliver(client, std::move(bytes));
@@ -1796,14 +1814,14 @@ TEST_CASE("TURN ChannelBind permits reuse after binding expiry without a timer d
     TestAccess::set_now(TimePoint{});
     Harness h;
     complete_allocate(h, client, relayed);
-    h.deliver(client, make_refresh(random_txn_id(), 1200));
+    h.deliver(client, make_refresh(random_txn_id(test_id_crypto), 1200));
     (void)h.drain_one();
-    h.deliver(client, make_channel_bind(random_txn_id(), 0x4001, peer));
+    h.deliver(client, make_channel_bind(random_txn_id(test_id_crypto), 0x4001, peer));
     (void)h.drain_one();
     TestAccess::set_now(TimePoint{} + std::chrono::seconds(600));
     h.agent.set_now(TimePoint{} + std::chrono::seconds(600));
     h.actions.clear();
-    h.deliver(client, make_channel_bind(random_txn_id(), 0x4002, peer));
+    h.deliver(client, make_channel_bind(random_txn_id(test_id_crypto), 0x4002, peer));
     CHECK(decode_resp(to_span(h.drain_one().bytes)).cls == MsgClass::Success);
     h.peer_datagram(relayed, peer, Bytes{std::byte{1}});
     const auto forwarded = byoio::turn::decode_channel_data(to_span(h.drain_one().bytes));
@@ -1816,20 +1834,21 @@ TEST_CASE("TURN custom lifetime configuration preserves default and maximum inva
     h.agent.set_default_lifetime(900);
     h.agent.set_maximum_lifetime(100);  // normalized to at least the default
     complete_allocate(h, client, relayed);
-    h.deliver(client, make_refresh(random_txn_id(), 0xffffffffu));
+    h.deliver(client, make_refresh(random_txn_id(test_id_crypto), 0xffffffffu));
     CHECK(lifetime_of(decode_resp(to_span(h.drain_one().bytes))) == 900);
     h.agent.set_maximum_lifetime(1800);
-    h.deliver(client, make_refresh(random_txn_id(), 1200));
+    h.deliver(client, make_refresh(random_txn_id(test_id_crypto), 1200));
     CHECK(lifetime_of(decode_resp(to_span(h.drain_one().bytes))) == 1200);
     h.agent.set_default_lifetime(2000);  // raises maximum to retain the invariant
-    h.deliver(client, make_refresh(random_txn_id(), 0xffffffffu));
+    h.deliver(client, make_refresh(random_txn_id(test_id_crypto), 0xffffffffu));
     CHECK(lifetime_of(decode_resp(to_span(h.drain_one().bytes))) == 2000);
 }
 
 TEST_CASE("TURN Allocate optional attribute combinations are validated before provisioning") {
     for (const unsigned flags : {1u, 5u, 9u, 12u, 26u, 8u, 40u}) {
         Harness h;
-        auto req = byoio::turn::decode(to_span(make_allocate(random_txn_id()))).value();
+        auto req =
+            byoio::turn::decode(to_span(make_allocate(random_txn_id(test_id_crypto)))).value();
         if (flags & 1u)
             req.attrs.push_back({kAttrReservationToken, TurnAttrValue{ReservationToken{1}}});
         if (flags & 2u)
@@ -1852,10 +1871,10 @@ TEST_CASE("Send indication with a present zero-length DATA relays an empty datag
     TestAccess::set_now(TimePoint{});
     Harness h;
     complete_allocate(h, client, relayed);
-    h.deliver(client, make_create_permission(random_txn_id(), peer));
+    h.deliver(client, make_create_permission(random_txn_id(test_id_crypto), peer));
     (void)h.drain_one();
     h.actions.clear();
-    h.deliver(client, make_send_indication(random_txn_id(), peer, Bytes{}));
+    h.deliver(client, make_send_indication(random_txn_id(test_id_crypto), peer, Bytes{}));
     const auto* action = find_action(h.actions, ServerAction::Kind::SendToPeer);
     REQUIRE(action != nullptr);
     CHECK(action->peer == peer);
@@ -1924,7 +1943,7 @@ TEST_CASE("DONT-FRAGMENT: 420 when DF is unsupported, honored when enabled (§7.
         TurnMessage send;
         send.method = kMethodSend;
         send.cls = MsgClass::Indication;
-        send.txn_id = random_txn_id();
+        send.txn_id = random_txn_id(test_id_crypto);
         send.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{peer}}});
         send.attrs.push_back({kAttrData, TurnAttrValue{Data{from_hex("AABB")}}});
         send.attrs.push_back({kAttrDontFragment, TurnAttrValue{byoio::stun::RawAttr{Bytes{}}}});
@@ -1946,7 +1965,7 @@ TEST_CASE("DONT-FRAGMENT: 420 when DF is unsupported, honored when enabled (§7.
         TurnMessage send;
         send.method = kMethodSend;
         send.cls = MsgClass::Indication;
-        send.txn_id = random_txn_id();
+        send.txn_id = random_txn_id(test_id_crypto);
         send.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{peer}}});
         send.attrs.push_back({kAttrData, TurnAttrValue{Data{from_hex("AABB")}}});
         send.attrs.push_back({kAttrDontFragment, TurnAttrValue{byoio::stun::RawAttr{Bytes{}}}});
@@ -2095,7 +2114,7 @@ TEST_CASE("per-instance server clocks: two agents on separate time sources stay 
         TurnMessage m;
         m.method = kMethodAllocate;
         m.cls = MsgClass::Request;
-        m.txn_id = random_txn_id();
+        m.txn_id = random_txn_id(test_id_crypto);
         m.attrs.push_back({kAttrRequestedTransport, TurnAttrValue{RequestedTransport{kProtoUdp}}});
         m.attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{"alice"}}));
         m.attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{"example.org"}}));
@@ -2208,7 +2227,7 @@ TEST_CASE("expired server state is inert without a timer drive") {
     h.agent.set_now(TimePoint{} + std::chrono::seconds(700));
 
     // Send indication on the expired permission: dropped.
-    h.deliver(client, make_send_indication(random_txn_id(), peer, from_hex("01")));
+    h.deliver(client, make_send_indication(random_txn_id(test_id_crypto), peer, from_hex("01")));
     CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);
 
     // Client ChannelData on the expired binding: dropped.
@@ -2324,7 +2343,7 @@ TEST_CASE("an expired permission alone drops Send but keeps channel forwarding")
     h.agent.set_now(TimePoint{} + std::chrono::seconds(550));
 
     // Send indication needs the permission: dropped.
-    h.deliver(client, make_send_indication(random_txn_id(), peer, from_hex("01")));
+    h.deliver(client, make_send_indication(random_txn_id(test_id_crypto), peer, from_hex("01")));
     CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);
 
     // Client->peer ChannelData follows §12's own direction rules (a channel

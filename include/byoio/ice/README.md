@@ -21,7 +21,7 @@ STUN Binding messages) and `byoio::turn` (relay candidates, via
 | `check_transaction.hpp` | `CheckClientTransaction`: one pair's check, with retransmission (client side only -- the server side is stateless, see `check.hpp`) |
 | `agent.hpp` | `IceAgent`: the orchestration layer wiring everything above into one `Protocol` |
 | `gather.hpp` | `CandidateGatherer`: host/srflx/relay candidate gathering, decoupled from `IceAgent` |
-| `mdns.hpp` | RFC 8828 `MdnsRegistrar`/`MdnsResolver` adapter concepts + `generate_mdns_name()` |
+| `mdns.hpp` | RFC 8828 `MdnsRegistrar`/`MdnsResolver` adapter concepts + `generate_mdns_name(const CP&)` (and a seedable `RNG&` overload for tests) |
 | `sdp_candidate.hpp` | RFC 8839 §5.1 `a=candidate:...` string parse/format |
 
 New STUN attributes ICE needs (PRIORITY, USE-CANDIDATE, ICE-CONTROLLED,
@@ -231,7 +231,7 @@ and the test harness's explicit bridge.
 | `tests/ice_agent_tests.cpp` | Full two-`IceAgent` convergence, role conflict, peer-reflexive learning, trickle, ICE-lite, consent freshness, ICE restart, malformed-input robustness |
 | `tests/ice_sdp_candidate_tests.cpp` | SDP candidate-attribute parser/formatter round-trips, IPv4/IPv6 literals, mDNS `.local` support |
 | `tests/ice_gather_tests.cpp` | `CandidateGatherer`: host/srflx/relay sourcing, mDNS name assignment |
-| `tests/ice_mdns_tests.cpp` | `generate_mdns_name()`/`has_mdns_suffix()` format/determinism/uniqueness |
+| `tests/ice_mdns_tests.cpp` | `generate_mdns_name()` (both overloads)/`has_mdns_suffix()` format/determinism/uniqueness |
 | `tests/ice_nat_sim_tests.cpp` | Full `CandidateGatherer` + `IceAgent` convergence over `byoio::netsim`'s simulated NAT topologies |
 
 See [`tests/README.md`](../../../tests/README.md) for the full test-suite

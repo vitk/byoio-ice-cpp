@@ -1194,7 +1194,7 @@ TEST_CASE(
     for (unsigned i = 1; i <= 5; ++i) {
         const auto peer_addr =
             TransportAddress::ipv4({198, 51, 100, 1}, static_cast<std::uint16_t>(2000 + i));
-        const auto request = build_check_request(random_txn_id(), cfg.remote.ufrag, cfg.local,
+        const auto request = build_check_request(random_txn_id(crypto), cfg.remote.ufrag, cfg.local,
                                                  i * 100, IceRole::Controlling, 100, false, crypto);
         REQUIRE(request.has_value());
         REQUIRE(agent.handle_read({base, peer_addr, request.value()}));
@@ -1859,8 +1859,8 @@ TEST_CASE("the cap keeps each component's best unprotected pair (multi-component
     // r2 -- the overall lowest priority, the natural eviction victim --
     // for component 2.
     for (auto [local, peer] : {std::pair{c1_local, r1_hi}, std::pair{c2_local, r2}}) {
-        const auto req = build_check_request(byoio::stun::random_txn_id(), "bob", cfg.local, 100,
-                                             IceRole::Controlling, 7,
+        const auto req = build_check_request(byoio::stun::random_txn_id(crypto), "bob", cfg.local,
+                                             100, IceRole::Controlling, 7,
                                              /*use_candidate=*/true, crypto);
         REQUIRE(req);
         REQUIRE(alice.handle_read(IceInboundDatagram{local, peer, req.value()}));

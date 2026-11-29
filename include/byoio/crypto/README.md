@@ -3,8 +3,10 @@
 The `CryptoProvider` concept and its two backends. STUN/TURN cryptography is
 protocol-mandated, not optional (long-term auth needs MD5 or SHA-256,
 MESSAGE-INTEGRITY needs HMAC-SHA1, MESSAGE-INTEGRITY-SHA256 needs
-HMAC-SHA256, FINGERPRINT needs CRC-32), so every protocol layer is templated
-on a `CryptoProvider` rather than depending on a concrete implementation --
+HMAC-SHA256, FINGERPRINT needs CRC-32), and every security-relevant random
+value the protocols draw (transaction IDs, ICE tiebreakers, mDNS names, nonce
+secrets) needs a CSPRNG -- so every protocol layer is templated on a
+`CryptoProvider` rather than depending on a concrete implementation.
 `CP = byoio::crypto::OpenSSLCrypto` by default, but tests can inject
 `NullCrypto` instead.
 
@@ -12,17 +14,17 @@ on a `CryptoProvider` rather than depending on a concrete implementation --
 
 | File | Contents |
 | --- | --- |
-| `crypto_provider.hpp` | The `CryptoProvider` concept: `hmac_sha1`/`hmac_sha256`/`sha256`/`md5`/`crc32` |
-| `openssl_crypto.hpp` | `OpenSSLCrypto`: the default backend (OpenSSL 3.0's `EVP_MAC`/`EVP_Digest`, plus an in-house CRC-32) |
-| `null_crypto.hpp` | `NullCrypto`: an all-zero, dependency-free backend for tests that don't care about real cryptographic correctness |
+| `crypto_provider.hpp` | The `CryptoProvider` concept: `hmac_sha1`/`hmac_sha256`/`sha256`/`md5`/`crc32`/`random_bytes` |
+| `openssl_crypto.hpp` | `OpenSSLCrypto`: the default backend (OpenSSL 3.0's `EVP_MAC`/`EVP_Digest`, `RAND_bytes`, plus an in-house CRC-32) |
+| `null_crypto.hpp` | `NullCrypto`: an all-zero, dependency-free backend for tests that don't care about real cryptographic correctness; `random_bytes` is a deterministic counter |
 
 ## Why a concept instead of a base class
 
 ```mermaid
 flowchart LR
-  Concept["CryptoProvider concept<br/>hmac_sha1 · hmac_sha256 · sha256 · md5 · crc32"]
+  Concept["CryptoProvider concept<br/>hmac_sha1 · hmac_sha256 · sha256 · md5 · crc32 · random_bytes"]
   OpenSSL["OpenSSLCrypto<br/>(production default)"]
-  Null["NullCrypto<br/>(tests: all-zero digests)"]
+  Null["NullCrypto<br/>(tests: all-zero digests, counter ids)"]
   Protocol["StunClientTransaction&lt;CP&gt; · StunServerAgent&lt;CP&gt; ·<br/>TurnClient&lt;CP&gt; · TurnServerAgent&lt;CP&gt; · ..."]
   OpenSSL -.satisfies.-> Concept
   Null -.satisfies.-> Concept
@@ -33,7 +35,7 @@ A C++20 concept (not a virtual base class) means zero runtime dispatch
 overhead and no heap allocation for the crypto object -- every protocol
 class template (`StunClientTransaction<CP>`, `TurnClient<CP>`, ...)
 defaults `CP` to `OpenSSLCrypto` but compiles equally well against
-`NullCrypto` or any other type satisfying the five-function shape. Each
+`NullCrypto` or any other type satisfying the six-function shape. Each
 backend has a `static_assert(CryptoProvider<...>)` right after its
 definition, so a signature mismatch is a compile error at the point of
 definition, not a confusing error deep inside whichever protocol class
@@ -46,9 +48,43 @@ state-machine logic without needing real cryptographic material -- most of
 this codebase's tests use the real `OpenSSLCrypto`, though, specifically to
 catch wire-format bugs that a stub crypto backend would hide.
 
+## `random_bytes`
+
+`void random_bytes(MutByteSpan out) const` is the single source of the
+randomness the protocols rely on:
+
+| Value drawn | Where | Size |
+| --- | --- | --- |
+| STUN/TURN transaction IDs | `stun::random_txn_id(crypto)` | 12 bytes (RFC 8489 §5) |
+| ICE tiebreaker | `IceAgent` (constructor, role conflict) | 8 bytes, masked to [0, 2^63-1] (RFC 8445 §16.1) |
+| mDNS obfuscation names | `ice::generate_mdns_name(crypto)` | 16 bytes as hex (RFC 8828 §3.1) |
+| Server nonce secret and salt | `stun::ServerNonces` | 24 + 12 bytes |
+
+There is deliberately **no provider-free way to draw these**: the old
+`random_txn_id()` / `generate_mdns_name()` overloads used `std::random_device`,
+which the C++ standard does not require to be cryptographically secure, and
+the old mDNS generator seeded a `std::mt19937_64` whose state is recoverable
+from its output. They have been removed.
+
+A provider's `random_bytes` **must fill every byte or throw**. It must never
+return a partly filled buffer or fall back to a weaker source: a predictable
+transaction ID lets an off-path attacker spoof a response, and a predictable
+tiebreaker lets a peer force the ICE role. `OpenSSLCrypto` throws
+`std::runtime_error` if `RAND_bytes` fails.
+
+`NullCrypto::random_bytes` is the one deliberate exception to "all zeros":
+it returns a strictly increasing sequence from a counter **shared across all
+instances**. All-zero would make every transaction ID identical, and the
+protocol layers key pending requests and retransmission caches by ID, so a
+401-challenge reissue would be indistinguishable from its original request.
+It is deterministic and not secure -- it exists so test runs reproduce.
+
 ## Testing
 
 `tests/crypto_tests.cpp` verifies `OpenSSLCrypto` against known-answer
 vectors: HMAC-SHA1 (RFC 2202), HMAC-SHA256 (RFC 4231), SHA-256, MD5, and
-CRC-32 (`0xCBF43926`). See [`tests/README.md`](../../../tests/README.md)
+CRC-32 (`0xCBF43926`). It also checks `random_bytes` (fills every byte, does
+not repeat, passes a bit-uniformity smoke test) and, with a provider that
+records what it was asked for, that the transaction-ID, tiebreaker and mDNS
+generators draw their bytes from the provider. See [`tests/README.md`](../../../tests/README.md)
 for the full test-suite map.

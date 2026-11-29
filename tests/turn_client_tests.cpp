@@ -61,10 +61,26 @@ public:
     std::array<std::byte, 32> sha256(ByteSpan) const noexcept { return {}; }
     std::array<std::byte, 16> md5(ByteSpan) const noexcept { return {}; }
     std::uint32_t crc32(ByteSpan) const noexcept { return 0; }
+    // random_bytes: deterministic strictly-increasing sequence, NOT zeros.
+    // All-zero ids collide in the (address, txn-id)-keyed pending/cache
+    // maps (a 401 reissue would equal its original request). See
+    // NullCrypto for the rationale; these stubs predate that class and are
+    // kept per-suite so each test TU stays self-contained.
+    void random_bytes(MutByteSpan out) const noexcept {
+        static std::uint64_t seq = 0;
+        const auto v = ++seq;
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            out[i] = static_cast<std::byte>((v >> (8u * (i % 8u))) & 0xFFu);
+        }
+    }
 };
 static_assert(byoio::crypto::CryptoProvider<StubCrypto>);
 
 using Client = TurnClient<StubCrypto>;
+// Randomness for test-built requests. The suite's StubCrypto yields a
+// deterministic sequence, so ids are reproducible and never collide across
+// independently built messages.
+StubCrypto test_id_crypto{};
 static_assert(byoio::core::Protocol<Client, RawDatagram, TurnClientCmd, TurnClientSignal>);
 
 TransportAddress server = TransportAddress::ipv4({198, 51, 100, 1}, 3478);
@@ -2326,7 +2342,7 @@ TEST_CASE("a Data indication without XOR-PEER-ADDRESS is discarded, not fabricat
     TurnMessage ind;
     ind.method = kMethodData;
     ind.cls = MsgClass::Indication;
-    ind.txn_id = random_txn_id();
+    ind.txn_id = random_txn_id(test_id_crypto);
     ind.attrs.push_back({kAttrData, TurnAttrValue{Data{from_hex("0102")}}});
     h.deliver(unwrap(byoio::turn::encode(ind)));
     CHECK(!h.poll_event().has_value());

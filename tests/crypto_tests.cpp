@@ -1,7 +1,9 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -9,6 +11,12 @@
 #include "byoio/crypto/crypto_provider.hpp"
 #include "byoio/crypto/null_crypto.hpp"
 #include "byoio/crypto/openssl_crypto.hpp"
+#include "byoio/ice/agent.hpp"
+#include "byoio/ice/check.hpp"
+#include "byoio/ice/mdns.hpp"
+#include "byoio/stun/attr.hpp"
+#include "byoio/stun/codec.hpp"
+#include "byoio/stun/txn_id.hpp"
 #include "doctest.h"
 
 using namespace byoio::core;
@@ -96,5 +104,174 @@ TEST_SUITE("OpenSSLCrypto vectors") {
         OpenSSLCrypto c;
         auto msg = from_hex("313233343536373839");
         CHECK(c.crc32(to_span(msg)) == 0xCBF43926u);
+    }
+}
+
+// ---- random_bytes (added for P1-2: every security-relevant random value is
+// drawn through the provider) ------------------------------------------------
+TEST_SUITE("random_bytes") {
+    TEST_CASE("OpenSSLCrypto fills every byte and does not repeat") {
+        OpenSSLCrypto c;
+        std::array<std::byte, 32> a{}, b{};
+        c.random_bytes(a);
+        c.random_bytes(b);
+        CHECK(a != b);
+        // All-zero output would mean the CSPRNG silently failed: with 32
+        // random bytes the chance of that is 2^-256.
+        bool any = false;
+        for (auto x : a) any |= std::to_integer<std::uint8_t>(x) != 0;
+        CHECK(any);
+        // Uniformity smoke test, not a statistical proof: across 4096 bytes
+        // each of the 8 bit positions should be set roughly half the time.
+        std::array<int, 8> ones{};
+        constexpr int kRuns = 512;
+        for (int i = 0; i < kRuns; ++i) {
+            c.random_bytes(a);
+            for (auto x : a) {
+                const auto v = std::to_integer<std::uint8_t>(x);
+                for (int bit = 0; bit < 8; ++bit) ones[bit] += (v >> bit) & 1;
+            }
+        }
+        for (int bit = 0; bit < 8; ++bit) {
+            // 16384 draws per bit; mean 8192, sd ~64. 5 sd = 320.
+            CHECK(ones[bit] > 8192 - 320);
+            CHECK(ones[bit] < 8192 + 320);
+        }
+    }
+
+    TEST_CASE("OpenSSLCrypto::random_bytes on an empty span is a no-op") {
+        OpenSSLCrypto c;
+        c.random_bytes(byoio::core::MutByteSpan{});  // must not throw or read
+    }
+
+    TEST_CASE("NullCrypto::random_bytes is a strictly advancing shared counter") {
+        // NOT zeros: identical transaction ids collide in the (address, id)
+        // keyed caches. The counter is shared across instances so two
+        // independently created machines still draw distinct ids.
+        NullCrypto a, b;
+        std::array<std::byte, 12> x{}, y{}, z{};
+        a.random_bytes(x);
+        b.random_bytes(y);
+        a.random_bytes(z);
+        CHECK(x != y);
+        CHECK(y != z);
+        CHECK(x != z);
+        // Little-endian, repeating every 8 bytes: the low byte is the
+        // sequence number (mod 256), the next 7 bytes are zero for small
+        // values -- unless a previous test consumed ids, so only check the
+        // SHAPE, not absolute values.
+        auto low_differs =
+            std::to_integer<std::uint8_t>(y[0]) != std::to_integer<std::uint8_t>(x[0]);
+        CHECK(low_differs);
+        // Distinct lengths are fine: the counter repeats every 8 bytes.
+        std::array<std::byte, 20> w{};
+        a.random_bytes(w);
+        bool nonzero = false;
+        for (auto v : w) nonzero |= std::to_integer<std::uint8_t>(v) != 0;
+        CHECK(nonzero);
+    }
+}
+
+// A provider that records what it was asked for, to prove the protocol
+// layers actually route their randomness through the concept (and never
+// through some other source).
+namespace {
+struct RecordingCrypto {
+    mutable int calls = 0;
+    mutable std::size_t last_n = 0;
+    mutable std::size_t first_n = 0;  // size of the very first request
+    std::array<std::byte, 20> hmac_sha1(byoio::core::ByteSpan, byoio::core::ByteSpan) const {
+        return {};
+    }
+    std::array<std::byte, 32> hmac_sha256(byoio::core::ByteSpan, byoio::core::ByteSpan) const {
+        return {};
+    }
+    std::array<std::byte, 32> sha256(byoio::core::ByteSpan) const { return {}; }
+    std::array<std::byte, 16> md5(byoio::core::ByteSpan) const { return {}; }
+    std::uint32_t crc32(byoio::core::ByteSpan) const noexcept { return 0; }
+    // Fills with a recognisable pattern so the test can see it was used.
+    void random_bytes(byoio::core::MutByteSpan out) const {
+        if (calls == 0) first_n = out.size();
+        ++calls;
+        last_n = out.size();
+        for (std::size_t i = 0; i < out.size(); ++i) out[i] = std::byte{0xA5};
+    }
+};
+static_assert(byoio::crypto::CryptoProvider<RecordingCrypto>);
+}  // namespace
+
+// Built field-by-field: designated initializers trip -Werror=missing-field-
+// initializers, and Candidate has more members than a test wants to name.
+namespace {
+byoio::ice::Candidate host_cand(byoio::core::TransportAddress a) {
+    byoio::ice::Candidate c{};
+    c.type = byoio::ice::CandidateType::Host;
+    c.address = a;
+    c.base = a;
+    c.component = 1;
+    c.foundation = "1";
+    return c;
+}
+}  // namespace
+
+TEST_SUITE("protocol randomness is routed through the provider") {
+    TEST_CASE("random_txn_id draws 12 bytes from the provider") {
+        RecordingCrypto c;
+        const auto id = byoio::stun::random_txn_id(c);
+        CHECK(c.calls == 1);
+        CHECK(c.last_n == 12);
+        for (auto b : id) CHECK(std::to_integer<std::uint8_t>(b) == 0xA5);
+    }
+
+    TEST_CASE("the ICE tiebreaker is the provider's very first draw, 8 bytes") {
+        // The constructor seeds an unset tiebreaker before anything else can
+        // ask for randomness, so the provider's FIRST request is that draw.
+        // (The agent owns its provider, so observe it through the agent.)
+        byoio::ice::IceAgentConfig cfg;
+        cfg.local = {"u", "p"};
+        cfg.remote = {"r", "q"};
+        byoio::ice::IceAgent<RecordingCrypto> agent{cfg};
+        const auto& rec = agent.crypto();
+        REQUIRE(rec.calls >= 1);  // at least the tiebreaker draw
+        CHECK(rec.first_n == 8);  // and it was 8 bytes, as §16.1 needs
+    }
+
+    TEST_CASE("the seeded tiebreaker lands on the wire in [0, 2^63-1]") {
+        // 0xA5 repeated is 0xA5A5A5A5A5A5A5A5; the mask clears the top bit.
+        constexpr std::uint64_t kExpected = 0xA5A5A5A5A5A5A5A5ull & 0x7FFF'FFFF'FFFF'FFFFull;
+        byoio::ice::IceAgentConfig cfg;
+        cfg.local = {"u", "p"};
+        cfg.remote = {"r", "q"};
+        cfg.role = byoio::ice::IceRole::Controlling;
+        byoio::ice::IceAgent<RecordingCrypto> agent{cfg};
+        REQUIRE(agent.handle_write(byoio::ice::add_local_candidate(
+            host_cand(byoio::core::TransportAddress::ipv4({127, 0, 0, 1}, 1)))));
+        REQUIRE(agent.handle_write(byoio::ice::add_remote_candidate(
+            host_cand(byoio::core::TransportAddress::ipv4({127, 0, 0, 1}, 2)))));
+        REQUIRE(agent.handle_write(byoio::ice::start_ice_checks()));
+        REQUIRE(agent.handle_timeout(byoio::ice::IceAgent<RecordingCrypto>::time_type{} +
+                                     std::chrono::milliseconds(5)));
+        auto out = agent.poll_write();
+        REQUIRE(out.has_value());
+        auto m = byoio::stun::decode(to_span(out->bytes));
+        REQUIRE(m.has_value());
+        std::optional<std::uint64_t> seen;
+        for (const auto& a : m.value().attrs) {
+            if (a.type == byoio::stun::kAttrIceControlling) {
+                if (const auto* c = std::get_if<byoio::stun::IceControlling>(&a.value))
+                    seen = c->tiebreaker;
+            }
+        }
+        REQUIRE(seen.has_value());
+        CHECK(*seen == kExpected);
+        CHECK(*seen <= 0x7FFF'FFFF'FFFF'FFFFull);  // the §16.1 range
+    }
+
+    TEST_CASE("the mDNS name is 16 provider bytes in hex") {
+        RecordingCrypto c;
+        const auto name = byoio::ice::generate_mdns_name(c);
+        CHECK(c.calls == 1);
+        CHECK(c.last_n == 16);
+        CHECK(name == std::string("a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5") + ".local");
     }
 }

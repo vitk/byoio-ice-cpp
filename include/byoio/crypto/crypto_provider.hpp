@@ -2,7 +2,8 @@
 //
 // STUN/TURN cryptography is protocol-mandated (not optional): long-term auth
 // uses MD5 of ha1, MESSAGE-INTEGRITY uses HMAC-SHA1, MESSAGE-INTEGRITY-SHA256
-// uses HMAC-SHA256, FINGERPRINT uses CRC-32.  The core depends only on this
+// uses HMAC-SHA256, FINGERPRINT uses CRC-32, and every security-relevant
+// random value comes from random_bytes.  The core depends only on this
 // concept, never on a concrete backend, so tests inject NullCrypto and
 // production injects OpenSSLCrypto.
 #pragma once
@@ -15,13 +16,27 @@
 
 namespace byoio::crypto {
 
+// `random_bytes` is the randomness source for every security-relevant value
+// the protocol layers draw: STUN/TURN transaction IDs, ICE tiebreakers
+// (RFC 8445 §16.1 requires them to be unpredictable), mDNS obfuscation names
+// and server nonce secrets. It MUST fill every byte of `out`.
+//
+// Failure contract: a provider that cannot obtain secure randomness THROWS
+// (std::runtime_error, like the hashing methods). It must never return with
+// `out` partly or wholly unfilled, and never fall back to a weaker source:
+// a predictable transaction ID or tiebreaker is a protocol-level weakness
+// (response spoofing, forcing the ICE role), so failing loudly is the only
+// safe outcome. The method is `const` so it can be called from `const`
+// members (nonce issuance) and from a constructor body.
 template <class C>
-concept CryptoProvider = requires(C& c, byoio::core::ByteSpan key, byoio::core::ByteSpan msg) {
+concept CryptoProvider = requires(C& c, byoio::core::ByteSpan key, byoio::core::ByteSpan msg,
+                                  byoio::core::MutByteSpan out) {
     { c.hmac_sha1(key, msg) } -> std::same_as<std::array<std::byte, 20>>;
     { c.hmac_sha256(key, msg) } -> std::same_as<std::array<std::byte, 32>>;
     { c.sha256(msg) } -> std::same_as<std::array<std::byte, 32>>;
     { c.md5(msg) } -> std::same_as<std::array<std::byte, 16>>;
     { c.crc32(msg) } -> std::same_as<std::uint32_t>;
+    { c.random_bytes(out) } -> std::same_as<void>;
 };
 
 }  // namespace byoio::crypto

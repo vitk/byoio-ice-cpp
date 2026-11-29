@@ -13,13 +13,13 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <map>
 #include <optional>
-#include <random>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -456,6 +456,10 @@ public:
     [[nodiscard]] ChecklistState state() const { return checklist_.state(cfg_.components); }
     [[nodiscard]] IceRole role() const noexcept { return role_; }
     [[nodiscard]] const Checklist& checklist() const noexcept { return checklist_; }
+    // The agent's crypto provider (the one every check, tiebreaker and
+    // random draw goes through). Exposed so an application can share it,
+    // and so a test can observe what the agent asked of it.
+    [[nodiscard]] const CP& crypto() const noexcept { return crypto_; }
 
 private:
     std::vector<CandidatePair> bounded_pairs(const std::vector<Candidate>& locals,
@@ -852,9 +856,18 @@ private:
 
     struct Retired;  // defined with the members; used in parameter lists below
 
-    [[nodiscard]] static std::uint64_t random_tiebreaker() {
+    // RFC 8445 §16.1: the tiebreaker is "a random number in [0, 2^63-1]",
+    // and §7.3.1.1 makes it security-relevant: in a role glare the larger
+    // tiebreaker decides who is Controlling, so a peer that can predict it
+    // can force the role. Drawn from the provider's CSPRNG -- the previous
+    // version read the standard library's non-cryptographic random device,
+    // which the standard does not require to be unpredictable. Non-static
+    // so it can reach the agent's `crypto_`.
+    [[nodiscard]] std::uint64_t random_tiebreaker() const {
+        std::array<std::byte, 8> raw{};
+        crypto_.random_bytes(byoio::core::MutByteSpan{raw.data(), raw.size()});
         std::uint64_t seed = 0;
-        for (unsigned i = 0; i < 2; ++i) seed = (seed << 32) | std::random_device{}();
+        for (auto b : raw) seed = (seed << 8) | std::to_integer<std::uint8_t>(b);
         return seed & 0x7FFF'FFFF'FFFF'FFFFull;  // [0, 2^63-1] per §16.1
     }
 

@@ -423,7 +423,11 @@ private:
 
     CredentialPolicy* creds_ = nullptr;
     std::string default_realm_{"example.org"};
-    ServerNonces<CP> nonces_;
+    // Declared BEFORE nonces_: the nonce validator seeds its secret from
+    // this object in the member-init list, and members initialize in
+    // declaration order.
+    CP crypto_{};
+    ServerNonces<CP> nonces_{crypto_};  // default member init: always valid, never mis-ordered
     // Keyed by (source, txn id), not txn id alone -- see send_response()/
     // handle_read() for why.
     std::map<std::pair<TransportAddress, TxnId>, CacheEntry> txn_cache_;
@@ -431,7 +435,6 @@ private:
              std::function<std::optional<StunMessage>(const StunMessage&, TransportAddress)>>
         handlers_;
     std::deque<ServerOutbound> outbound_;
-    CP crypto_{};
     TimePoint now_{seed_now()};  // last-seen time (handle_timeout advances)
 };
 

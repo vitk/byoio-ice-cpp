@@ -54,7 +54,7 @@ change done.
 | `ice_agent_tests.cpp` | [`ice`](../include/byoio/ice/README.md) | Full two-`IceAgent` convergence, role conflict, trickle, ICE-lite, consent, restart | M8-M10 |
 | `ice_sdp_candidate_tests.cpp` | [`ice`](../include/byoio/ice/README.md) | SDP candidate-attribute parse/format round-trips, mDNS `.local` support | M9a |
 | `ice_gather_tests.cpp` | [`ice`](../include/byoio/ice/README.md) | `CandidateGatherer`: host/srflx/relay sourcing, mDNS name assignment | M11a-c |
-| `ice_mdns_tests.cpp` | [`ice`](../include/byoio/ice/README.md) | `generate_mdns_name()`/`has_mdns_suffix()` | M11c |
+| `ice_mdns_tests.cpp` | [`ice`](../include/byoio/ice/README.md) | `generate_mdns_name(RNG&)`/`generate_mdns_name(const CP&)`/`has_mdns_suffix()` | M11c |
 | `netsim_network_tests.cpp` | [`netsim`](../include/byoio/netsim/README.md) | `SimNetwork` fabric: delivery, impairment, virtual clock, routing | M12a |
 | `netsim_nat_tests.cpp` | [`netsim`](../include/byoio/netsim/README.md) | `NatBox`: every RFC 4787 axis, presets, hairpinning, double-NAT chains | M12b |
 | `netsim_stun_tests.cpp` | [`netsim`](../include/byoio/netsim/README.md) | Real `StunClientTransaction`/`StunServerAgent` over `SimNetwork` | M12c |

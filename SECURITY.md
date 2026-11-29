@@ -81,10 +81,14 @@ Out of scope (but feel free to open a regular issue):
   concept. Production must inject `OpenSSLCrypto` (the default);
   `NullCrypto` is a deterministic test double with **no security** and must
   never ship.
-- **Randomness** for transaction IDs, ICE tiebreakers and mDNS names
-  currently comes from `std::random_device`. On mainstream platforms that is
-  the OS CSPRNG, but the C++ standard does not guarantee it — see
-  `include/byoio/stun/txn_id.hpp`. An injectable CSPRNG seam is planned.
+- **Randomness** for transaction IDs, ICE tiebreakers, mDNS names and server
+  nonce secrets comes from `CryptoProvider::random_bytes` — `RAND_bytes`
+  with the default `OpenSSLCrypto`. There is no provider-free path: the
+  former `std::random_device` generators were removed because the C++
+  standard does not require that source to be cryptographically secure. A
+  custom provider's `random_bytes` must fill every byte or throw; never let
+  it fall back to a weaker source. (Earlier releases used
+  `std::random_device` for these values.)
 - MESSAGE-INTEGRITY and nonce comparisons use a constant-time fold; the
   property is a property of the optimized machine code and is checked by
   `tools/check_constant_time.sh`, not by the unit suite.

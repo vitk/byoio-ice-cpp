@@ -388,7 +388,7 @@ private:
             c.priority = compute_priority(c.type, kDefaultLocalPreference, c.component);
             interfaces_.push_back(iface.address);
             if (cfg_.mdns) {
-                std::string name = generate_mdns_name();
+                std::string name = generate_mdns_name(crypto_);
                 requests_.push_back(
                     GatherRequest{GatherRequest::Kind::RegisterMdnsName, name, c.address});
                 c.mdns_name = std::move(name);
@@ -533,6 +533,9 @@ private:
 
     enum class State { Idle, EnumeratingInterfaces, Gathering, Done } state_{State::Idle};
     GatherConfig cfg_;
+    // Randomness source for the mDNS obfuscation names (GatherConfig::mdns);
+    // the embedded STUN/TURN machines are parameterized on the same CP.
+    CP crypto_{};
     std::deque<GatherRequest> requests_;
     FoundationTable foundations_;
     std::vector<TransportAddress> interfaces_;  // post-filter interfaces, index-stable

@@ -160,7 +160,7 @@ void answer(const IceOutboundDatagram& dg, const std::uint8_t* p, std::size_t n)
 // all run against real credentials.
 void inject_check(const std::uint8_t* p, std::size_t n) {
     auto req = build_check_request(
-        byoio::stun::random_txn_id(), me.ufrag, them, 1u + (p[4 % n] << 24),
+        byoio::stun::random_txn_id(crypto), me.ufrag, them, 1u + (p[4 % n] << 24),
         (p[5 % n] & 1u) ? IceRole::Controlling : IceRole::Controlled,
         (static_cast<std::uint64_t>(p[6 % n]) << 32) | p[7 % n], (p[8 % n] & 1u) != 0, crypto);
     if (!req) return;

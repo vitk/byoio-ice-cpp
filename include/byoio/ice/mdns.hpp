@@ -25,7 +25,10 @@
 // already-resolved address.
 #pragma once
 
+#include <array>
 #include <cctype>
+#include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <random>
@@ -36,6 +39,7 @@
 #include "byoio/core/error.hpp"
 #include "byoio/core/result.hpp"
 #include "byoio/core/transport_address.hpp"
+#include "byoio/crypto/crypto_provider.hpp"
 
 namespace byoio::ice {
 
@@ -65,11 +69,19 @@ concept MdnsResolver = requires(R& r, const std::string& name) {
 // ---- Name generation (RFC 8828 §3.1) ----
 
 // Generates a random "<32 hex chars>.local" name using the supplied RNG.
-// Exposed with an explicit RNG parameter so tests can seed it for
-// reproducibility; real callers should use the no-argument overload below,
-// which seeds from std::random_device (predictable names would defeat the
-// whole point of obfuscating the address).
+// This RNG overload exists so tests can seed it for reproducibility, and for
+// callers that already hold a suitable generator. For security-relevant use
+// prefer the CryptoProvider overload below: RFC 8828 obfuscation is only as
+// good as the name's unpredictability, and a seeded Mersenne Twister is
+// trivially recovered from its output.
+//
+// Constrained to real uniform random bit generators so it cannot swallow a
+// CryptoProvider argument: both overloads take one parameter, and without
+// the constraint the non-const RNG& binding beat const CP& for a non-const
+// provider. A type that models both is rejected rather than guessed about.
 template <class RNG>
+    requires std::uniform_random_bit_generator<std::remove_cvref_t<RNG>> &&
+             (!byoio::crypto::CryptoProvider<std::remove_cvref_t<RNG>>)
 [[nodiscard]] std::string generate_mdns_name(RNG& rng) {
     std::uniform_int_distribution<std::uint64_t> dist;
     const std::uint64_t hi = dist(rng);
@@ -80,11 +92,25 @@ template <class RNG>
     return std::string(buf, 32) + ".local";
 }
 
-[[nodiscard]] inline std::string generate_mdns_name() {
-    std::random_device rd;
-    std::mt19937_64 rng{(static_cast<std::uint64_t>(rd()) << 32) ^
-                        static_cast<std::uint64_t>(rd())};
-    return generate_mdns_name(rng);
+// Security-relevant overload: 128 bits straight from the provider's CSPRNG,
+// formatted as the same "<32 hex chars>.local". This replaces the former
+// no-argument overload, which seeded a std::mt19937_64 from std::random_device
+// -- a Twister's entire state is recoverable from 312 outputs, so one
+// observed name would let an attacker predict every later name. No RNG is
+// involved here, so there is nothing to recover.
+template <class CP>
+[[nodiscard]] inline std::string generate_mdns_name(const CP& crypto) {
+    std::array<std::byte, 16> raw{};
+    crypto.random_bytes(byoio::core::MutByteSpan{raw.data(), raw.size()});
+    constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(32);
+    for (auto b : raw) {
+        const auto v = std::to_integer<std::uint8_t>(b);
+        out.push_back(kHex[v >> 4]);
+        out.push_back(kHex[v & 0xFu]);
+    }
+    return out + ".local";
 }
 
 // True for a case-insensitive ".local" suffix (RFC 8828 candidate names).

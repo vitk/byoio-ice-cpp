@@ -235,7 +235,7 @@ A per-feature checklist with covered/partial/gap status lives in
   (RFC 8838), ICE-lite (§4.2), consent freshness (RFC 7675), and ICE restart (§9)),
   `gather.hpp` (`CandidateGatherer`: host/srflx/relay candidate gathering,
   `InterfaceEnumerator` adapter concept, RFC 8828 mDNS opt-in), `mdns.hpp`
-  (`MdnsRegistrar`/`MdnsResolver` adapter concepts + `generate_mdns_name()`),
+  (`MdnsRegistrar`/`MdnsResolver` adapter concepts + `generate_mdns_name(crypto)`),
   `sdp_candidate.hpp` (RFC 8839 §5.1 `a=candidate:...` string parse/format, with
   opt-in mDNS `.local` name support). New PRIORITY/USE-CANDIDATE/
   ICE-CONTROL(LED|LING) attributes live in `byoio/stun/attr.hpp` alongside the existing

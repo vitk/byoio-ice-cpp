@@ -43,6 +43,18 @@ public:
     std::array<std::byte, 32> sha256(ByteSpan) const noexcept { return {}; }
     std::array<std::byte, 16> md5(ByteSpan) const noexcept { return {}; }
     std::uint32_t crc32(ByteSpan) const noexcept { return 0; }
+    // random_bytes: deterministic strictly-increasing sequence, NOT zeros.
+    // All-zero ids collide in the (address, txn-id)-keyed pending/cache
+    // maps (a 401 reissue would equal its original request). See
+    // NullCrypto for the rationale; these stubs predate that class and are
+    // kept per-suite so each test TU stays self-contained.
+    void random_bytes(MutByteSpan out) const noexcept {
+        static std::uint64_t seq = 0;
+        const auto v = ++seq;
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            out[i] = static_cast<std::byte>((v >> (8u * (i % 8u))) & 0xFFu);
+        }
+    }
 };
 static_assert(byoio::crypto::CryptoProvider<StubCrypto>);
 

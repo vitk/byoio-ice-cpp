@@ -226,7 +226,7 @@ private:
     void emit(CheckEvent e) { results_.push_back(std::move(e)); }
 
     result<void, Error> send_request() {
-        txn_id_ = byoio::stun::random_txn_id();
+        txn_id_ = byoio::stun::random_txn_id(crypto_);
         auto built = build_check_request(txn_id_, cmd_.local_ufrag, cmd_.peer, cmd_.priority,
                                          cmd_.role, cmd_.tiebreaker, cmd_.use_candidate, crypto_);
         if (!built) return built.error();

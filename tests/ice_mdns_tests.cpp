@@ -1,7 +1,10 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <random>
+#include <set>
 #include <string>
 
+#include "byoio/crypto/null_crypto.hpp"
+#include "byoio/crypto/openssl_crypto.hpp"
 #include "byoio/ice/mdns.hpp"
 #include "doctest.h"
 
@@ -34,10 +37,44 @@ TEST_SUITE("mDNS name generation (RFC 8828 §3.1)") {
         CHECK(a != b);
     }
 
-    TEST_CASE("the no-argument overload also produces a well-formed name") {
-        auto name = generate_mdns_name();
+    // The former no-argument overload (std::mt19937_64 seeded from
+    // std::random_device) was REMOVED: a Twister's state is recoverable from
+    // its output, so observed names predicted later ones. The replacement
+    // draws from the CryptoProvider.
+    TEST_CASE("the CryptoProvider overload produces a well-formed name") {
+        byoio::crypto::OpenSSLCrypto crypto;
+        auto name = generate_mdns_name(crypto);
         CHECK(name.size() == 32 + 6);
         CHECK(name.substr(32) == ".local");
+        for (char c : name.substr(0, 32)) {
+            CHECK(((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')));
+        }
+    }
+
+    TEST_CASE("the CryptoProvider overload does not repeat names") {
+        // 128 CSPRNG bits: a collision in 64 draws would indicate a broken
+        // randomness source, not bad luck.
+        byoio::crypto::OpenSSLCrypto crypto;
+        std::set<std::string> seen;
+        for (int i = 0; i < 64; ++i) seen.insert(generate_mdns_name(crypto));
+        CHECK(seen.size() == 64);
+    }
+
+    TEST_CASE("a deterministic provider yields distinct, well-formed names") {
+        // NullCrypto draws from a counter SHARED across all instances (two
+        // independently created machines must still get distinct ids), so
+        // "two instances agree" is NOT a property it has -- an earlier draft
+        // of this test asserted that and failed. What it does guarantee is
+        // a strictly advancing sequence: never a repeat, always well-formed.
+        byoio::crypto::NullCrypto a, b;
+        const auto x = generate_mdns_name(a);
+        const auto y = generate_mdns_name(b);
+        CHECK(x != y);
+        CHECK(x.size() == 32 + 6);
+        CHECK(x.substr(32) == ".local");
+        for (char c : x.substr(0, 32)) {
+            CHECK(((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')));
+        }
     }
 }
 

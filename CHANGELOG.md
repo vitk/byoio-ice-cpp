@@ -33,6 +33,62 @@ people reading the history -- not a compatibility promise.
 
 ### Security
 
+- **All security-relevant randomness now comes from the `CryptoProvider`.**
+  STUN/TURN transaction IDs, ICE tiebreakers, mDNS obfuscation names and
+  server nonce secrets are drawn from a new `CryptoProvider::random_bytes`
+  (`RAND_bytes` in `OpenSSLCrypto`). They previously came from
+  `std::random_device`, which the C++ standard only requires to be a
+  uniformly-distributed generator, not a cryptographic one -- and the mDNS
+  name generator seeded a `std::mt19937_64`, whose state is recoverable
+  from its output, so one observed name would have predicted later ones.
+  RFC 8489 §5 requires transaction IDs to be cryptographically random and
+  RFC 8445 §16.1 makes an unpredictable tiebreaker load-bearing (it decides
+  the role in a glare). The provider-free generators have been **removed**
+  so that no insecure default remains to be called by accident. The
+  routing is verified by tests using a provider that records what it was
+  asked to draw (and shown to fail when a site bypasses the provider).
+
+### Changed (breaking while 0.x)
+
+- **`CryptoProvider` gained a required method.** A provider must now
+  define `void random_bytes(byoio::core::MutByteSpan) const`, which fills
+  every byte or throws. A custom provider written against an earlier
+  release fails the `static_assert(CryptoProvider<...>)` with a compile
+  error until it adds this method. This is deliberate: the alternative is a
+  provider that silently cannot supply secure randomness. What to add:
+
+  ```cpp
+  void random_bytes(byoio::core::MutByteSpan out) const {
+      if (!out.empty()) {
+          if (RAND_bytes(reinterpret_cast<unsigned char*>(out.data()),
+                         static_cast<int>(out.size())) != 1)
+              throw std::runtime_error("random_bytes failed");
+      }
+  }
+  ```
+
+  Never let it return a partly filled buffer or fall back to a weaker
+  source. `NullCrypto` uses a deterministic shared counter (not zeros:
+  identical transaction IDs collide in the id-keyed pending and retransmission
+  caches -- measured as 51 of 66 TURN client tests failing).
+- **Removed `byoio::stun::random_txn_id()` (no arguments).** Use
+  `random_txn_id(crypto)`, passing the machine's `CryptoProvider`.
+- **Removed `byoio::ice::generate_mdns_name()` (no arguments).** Use
+  `generate_mdns_name(crypto)`. The seedable `generate_mdns_name(RNG&)`
+  overload is kept for tests and is now constrained to
+  `std::uniform_random_bit_generator` so it cannot capture a provider
+  argument.
+- **`byoio::stun::ServerNonces` is no longer default-constructible.** Its
+  constructor takes the provider (`explicit ServerNonces(CP&)`) because the
+  HMAC secret that makes nonces unforgeable is drawn from it. In
+  `StunServerAgent` and `TurnServerAgent` the `crypto_` member now precedes
+  `nonces_` (members initialize in declaration order).
+- `CandidateGatherer` holds a `CP` member (for mDNS names), and `IceAgent`
+  exposes it as `const CP& crypto() const`.
+- `tests/ice_mdns_tests.cpp`: the test of the removed no-argument overload
+  was replaced by three tests of the provider overload. This is a behavior
+  change in what the suite covers, not a silent weakening.
+
 - **MESSAGE-INTEGRITY and MESSAGE-INTEGRITY-SHA256 are compared in constant
   time.** `verify_message_integrity` and `verify_message_integrity_sha256`
   compared the recomputed MAC with `std::equal`, which stops at the first

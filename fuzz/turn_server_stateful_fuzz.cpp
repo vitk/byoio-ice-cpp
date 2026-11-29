@@ -166,7 +166,7 @@ bool send_signed(std::uint16_t method, const TransportAddress& client, Session& 
     TurnMessage m;
     m.method = method;
     m.cls = MsgClass::Request;
-    m.txn_id = byoio::stun::random_txn_id();
+    m.txn_id = byoio::stun::random_txn_id(crypto);
     if (method == kMethodAllocate) {
         m.attrs.push_back({kAttrRequestedTransport, TurnAttrValue{RequestedTransport{kProtoUdp}}});
     }
@@ -219,7 +219,7 @@ void advance_session(const TransportAddress& client, const std::uint8_t* p, std:
             TurnMessage ind;
             ind.method = kMethodSend;
             ind.cls = MsgClass::Indication;
-            ind.txn_id = byoio::stun::random_txn_id();
+            ind.txn_id = byoio::stun::random_txn_id(crypto);
             ind.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{s.peer}}});
             ind.attrs.push_back(
                 {kAttrData, TurnAttrValue{Data{Bytes{std::byte{p[9 % n]}, std::byte{0x55}}}}});

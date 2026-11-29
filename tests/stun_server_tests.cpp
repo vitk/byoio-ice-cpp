@@ -59,10 +59,26 @@ public:
     std::array<std::byte, 32> sha256(ByteSpan) const noexcept { return {}; }
     std::array<std::byte, 16> md5(ByteSpan) const noexcept { return {}; }
     std::uint32_t crc32(ByteSpan) const noexcept { return 0; }
+    // random_bytes: deterministic strictly-increasing sequence, NOT zeros.
+    // All-zero ids collide in the (address, txn-id)-keyed pending/cache
+    // maps (a 401 reissue would equal its original request). See
+    // NullCrypto for the rationale; these stubs predate that class and are
+    // kept per-suite so each test TU stays self-contained.
+    void random_bytes(MutByteSpan out) const noexcept {
+        static std::uint64_t seq = 0;
+        const auto v = ++seq;
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            out[i] = static_cast<std::byte>((v >> (8u * (i % 8u))) & 0xFFu);
+        }
+    }
 };
 static_assert(byoio::crypto::CryptoProvider<StubCrypto>);
 
 using Server = StunServerAgent<StubCrypto>;
+// Randomness for test-built requests. The suite's StubCrypto yields a
+// deterministic sequence, so ids are reproducible and never collide across
+// independently built messages.
+StubCrypto test_id_crypto{};
 
 // Injectable clock: file-scope time; Harness seeds each instance.
 namespace {
@@ -127,7 +143,7 @@ Bytes make_binding_request_unknown_attr(TxnId txn, std::uint16_t attr_type) {
 
 template <class Agent>
 std::string issued_nonce(Agent& agent, TransportAddress source) {
-    const auto id = random_txn_id();
+    const auto id = random_txn_id(test_id_crypto);
     REQUIRE(agent.handle_read({source, make_binding_request(id)}));
     auto out = agent.poll_write();
     REQUIRE(out);
@@ -667,8 +683,8 @@ TEST_CASE("long-term server rejects expired, tampered and cross-source nonces") 
         RealServer other{&creds};
         nonce = issued_nonce(other, client);
     }
-    auto request =
-        make_authed_binding_request(random_txn_id(), "alice", "example.org", "secret", nonce);
+    auto request = make_authed_binding_request(random_txn_id(test_id_crypto), "alice",
+                                               "example.org", "secret", nonce);
     REQUIRE(agent.handle_read({source, request}));
     auto out = agent.poll_write();
     REQUIRE(out);
@@ -683,9 +699,9 @@ TEST_CASE("long-term server rejects expired, tampered and cross-source nonces") 
     }
     REQUIRE(stale);
     REQUIRE_FALSE(renewed.empty());
-    REQUIRE(
-        agent.handle_read({source, make_authed_binding_request(random_txn_id(), "alice",
-                                                               "example.org", "secret", renewed)}));
+    REQUIRE(agent.handle_read(
+        {source, make_authed_binding_request(random_txn_id(test_id_crypto), "alice", "example.org",
+                                             "secret", renewed)}));
     auto accepted = agent.poll_write();
     REQUIRE(accepted);
     CHECK(decode_response(to_span(accepted->bytes)).cls == MsgClass::Success);
@@ -693,7 +709,7 @@ TEST_CASE("long-term server rejects expired, tampered and cross-source nonces") 
 
 TEST_CASE("nonce lifetime also works with a negative injected clock epoch") {
     byoio::crypto::OpenSSLCrypto crypto;
-    ServerNonces<byoio::crypto::OpenSSLCrypto> nonces;
+    ServerNonces<byoio::crypto::OpenSSLCrypto> nonces{crypto};  // secret from the provider
     const auto now = TimePoint{} - std::chrono::milliseconds(125);
     const auto token = nonces.issue(client, now, crypto);
     CHECK(nonces.valid(token, client, now, crypto));
@@ -713,8 +729,8 @@ TEST_CASE("STUN challenge and key selection use the configured realm") {
     agent.set_now(TimePoint{});
     auto nonce = issued_nonce(agent, client);
     REQUIRE(agent.handle_read(
-        {client, make_authed_binding_request(random_txn_id(), "alice", "attacker.realm", "secret",
-                                             nonce)}));
+        {client, make_authed_binding_request(random_txn_id(test_id_crypto), "alice",
+                                             "attacker.realm", "secret", nonce)}));
     auto out = agent.poll_write();
     REQUIRE(out);
     auto response = decode_response(to_span(out->bytes));
@@ -730,8 +746,8 @@ TEST_CASE("STUN challenge and key selection use the configured realm") {
     CHECK(challenged);
     CHECK(configured);
     REQUIRE(agent.handle_read(
-        {client, make_authed_binding_request(random_txn_id(), "alice", "configured.realm", "secret",
-                                             nonce)}));
+        {client, make_authed_binding_request(random_txn_id(test_id_crypto), "alice",
+                                             "configured.realm", "secret", nonce)}));
     out = agent.poll_write();
     REQUIRE(out);
     CHECK(decode_response(to_span(out->bytes)).cls == MsgClass::Success);

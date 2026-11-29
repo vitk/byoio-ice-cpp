@@ -68,8 +68,16 @@ inline bool base64url_decode(std::string_view in, core::Bytes& out) {
 template <class CP>
 class ServerNonces {
 public:
-    ServerNonces() {
-        const auto a = random_txn_id(), b = random_txn_id();
+    // The HMAC key that makes issued nonces unforgeable is drawn from the
+    // provider's CSPRNG at construction. There is no default constructor:
+    // a nonce validator with no provider would have no secure way to seed
+    // its secret, and a weak secret here would let a client mint valid
+    // nonces for any source address. The constructing server MUST pass its
+    // crypto member, which must be declared BEFORE this object (members
+    // initialize in declaration order -- passing a not-yet-constructed
+    // provider compiles and silently yields a predictable secret).
+    explicit ServerNonces(CP& crypto) {
+        const auto a = random_txn_id(crypto), b = random_txn_id(crypto);
         std::copy(a.begin(), a.end(), secret_.begin());
         std::copy(b.begin(), b.end(), secret_.begin() + a.size());
     }
@@ -80,7 +88,7 @@ public:
         for (std::size_t i = 0; i < 8; ++i)
             body[i] = std::byte(static_cast<std::uint64_t>(expires) >> (56 - i * 8));
         write_source(body, source);
-        const auto salt = random_txn_id();
+        const auto salt = random_txn_id(crypto);
         std::copy(salt.begin(), salt.end(), body.begin() + 27);
         const auto mac = crypto.hmac_sha256(core::ByteSpan{secret_}, core::to_span(body));
         body.insert(body.end(), mac.begin(), mac.end());

@@ -126,7 +126,8 @@ byoio_coverage_track(byoio_ice_gather_tests)
 # (the MdnsRegistrar/MdnsResolver adapter concepts are exercised indirectly
 # via CandidateGatherer's mdns opt-in above).
 add_executable(byoio_ice_mdns_tests ice_mdns_tests.cpp)
-target_link_libraries(byoio_ice_mdns_tests PRIVATE byoio::ice byoio_doctest)
+target_link_libraries(byoio_ice_mdns_tests PRIVATE byoio::ice byoio::crypto::openssl
+                                                 byoio_doctest)
 target_compile_features(byoio_ice_mdns_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_ice_mdns_tests COMMAND byoio_ice_mdns_tests)
 byoio_coverage_track(byoio_ice_mdns_tests)

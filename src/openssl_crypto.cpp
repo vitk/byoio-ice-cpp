@@ -4,6 +4,7 @@
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/params.h>
+#include <openssl/rand.h>
 
 #include <algorithm>
 #include <array>
@@ -134,6 +135,24 @@ std::uint32_t OpenSSLCrypto::crc32(byoio::core::ByteSpan msg) const noexcept {
               (crc >> 8);
     }
     return crc ^ 0xFFFFFFFFu;
+}
+
+void OpenSSLCrypto::random_bytes(byoio::core::MutByteSpan out) const {
+    // RAND_bytes is the CSPRNG (a DRBG seeded from the OS). Unlike
+    // RAND_priv_bytes it is fine for values that are not long-term secrets;
+    // transaction IDs and tiebreakers are sent on the wire anyway. An empty
+    // span is a no-op -- RAND_bytes(., 0) returns 1, but not every provider
+    // treats it that way and callers rely on the uniform contract.
+    if (out.empty()) return;
+    // std::byte is guaranteed to have the same size, alignment and
+    // representation as unsigned char, so this is the one cast that is
+    // always valid.
+    auto* dst = reinterpret_cast<unsigned char*>(out.data());
+    if (RAND_bytes(dst, static_cast<int>(out.size())) != 1) {
+        // Do not scrub: the caller must not use `out` after this throws,
+        // and partial bytes from a failed RAND_bytes carry no secret.
+        throw std::runtime_error("OpenSSLCrypto: RAND_bytes failed");
+    }
 }
 
 }  // namespace byoio::crypto
