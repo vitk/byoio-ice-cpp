@@ -31,6 +31,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.14.0] — 2026-11-29
+
 ### Security
 
 - **All security-relevant randomness now comes from the `CryptoProvider`.**
