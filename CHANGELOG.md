@@ -31,6 +31,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.14.1] — 2026-11-29
+
 ### Fixed
 
 - **`NullCrypto::random_bytes` had a data race.** Its shared id counter was
