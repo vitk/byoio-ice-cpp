@@ -39,17 +39,25 @@ is on by default — new warnings break the build.
    "fixed everywhere" claims, include the grep output in the commit; and
    keep the README's push/poll loop honest with a conformance test that
    implements it verbatim (see AGENTS.md's fix verification discipline).
+   A regression test must assert the observable its comment names -- REQUIRE
+   the event, the endpoint, the resource id -- never a proxy such as a
+   discarded poll or a bare "Completed"; and before you trust a new test,
+   break what it guards and watch it fail. Properties of the optimized
+   machine code (constant-time comparison, no data-dependent branches)
+   cannot be unit-tested: gate them mechanically instead
+   (`tools/check_constant_time.sh`), prove the gate fails on the thing it
+   replaces, and do not present a behavioral test as coverage for them.
 4. **RFC citations**: when a change is grounded in an RFC requirement,
    quote the exact clause in the code comment or PR description — use
    `tools/rfc_tool.py section <NNNN> <id>` to get verbatim text, and add
    any newly-needed RFC to `tools/rfcs/manifest.json`.
-4. **Sibling implementations**: if you fix a bug in one of several parallel
+5. **Sibling implementations**: if you fix a bug in one of several parallel
    implementations (e.g. the same validation in the STUN client, TURN
    client and ICE checks), grep for the siblings and fix them all — see
    AGENTS.md's "fix verification discipline" for the full checklist
    (including why a fix that bounds a failure mode needs its own edge-case
    review).
-5. **Conformance docs**: update `docs/conformance.md` for any
+6. **Conformance docs**: update `docs/conformance.md` for any
    covered/partial/gap change.
 
 ## Design constraints

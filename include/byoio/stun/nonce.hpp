@@ -12,6 +12,7 @@
 
 #include "byoio/core/bytes.hpp"
 #include "byoio/core/transport_address.hpp"
+#include "byoio/stun/integrity.hpp"
 #include "byoio/stun/retx.hpp"
 #include "byoio/stun/txn_id.hpp"
 
@@ -101,10 +102,9 @@ public:
         if (std::bit_cast<std::int64_t>(expires) <= seconds) return false;
         const auto mac =
             crypto.hmac_sha256(core::ByteSpan{secret_}, core::to_span(bytes).first(39));
-        unsigned difference = 0;
-        for (std::size_t i = 0; i < mac.size(); ++i)
-            difference |= std::to_integer<unsigned>(mac[i] ^ bytes[39 + i]);
-        return difference == 0;
+        // The token's MAC is an auth tag: compare in constant time (shared
+        // helper -- this was the one site that already did, by hand).
+        return fixed_time_equal(mac.data(), bytes.data() + 39, mac.size());
     }
 
 private:

@@ -36,6 +36,44 @@ using byoio::core::Writer;
 // XOR constant applied to the CRC-32 in FINGERPRINT (RFC 8489 §14.7).
 inline constexpr std::uint32_t kFingerprintXor = 0x5354554Eu;
 
+// Constant-time equality for fixed-length secrets (MACs, auth tags).
+//
+// std::equal / operator== on byte sequences short-circuit at the first
+// mismatch, so the comparison time reveals the length of the matching
+// prefix -- a classic timing oracle on a value the attacker controls the
+// guess for. This helper folds the XOR of every byte into one accumulator
+// and tests it once, so the data-dependent time is independent of WHERE the
+// inputs differ. Both inputs MUST have exactly `n` readable bytes: the
+// length is public here (the MAC's fixed size), so only byte values, never
+// the length, must stay out of the timing channel.
+//
+// THIS IS A PROPERTY OF THE OPTIMIZED MACHINE CODE, NOT OF THIS SOURCE. An
+// optimizer is free to recognize the fold and re-introduce an early exit,
+// which would silently undo the fix; it just as legitimately vectorizes
+// the loop (fine: the SIMD version still branches only on the index). No
+// behavioral test can tell the two apart -- they are functionally
+// identical. tools/check_constant_time.sh disassembles this function and
+// rejects any conditional branch keyed on loaded data; it passes on this
+// source and FAILS on a std::equal body, for clang and gcc at -O1..-Os
+// (at -O0 neither has a data-dependent exit, so the distinction only
+// exists in optimized code). Re-run it when this helper, the compiler or
+// the optimization flags change.
+//
+// If a crypto backend offers a memcmp with an explicit constant-time
+// contract (e.g. CRYPTO_memcmp), routing it through the CryptoProvider
+// concept would be stronger than this portable fold; it is not done here
+// because it would make the concept depend on a backend that not every
+// CryptoProvider (NullCrypto) can honor.
+[[nodiscard]] inline bool fixed_time_equal(const std::byte* a, const std::byte* b,
+                                           std::size_t n) noexcept {
+    unsigned difference = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        difference |= static_cast<unsigned>(std::to_integer<std::uint8_t>(a[i])) ^
+                      static_cast<unsigned>(std::to_integer<std::uint8_t>(b[i]));
+    }
+    return difference == 0;
+}
+
 namespace detail {
 
 // Locate an attribute of `type` in a serialized message; returns the offset of
@@ -200,7 +238,9 @@ inline result<bool, Error> verify_message_integrity(ByteSpan msg, ByteSpan key,
         covered > 0xFFFFu ? 0xFFFFu : static_cast<std::uint16_t>(covered);
     const auto input = detail::patched_prefix(msg, value_off - 4, len_field);
     const auto mac = crypto.hmac_sha1(key, ByteSpan{input.data(), input.size()});
-    return std::equal(mac.begin(), mac.end(), msg.begin() + value_off);
+    // Constant-time: a short-circuiting compare would leak the matching
+    // prefix length of the MAC through the response time.
+    return fixed_time_equal(mac.data(), msg.data() + value_off, mac.size());
 }
 
 inline result<bool, Error> verify_fingerprint(ByteSpan msg,
@@ -241,7 +281,10 @@ inline result<bool, Error> verify_message_integrity_sha256(
         covered > 0xFFFFu ? 0xFFFFu : static_cast<std::uint16_t>(covered);
     const auto input = detail::patched_prefix(msg, value_off - 4, len_field);
     const auto mac = crypto.hmac_sha256(key, ByteSpan{input.data(), input.size()});
-    return std::equal(mac.begin(), mac.begin() + digest_len, msg.begin() + value_off);
+    // Only the first `digest_len` bytes are on the wire (RFC 8489 §14.6
+    // permits a truncated SHA-256 tag); compare exactly those, in constant
+    // time.
+    return fixed_time_equal(mac.data(), msg.data() + value_off, digest_len);
 }
 
 }  // namespace byoio::stun

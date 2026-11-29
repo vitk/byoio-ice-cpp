@@ -1,0 +1,32 @@
+# Dependabot: keeps the supply chain current by opening PRs for updates.
+#
+# What can be tracked here:
+#   - GitHub Actions used by .github/workflows/*.yml. Dependabot searches
+#     that directory itself when `directory: "/"` is given.
+#
+# What CANNOT be tracked, and why (so nobody re-adds it in good faith):
+#   - The vendored doctest header (third_party/doctest/doctest.h). Dependabot
+#     has no ecosystem for a loose vendored file: `package-ecosystem:
+#     vendored` does not exist, and the `vendor: true` option applies only to
+#     bundler and gomod. Bump doctest by hand -- see
+#     third_party/doctest/README.md for the pinned version, upstream tag and
+#     the header's SHA-256, which must be re-verified on every bump.
+#   - OpenSSL. It is not vendored; it is found with find_package() on the
+#     runner image, so it follows the apt step in ci.yml.
+#
+# Dependabot alerts for vulnerable dependencies are a separate repository
+# setting (Settings -> "Code security"), not part of this file.
+
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "ci"
+      include: "scope"
+    labels:
+      - "dependencies"
+      - "github-actions"

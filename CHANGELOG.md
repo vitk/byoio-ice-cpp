@@ -6,7 +6,68 @@ All notable changes to this project are documented here. The format follows
 **minor versions are the compatibility boundary** (see README's "Using this
 as a dependency").
 
+## API stability
+
+**There is no stable API yet.** While the version is `0.x`:
+
+- Every `0.N` release may change the public headers in breaking ways. A
+  release's "Changed / breaking while 0.x" section lists the known breaks,
+  but it is a summary, not a contract.
+- Patch releases (`0.N.K`) only fix defects; they do not change behavior
+  except where the old behavior was the defect (such entries are marked as
+  behavior changes).
+- **Pin an exact tag.** Do not float on `master`, and do not assume a range
+  like `>=0.13` is safe across minors.
+- What counts as "public": everything under `include/byoio/`, the CMake
+  options in the top-level `CMakeLists.txt`, and the documented adapter
+  loops (the README's clock contract). `tests/`, `examples/`, `fuzz/` and
+  `tools/` are not API.
+
+A `1.0` will be tagged once the retained limitations in
+`docs/conformance.md` are either implemented or explicitly declared
+permanent, and the public headers have had a pass dedicated to shape rather
+than to fixes. Until then this file is a record of *what changed*, for
+people reading the history -- not a compatibility promise.
+
 ## [Unreleased]
+
+### Security
+
+- **MESSAGE-INTEGRITY and MESSAGE-INTEGRITY-SHA256 are compared in constant
+  time.** `verify_message_integrity` and `verify_message_integrity_sha256`
+  compared the recomputed MAC with `std::equal`, which stops at the first
+  differing byte -- a timing oracle on a value an attacker chooses guesses
+  for. Both now use a new `byoio::stun::fixed_time_equal` (an XOR-fold
+  that branches only on the public length); the nonce validator's
+  hand-rolled constant-time compare was folded onto the same helper. The
+  property is one of the optimized machine code, not the source, so it
+  cannot be unit-tested: it is checked by the new
+  `tools/check_constant_time.sh`, which disassembles the helper and rejects
+  any conditional branch keyed on loaded data. Verified green for clang and
+  gcc at `-O0`..`-Os`, and verified to FAIL when the helper body is
+  reverted to `std::equal` (at `-O1` and above on both compilers).
+  Real-interop confirmation against coturn and libnice.
+
+### Added
+
+- `SECURITY.md`: vulnerability reporting policy, supported-versions table,
+  in-scope / out-of-scope definition, and hardening notes for integrators.
+- `.github/dependabot.yml`: monthly version updates for the GitHub Actions
+  used by CI. (The vendored doctest header cannot be tracked by Dependabot
+  -- there is no `vendored` ecosystem; its README documents the manual
+  bump, which must re-verify the header's SHA-256.)
+- "API stability" statement at the top of this file: there is no stable API
+  while the version is `0.x`; pin an exact tag.
+
+### Changed
+
+- Documentation: `AGENTS.md` and `CONTRIBUTING.md` gain two verification
+  rules learned from the last review rounds -- a regression test must
+  assert the observable its comment names (never a discarded poll or a bare
+  "Completed", and it must be seen to fail before it is trusted), and
+  properties of the optimized machine code must be gated mechanically
+  rather than covered by a behavioral test. CONTRIBUTING's PR checklist is
+  renumbered (three items shared two numbers).
 
 ### Fixed
 

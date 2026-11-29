@@ -56,6 +56,29 @@ partial, or had introduced regressions invisible to the shipped tests:
   time handling, run a test that literally implements the documented loop
   (no undocumented `set_now` calls) and asserts timing -- documentation
   drift is a defect, not a cosmetic issue.
+- **A regression test asserts the observable its comment names, not a
+  proxy.** Three consecutive review rounds found only test-fidelity
+  defects: a fixture that reported the destination as the sender and
+  still "completed"; a success delivered to a transaction id a 438 had
+  already retired (silently ignored); a timeout case that never installed
+  the resource whose re-arm it claimed to cover. Each test was green the
+  whole time. So: REQUIRE the event you claim happened -- never
+  `(void)`-discard a poll and move on; assert the specific endpoint /
+  resource / id, not just "state == Completed"; and before trusting a new
+  test, break the thing it guards and watch it fail. A test that cannot be
+  made to fail by the regression it names is not a test. Same for
+  filters: a doctest `-tc`/`-ts` pattern that matches nothing prints
+  `test cases: 0` and exits 0 -- always check the count, not the status.
+- **Some properties cannot be unit-tested; gate them mechanically
+  instead, and say so.** Constant-time comparison, freedom from
+  data-dependent branches, and other properties of the *optimized machine
+  code* are invisible to behavioral tests (an XOR-fold and `std::equal`
+  are functionally identical). Do not ship a unit test next to such code
+  and call it coverage. Disassemble and check (`tools/
+  check_constant_time.sh` is the pattern: noinline wrapper, production
+  optimization level, reject the bad instruction pattern), prove the
+  check FAILS on the thing it replaces, and document in the code that the
+  property lives in the binary.
 
 
 Lessons from a repo recheck that found several prior "fixed" P1/P2 items

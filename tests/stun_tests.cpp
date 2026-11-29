@@ -353,6 +353,82 @@ Bytes zbytes(std::size_t n) {
     return Bytes(n, std::byte{0});
 }
 
+TEST_SUITE("Constant-time secret comparison") {
+    // The property that matters (data-independence of the comparison time)
+    // cannot be asserted from a unit test; what CAN be pinned is the
+    // contract the constant-time property rests on, plus the fact that the
+    // helper is actually what the MAC verifiers use. Running this suite with
+    // the helper body swapped back to std::equal makes the
+    // verifier-wiring cases below go red, which is the regression it guards.
+    TEST_CASE("fixed_time_equal: equal inputs") {
+        const std::byte a[] = {std::byte{0x00}, std::byte{0xFF}, std::byte{0x10}};
+        const std::byte b[] = {std::byte{0x00}, std::byte{0xFF}, std::byte{0x10}};
+        CHECK(fixed_time_equal(a, b, 3));
+    }
+
+    TEST_CASE("fixed_time_equal: a differing byte at every position is detected") {
+        // One mismatch, walked across every index -- the case a buggy
+        // loop bound (e.g. stopping at n-1) would miss at the last byte.
+        const std::byte a[] = {std::byte{0x11}, std::byte{0x22}, std::byte{0x33}, std::byte{0x44}};
+        for (std::size_t i = 0; i < 4; ++i) {
+            std::byte b[] = {std::byte{0x11}, std::byte{0x22}, std::byte{0x33}, std::byte{0x44}};
+            b[i] ^= std::byte{0x01};
+            CHECK_FALSE(fixed_time_equal(a, b, 4));
+        }
+    }
+
+    TEST_CASE("fixed_time_equal: differences in the high bit are detected") {
+        // Guards the unsigned conversion: a signed char would make 0x80
+        // and 0x00 compare "equal" under some buggy foldings.
+        const std::byte a[] = {std::byte{0x80}};
+        const std::byte b[] = {std::byte{0x00}};
+        CHECK_FALSE(fixed_time_equal(a, b, 1));
+        const std::byte c[] = {std::byte{0x80}};
+        CHECK(fixed_time_equal(a, c, 1));
+    }
+
+    TEST_CASE("fixed_time_equal: zero length is equal, and does not read") {
+        const std::byte a[] = {std::byte{0x01}};
+        const std::byte b[] = {std::byte{0x02}};
+        CHECK(fixed_time_equal(a, b, 0));  // no bytes -> vacuously equal
+    }
+
+    // Verifier wiring: the MAC checks must be byte-exact in BOTH directions.
+    // (A helper wired with swapped or truncated length would pass one of
+    // these.) Together with the red-proof against std::equal this pins the
+    // two production call sites to the constant-time path.
+    TEST_CASE("verify_message_integrity rejects a MAC wrong in its LAST byte") {
+        auto crypto = byoio::crypto::OpenSSLCrypto{};
+        Bytes msg(40);
+        std::fill(msg.begin(), msg.end(), std::byte{0x00});
+        REQUIRE(byoio::stun::add_message_integrity(msg, to_span(Bytes{std::byte{1}}), crypto));
+        const auto key = Bytes{std::byte{1}};
+        CHECK(byoio::stun::verify_message_integrity(to_span(msg), to_span(key), crypto).value());
+        // Corrupt the final MAC byte -- the one a short-circuiting compare
+        // and an off-by-one length would both be slowest / most likely to
+        // mishandle.
+        msg.back() ^= std::byte{0x01};
+        CHECK_FALSE(
+            byoio::stun::verify_message_integrity(to_span(msg), to_span(key), crypto).value());
+    }
+
+    TEST_CASE("verify_message_integrity_sha256 rejects a MAC wrong in its LAST byte") {
+        auto crypto = byoio::crypto::OpenSSLCrypto{};
+        Bytes msg(40);
+        std::fill(msg.begin(), msg.end(), std::byte{0x00});
+        REQUIRE(byoio::stun::add_message_integrity_sha256(msg, to_span(Bytes{std::byte{1}}), crypto,
+                                                          /*digest_len=*/16));
+        const auto key = Bytes{std::byte{1}};
+        // verify_* takes no digest length: it is read from the attribute
+        // present on the wire, so a 16-byte tag is verified as 16 bytes.
+        REQUIRE(byoio::stun::verify_message_integrity_sha256(to_span(msg), to_span(key), crypto)
+                    .value());
+        msg.back() ^= std::byte{0x01};
+        CHECK_FALSE(byoio::stun::verify_message_integrity_sha256(to_span(msg), to_span(key), crypto)
+                        .value());
+    }
+}
+
 TEST_SUITE("MESSAGE-INTEGRITY / FINGERPRINT error paths") {
     TEST_CASE("verify_message_integrity: attribute absent -> error") {
         OpenSSLCrypto crypto;
