@@ -349,7 +349,7 @@ target_link_libraries(my_app PRIVATE byoio::stun byoio::turn byoio::ice byoio::c
 
 ## Using this as a dependency
 
-This is a `0.15.0`, pre-1.0 library:
+This is a `0.15.1`, pre-1.0 library:
 
 - No API/ABI stability guarantees yet -- expect breaking changes between minor versions.
 - Pin an exact tag or commit for anything beyond local experimentation; don't float on `master`.

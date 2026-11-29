@@ -31,6 +31,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.15.1] — 2026-11-29
+
 ### Changed
 
 - **CI runs a ThreadSanitizer job.** A new `thread sanitizer` job builds the
