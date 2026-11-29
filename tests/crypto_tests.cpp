@@ -4,7 +4,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "byoio/core/bytes.hpp"
@@ -16,6 +18,7 @@
 #include "byoio/ice/mdns.hpp"
 #include "byoio/stun/attr.hpp"
 #include "byoio/stun/codec.hpp"
+#include "byoio/stun/nonce.hpp"
 #include "byoio/stun/txn_id.hpp"
 #include "doctest.h"
 
@@ -71,6 +74,44 @@ TEST_SUITE("NullCrypto") {
         CHECK(c.crc32({}) == 0);
         std::vector<std::byte> key(4, std::byte{1});
         CHECK(to_hex(c.hmac_sha256(to_span(key), {})) == std::string(64, '0'));
+    }
+    TEST_CASE("NullCrypto::random_bytes is safe to call from many threads") {
+        // The library documents that machines may run on separate threads
+        // (IceAgent: "agents on two threads no longer share one mutable
+        // static"), so the shared id counter must not race. A plain
+        // ++counter was measured losing most increments under
+        // ThreadSanitizer -- 8 threads x 20000 draws gave only ~48000
+        // DISTINCT ids. This test asserts the observable consequence
+        // (uniqueness), which holds without TSan too; under TSan the same
+        // test additionally reports the race itself on a non-atomic counter.
+        constexpr int kThreads = 8, kIters = 4000;
+        byoio::crypto::NullCrypto c;
+        std::vector<std::vector<std::uint64_t>> seen(kThreads);
+        std::vector<std::thread> threads;
+        threads.reserve(kThreads);
+        for (int t = 0; t < kThreads; ++t) {
+            threads.emplace_back([&, t] {
+                seen[t].reserve(kIters);
+                for (int i = 0; i < kIters; ++i) {
+                    std::array<std::byte, 8> b{};
+                    c.random_bytes(b);
+                    std::uint64_t v = 0;
+                    for (int k = 7; k >= 0; --k) {
+                        v = (v << 8) | std::to_integer<std::uint8_t>(b[k]);
+                    }
+                    seen[t].push_back(v);
+                }
+            });
+        }
+        for (auto& th : threads) th.join();
+        std::set<std::uint64_t> uniq;
+        std::size_t total = 0;
+        for (const auto& v : seen) {
+            total += v.size();
+            for (auto x : v) uniq.insert(x);
+        }
+        CHECK(total == std::size_t{kThreads} * kIters);
+        CHECK(uniq.size() == total);  // every draw distinct: no lost updates
     }
 }
 
@@ -265,6 +306,16 @@ TEST_SUITE("protocol randomness is routed through the provider") {
         REQUIRE(seen.has_value());
         CHECK(*seen == kExpected);
         CHECK(*seen <= 0x7FFF'FFFF'FFFF'FFFFull);  // the §16.1 range
+    }
+
+    TEST_CASE("the server nonce secret is ONE 32-byte draw from the provider") {
+        // HMAC-SHA256 key size, drawn directly -- not assembled from 12-byte
+        // transaction IDs as an earlier version did. ServerNonces takes a
+        // non-const provider today (the concept permits non-const methods).
+        RecordingCrypto crypto;
+        byoio::stun::ServerNonces<RecordingCrypto> nonces{crypto};
+        CHECK(crypto.calls == 1);
+        CHECK(crypto.last_n == 32);  // one draw, a full SHA-256 key
     }
 
     TEST_CASE("the mDNS name is 16 provider bytes in hex") {

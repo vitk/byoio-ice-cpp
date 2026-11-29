@@ -1,4 +1,5 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -67,8 +68,11 @@ public:
     // NullCrypto for the rationale; these stubs predate that class and are
     // kept per-suite so each test TU stays self-contained.
     void random_bytes(MutByteSpan out) const noexcept {
-        static std::uint64_t seq = 0;
-        const auto v = ++seq;
+        // Atomic (relaxed): machines may run on separate threads; only
+        // uniqueness is required, never ordering. A plain counter lost
+        // increments under ThreadSanitizer (duplicate ids).
+        static std::atomic<std::uint64_t> seq{0};
+        const auto v = seq.fetch_add(1, std::memory_order_relaxed) + 1;
         for (std::size_t i = 0; i < out.size(); ++i) {
             out[i] = static_cast<std::byte>((v >> (8u * (i % 8u))) & 0xFFu);
         }

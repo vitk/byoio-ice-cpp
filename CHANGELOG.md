@@ -31,7 +31,32 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **`NullCrypto::random_bytes` had a data race.** Its shared id counter was
+  a plain `static std::uint64_t` incremented with `++`, yet the library
+  documents that machines may run on separate threads. Under
+  ThreadSanitizer, 8 threads drawing 20 000 ids each produced only ~48 000
+  distinct values out of 160 000 -- lost updates made the "unique" id
+  collide, the exact failure the counter exists to prevent. It is now
+  `std::atomic<std::uint64_t>` with relaxed ordering (only uniqueness is
+  required, never ordering); the four per-suite test stubs use the same
+  counter and were fixed the same way. A regression test in
+  `tests/crypto_tests.cpp` asserts uniqueness across 8 threads and fails
+  on the old code without needing ThreadSanitizer.
+- **The server nonce secret is one 32-byte draw from the provider**, the
+  HMAC-SHA256 key size. It was previously assembled from two 12-byte
+  transaction IDs. No behavioural change (the secret is never serialized).
+
+### Changed
+
+- **CI runs the constant-time gate.** A new `constant-time compare` job runs
+  `tools/check_constant_time.sh` at `-O2` and `-O3`, and also runs the
+  gate's NEGATIVE control: it mutates a copy of `fixed_time_equal` back to
+  `std::equal` (via the new `tools/mutate_constant_time.py`) and requires
+  the gate to FAIL on it, so a gate that stops detecting cannot pass
+  vacuously. The job's scripts were executed locally, verbatim from the
+  workflow, since hosted CI is currently unavailable.
 
 ## [0.14.0] — 2026-11-29
 

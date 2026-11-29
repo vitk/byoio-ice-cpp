@@ -77,9 +77,12 @@ public:
     // initialize in declaration order -- passing a not-yet-constructed
     // provider compiles and silently yields a predictable secret).
     explicit ServerNonces(CP& crypto) {
-        const auto a = random_txn_id(crypto), b = random_txn_id(crypto);
-        std::copy(a.begin(), a.end(), secret_.begin());
-        std::copy(b.begin(), b.end(), secret_.begin() + a.size());
+        // One direct draw of a full 32 bytes: the HMAC-SHA256 key size. (An
+        // earlier version assembled 24 bytes out of two 12-byte transaction
+        // IDs, which worked but coupled the secret's size to the txn-id
+        // length.) The secret is never serialized -- only ever used as the
+        // HMAC key -- so its length is free to match the primitive.
+        crypto.random_bytes(core::MutByteSpan{secret_.data(), secret_.size()});
     }
     std::string issue(const core::TransportAddress& source, TimePoint now, CP& crypto) const {
         core::Bytes body(39);
@@ -128,6 +131,6 @@ private:
         out[25] = std::byte(source.port >> 8);
         out[26] = std::byte(source.port & 255);
     }
-    std::array<std::byte, 24> secret_{};
+    std::array<std::byte, 32> secret_{};  // HMAC-SHA256 key
 };
 }  // namespace byoio::stun

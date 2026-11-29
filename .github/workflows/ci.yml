@@ -3,6 +3,12 @@
 # Jobs (all commands mirror the ones documented in README.md):
 #   format    - clang-format enforcement over the library/tests/examples sources.
 #               The tree is clean under clang-format 18 and 20 with this config.
+#   const-time- the fixed-time MAC comparison has no data-dependent branch.
+#               A property of the optimized machine code, so it is checked by
+#               disassembly (tools/check_constant_time.sh), not by a unit test.
+#               The job also runs the gate's NEGATIVE control (a std::equal
+#               body must make it fail), so a gate that stops detecting can't
+#               pass vacuously.
 #   build     - gcc/clang matrix x {base, ASan+UBSan, examples} + a clang
 #               libFuzzer smoke job (the 4 fuzzers run 2s regression passes
 #               via ctest, see fuzz/CMakeLists.txt).
@@ -37,6 +43,38 @@ jobs:
           find include tests examples fuzz src
           \( -name '*.hpp' -o -name '*.cpp' \) -print0
           | xargs -0 clang-format --dry-run --Werror
+
+  const-time:
+    name: constant-time compare
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install clang and binutils
+        run: sudo apt-get update && sudo apt-get install -y clang binutils
+      - name: Gate passes on the real helper (clang -O2)
+        run: tools/check_constant_time.sh clang++ -O2
+      - name: Gate passes on the real helper (clang -O3)
+        # -O3 is where a future clang is most likely to "optimize" the fold
+        # back into an early exit; check the aggressive level too.
+        run: tools/check_constant_time.sh clang++ -O3
+      - name: NEGATIVE control - the gate must FAIL on a std::equal body
+        # Prove the gate still detects what it exists to detect. If this step
+        # finds the mutated helper "OK", the gate has rotted and the two steps
+        # above prove nothing -- so fail the job loudly.
+        run: |
+          set -euo pipefail
+          mut="$(mktemp -d)"
+          cp -r include "$mut/include"
+          # -e: if the mutator cannot find the helper (renamed?), stop HERE
+          # with its message. Without -e the step would run the gate on an
+          # unmutated copy, see it pass, and then blame the gate.
+          tools/mutate_constant_time.py "$mut/include/byoio/stun/integrity.hpp"
+          if INCLUDE="$mut/include" tools/check_constant_time.sh clang++ -O2; then
+            echo "::error::constant-time gate did NOT fail on a std::equal body -- the gate is broken"
+            exit 1
+          fi
+          echo "negative control OK: the gate rejects a short-circuiting compare"
 
   build:
     name: ${{ matrix.name }}
