@@ -32,6 +32,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.16.1] — 2026-12-06
+
 ### Added
 
 - **A `tools` job in CI runs `tools/test_rfc_tool.py`** on every push. Its
