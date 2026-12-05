@@ -580,84 +580,7 @@ private:
 
     // ---- request dispatch ----
     result<void, Error> dispatch_request(const TurnMessage& req, TransportAddress src,
-                                         ByteSpan raw) {
-        std::optional<Bytes> authenticated_key;
-        // Long-term authentication for request methods (RFC 8656 §2.2).
-        if (creds_ != nullptr) {
-            if (!req_had_integrity(req)) {
-                return send_error(req, src, 401, "Unauthenticated");
-            }
-            auto username = text_attr(req, kAttrUsername);
-            auto realm = text_attr(req, kAttrRealm);
-            if (!username || !realm || !text_attr(req, kAttrNonce)) {
-                return send_error(req, src, 400, "Bad Request");
-            }
-            if (*realm != default_realm_) return send_error(req, src, 401, "Unauthenticated");
-            auto key = creds_->long_term_key(*username, default_realm_);
-            if (!key) {
-                return send_error(req, src, 401, "Unauthenticated");
-            }
-            // RFC 8489 §9.2.4 (inherited via RFC 8656 §5): verify using
-            // MESSAGE-INTEGRITY-SHA256 when present, else MESSAGE-INTEGRITY --
-            // previously this always checked SHA1 alone, so a request with a
-            // valid SHA1 MAC but an *invalid* SHA256 one was wrongly accepted.
-            const bool has_sha256 = req_integrity_is_sha256(req);
-            auto v = has_sha256 ? verify_message_integrity_sha256(raw, to_span(*key), crypto_)
-                                : verify_message_integrity(raw, to_span(*key), crypto_);
-            if (!v || !v.value()) {
-                return send_error(req, src, 401, "Unauthenticated");
-            }
-            const auto nonce = text_attr(req, kAttrNonce);
-            if (!nonce || !nonces_.valid(*nonce, src, now(), crypto_))
-                return send_error(req, src, 438, "Stale Nonce");
-            authenticated_key = std::move(key);
-            // RFC 8656 §5: authentication does not authorize a different user
-            // to modify an allocation already owned by this transport tuple.
-            auto allocation = allocations_.find(src);
-            if (req.method != kMethodAllocate && allocation != allocations_.end() &&
-                allocation->second.username != username) {
-                return send_error(req, src, kErrWrongCredentials, "Wrong Credentials");
-            }
-        }
-        // RFC 8489 §6.3: "Once the authentication checks are done, the STUN
-        // agent checks for unknown attributes" -- the 420 scan runs after
-        // authentication (challenges come first; no free 420 oracle for
-        // unsigned requests carrying unknown attributes). RFC 8656 §7.2
-        // step 4: DONT-FRAGMENT on a non-DF-capable server is treated as an
-        // unknown comprehension-required attribute (420) too.
-        const auto attr_unsupported = [this](std::uint16_t type) {
-            return (attr_comprehension_required(type) && !is_known_attr(type)) ||
-                   (type == kAttrDontFragment && !df_supported_);
-        };
-        for (const auto& a : req.attrs) {
-            if (attr_unsupported(a.type)) {
-                return send_error(req, src, 420, "Unknown Attribute");
-            }
-        }
-        // Use-time liveness for everything except Allocate (which creates
-        // or re-437s): Refresh/CreatePermission/ChannelBind on an expired
-        // allocation must not resurrect it.
-        if (req.method != kMethodAllocate) {
-            auto it = allocations_.find(src);
-            if (it != allocations_.end() && !allocation_live(it->second, now())) {
-                // Expired but not yet swept: retire it now so the request
-                // sees "no allocation" (437/441) instead of acting on it.
-                retire_allocation(it, /*use_time=*/true);
-            }
-        }
-        switch (req.method) {
-            case kMethodAllocate:
-                return handle_allocate(req, src, std::move(authenticated_key));
-            case kMethodRefresh:
-                return handle_refresh(req, src);
-            case kMethodCreatePermission:
-                return handle_create_permission(req, src);
-            case kMethodChannelBind:
-                return handle_channel_bind(req, src);
-            default:
-                return send_error(req, src, 400, "Bad Request");
-        }
-    }
+                                         ByteSpan raw);
 
     // ---- TURN method handlers ----
 
@@ -666,599 +589,67 @@ private:
     // we emit AllocateRelaySocket and stash a PendingAllocate; the response is
     // sent from handle_relay_bound().  Retransmissions are suppressed via
     // in_flight_ until then, and cached afterwards.
-    std::uint32_t desired_lifetime(const TurnMessage& req, bool allow_delete) const {
-        for (const auto& a : req.attrs) {
-            if (a.type == kAttrLifetime) {
-                if (const auto* v = std::get_if<Lifetime>(&a.value)) {
-                    if (allow_delete && v->seconds == 0) return 0;
-                    return std::max(default_lifetime_, std::min(v->seconds, maximum_lifetime_));
-                }
-            }
-        }
-        return default_lifetime_;
-    }
+    std::uint32_t desired_lifetime(const TurnMessage& req, bool allow_delete) const;
 
     result<void, Error> handle_allocate(const TurnMessage& req, TransportAddress src,
-                                        std::optional<Bytes> request_key) {
-        // 437 Allocation Mismatch: a 5-tuple already has an allocation. An
-        // expired-but-unswept one is retired instead -- a fresh Allocate is
-        // exactly how the client replaces it, and the 437 was for the live
-        // case only.
-        if (auto it = allocations_.find(src);
-            it != allocations_.end() && !allocation_live(it->second, now())) {
-            retire_allocation(it, /*use_time=*/true);
-        }
-        if (allocations_.count(src) != 0 || pending_allocates_.count(src) != 0) {
-            return send_error(req, src, kErrAllocationMismatch, "Allocation Mismatch");
-        }
-        // 442 Unsupported Transport Protocol: only UDP (17) is supported.
-        std::uint8_t proto = kProtoUdp;
-        bool got_transport = false;
-        for (const auto& a : req.attrs) {
-            if (a.type == kAttrRequestedTransport) {
-                if (const auto* v = std::get_if<RequestedTransport>(&a.value)) {
-                    proto = v->protocol;
-                    got_transport = true;
-                }
-            }
-        }
-        if (!got_transport) return send_error(req, src, 400, "Bad Request");
-        if (proto != kProtoUdp) {
-            return send_error(req, src, kErrUnsupportedTransportProtocol,
-                              "Unsupported Transport Protocol");
-        }
-        const auto has = [&](std::uint16_t type) {
-            return std::any_of(req.attrs.begin(), req.attrs.end(),
-                               [type](const auto& a) { return a.type == type; });
-        };
-        const bool token = has(kAttrReservationToken);
-        const bool even = has(kAttrEvenPort);
-        const bool raf = has(kAttrRequestedAddressFamily);
-        const bool aaf = has(kAttrAdditionalAddressFamily);
-        bool reserve = false;
-        bool additional_ipv4 = false;
-        for (const auto& a : req.attrs) {
-            if (const auto* v = std::get_if<EvenPort>(&a.value)) reserve = v->reserve;
-            if (const auto* v = std::get_if<AdditionalAddressFamily>(&a.value))
-                additional_ipv4 = v->family == kFamilyIpv4;
-        }
-        if ((token && (even || raf || aaf)) || (raf && aaf) || (reserve && aaf) || additional_ipv4)
-            return send_error(req, src, 400, "Bad Request");
-        // Relay actions cannot provision reservations, even ports or dual allocations.
-        if (token || even || aaf) return send_error(req, src, 508, "Insufficient Capacity");
-        // 440 Address Family Not Supported.
-        std::uint8_t family = kFamilyIpv4;
-        for (const auto& a : req.attrs) {
-            if (a.type == kAttrRequestedAddressFamily) {
-                if (const auto* v = std::get_if<RequestedAddressFamily>(&a.value)) {
-                    family = v->family;
-                }
-            }
-        }
-        if (!supports_family(family)) {
-            return send_error(req, src, kErrAddressFamilyNotSupported,
-                              "Address Family Not Supported");
-        }
-        // 486 Allocation Quota Reached. RFC 8656 §7.2 step 10: the server
-        // "SHOULD define this allocation quota ... based on the username used
-        // to authenticate the request and not on the client's transport
-        // address" -- one heavy (or hostile) user must not exhaust the quota
-        // for everyone else. The username only counts when it was actually
-        // authenticated: without a credential policy every allocation shares
-        // one anonymous bucket (an unverified USERNAME attribute must not
-        // mint quota buckets -- varying it bypassed the limit).
-        const auto quota_username =
-            creds_ != nullptr ? text_attr(req, kAttrUsername) : std::optional<std::string>{};
-        if (username_allocations(quota_username) >= allocation_quota_ ||
-            live_allocation_count() + pending_allocates_.size() >= global_allocation_limit_) {
-            return send_error(req, src, kErrAllocationQuotaReached, "Allocation Quota Reached");
-        }
-        // Defer: ask the adapter for a relay socket on the requested family.
-        PendingAllocate pa;
-        pa.txn_id = req.txn_id;
-        pa.had_integrity = req_had_integrity(req);
-        pa.username = quota_username;
-        pa.realm = text_attr(req, kAttrRealm);
-        pa.family = family;
-        pa.request_key = std::move(request_key);
-        pa.lifetime = desired_lifetime(req, false);
-        pa.created_at = now();
-        pa.had_fingerprint = req_had_fingerprint(req);
-        pa.generation = ++relay_generation_;
-        pending_allocates_[src] = std::move(pa);
-        in_flight_.insert({src, req.txn_id});
-        emit_action(act(ServerAction::Kind::AllocateRelaySocket, src, {}, {}, 0, family, {}, 0,
-                        false, pending_allocates_[src].generation));
-        return {};
-    }
+                                        std::optional<Bytes> request_key);
 
-    result<void, Error> handle_refresh(const TurnMessage& req, TransportAddress src) {
-        auto it = allocations_.find(src);
-        if (it == allocations_.end()) {
-            return send_error(req, src, kErrAllocationMismatch, "Allocation Mismatch");
-        }
-        for (const auto& a : req.attrs) {
-            if (a.type == kAttrRequestedAddressFamily) {
-                if (const auto* v = std::get_if<RequestedAddressFamily>(&a.value)) {
-                    const auto family = it->second.relayed.family == byoio::core::Family::IPv4
-                                            ? kFamilyIpv4
-                                            : kFamilyIpv6;
-                    if (v->family != family)
-                        return send_error(req, src, kErrPeerAddressFamilyMismatch,
-                                          "Peer Address Family Mismatch");
-                }
-            }
-        }
-        const auto lifetime = desired_lifetime(req, true);
-        TurnMessage resp;
-        resp.method = kMethodRefresh;
-        resp.cls = MsgClass::Success;
-        resp.txn_id = req.txn_id;
-        resp.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{lifetime}}});
-        if (lifetime == 0) {
-            // Delete the allocation: free the relay socket.
-            emit_action(act(ServerAction::Kind::FreeRelaySocket, src, it->second.relayed));
-            allocations_.erase(it);
-        } else {
-            it->second.lifetime = lifetime;
-            it->second.expiry = now() + std::chrono::seconds(lifetime);
-            emit_action(act(ServerAction::Kind::RefreshAllocation, src, it->second.relayed, {}, 0,
-                            0, {}, lifetime));
-        }
-        send_response(req, src, resp);
-        return {};
-    }
+    result<void, Error> handle_refresh(const TurnMessage& req, TransportAddress src);
 
-    result<void, Error> handle_create_permission(const TurnMessage& req, TransportAddress src) {
-        auto it = allocations_.find(src);
-        if (it == allocations_.end()) {
-            return send_error(req, src, kErrAllocationMismatch, "Allocation Mismatch");
-        }
-        // RFC 8656 §10.2: the request "MUST contain at least one XOR-PEER-
-        // ADDRESS attribute and MAY contain multiple such attributes... the
-        // server installs or refreshes a permission for the IP address
-        // contained in each XOR-PEER-ADDRESS attribute."
-        std::vector<TransportAddress> peers;
-        for (const auto& a : req.attrs) {
-            if (a.type == kAttrXorPeerAddress) {
-                if (const auto* v = std::get_if<XorPeerAddress>(&a.value)) {
-                    peers.push_back(v->addr);
-                }
-            }
-        }
-        if (peers.empty()) {
-            return send_error(req, src, 400, "Bad Request");
-        }
-        // 443 Peer Address Family Mismatch (checked per peer; the RFC rejects
-        // the request if an address family differs from the allocation's).
-        for (const auto& peer : peers) {
-            if (peer_family_mismatch(peer, it->second.relayed)) {
-                return send_error(req, src, kErrPeerAddressFamilyMismatch,
-                                  "Peer Address Family Mismatch");
-            }
-        }
-        for (const auto& peer : peers) {
-            it->second.permissions[permission_key(peer)] =
-                now() + std::chrono::seconds(permission_lifetime_);
-            emit_action(act(ServerAction::Kind::InstallPermission, src, it->second.relayed, peer));
-        }
-        TurnMessage resp;
-        resp.method = kMethodCreatePermission;
-        resp.cls = MsgClass::Success;
-        resp.txn_id = req.txn_id;
-        send_response(req, src, resp);
-        return {};
-    }
+    result<void, Error> handle_create_permission(const TurnMessage& req, TransportAddress src);
 
-    result<void, Error> handle_channel_bind(const TurnMessage& req, TransportAddress src) {
-        auto it = allocations_.find(src);
-        if (it == allocations_.end()) {
-            return send_error(req, src, kErrAllocationMismatch, "Allocation Mismatch");
-        }
-        std::uint16_t channel = 0;
-        TransportAddress peer;
-        bool got_ch = false;
-        bool got_peer = false;
-        for (const auto& a : req.attrs) {
-            if (a.type == kAttrChannelNumber) {
-                if (const auto* v = std::get_if<ChannelNumber>(&a.value)) {
-                    channel = v->channel;
-                    got_ch = true;
-                }
-            } else if (a.type == kAttrXorPeerAddress) {
-                if (const auto* v = std::get_if<XorPeerAddress>(&a.value)) {
-                    peer = v->addr;
-                    got_peer = true;
-                }
-            }
-        }
-        if (!got_ch || !got_peer || !is_channel_number(channel)) {
-            return send_error(req, src, 400, "Bad Request");
-        }
-        if (peer_family_mismatch(peer, it->second.relayed)) {
-            return send_error(req, src, kErrPeerAddressFamilyMismatch,
-                              "Peer Address Family Mismatch");
-        }
-        const TimePoint now_v = now();
-        std::erase_if(it->second.channels,
-                      [&now_v](const auto& entry) { return entry.second.expiry <= now_v; });
-        for (const auto& [number, binding] : it->second.channels) {
-            if ((number == channel && binding.peer != peer) ||
-                (number != channel && binding.peer == peer))
-                return send_error(req, src, 400, "Bad Request");
-        }
-        it->second.channels[channel] = {peer, now() + std::chrono::seconds(channel_lifetime_)};
-        // ChannelBind also installs/refreshes a permission for the peer (RFC 8656 §12.2).
-        it->second.permissions[permission_key(peer)] =
-            now() + std::chrono::seconds(permission_lifetime_);
-        emit_action(act(ServerAction::Kind::BindChannel, src, it->second.relayed, peer, channel));
-        TurnMessage resp;
-        resp.method = kMethodChannelBind;
-        resp.cls = MsgClass::Success;
-        resp.txn_id = req.txn_id;
-        send_response(req, src, resp);
-        return {};
-    }
+    result<void, Error> handle_channel_bind(const TurnMessage& req, TransportAddress src);
 
     // Send indication (client -> peer).  Indications get no response.
-    result<void, Error> handle_indication(const TurnMessage& ind, TransportAddress src) {
-        if (ind.method != kMethodSend) return {};  // unknown indication -> discard
-        auto it = allocations_.find(src);
-        if (it == allocations_.end()) return {};             // no allocation -> discard
-        if (!allocation_live(it->second, now())) return {};  // expired -> discard
-        TransportAddress peer;
-        Bytes data;
-        bool got_peer = false;
-        bool got_data = false;
-        bool df = false;
-        for (const auto& a : ind.attrs) {
-            if (a.type == kAttrXorPeerAddress) {
-                if (const auto* v = std::get_if<XorPeerAddress>(&a.value)) {
-                    peer = v->addr;
-                    got_peer = true;
-                }
-            } else if (a.type == kAttrData) {
-                if (const auto* v = std::get_if<Data>(&a.value)) {
-                    data = v->data;
-                    got_data = true;
-                }
-            } else if (a.type == kAttrDontFragment) {
-                df = true;
-            }
-        }
-        if (!got_peer || !got_data) return {};
-        // Use-time permission check on the client->peer path too.
-        if (!permission_live(it->second.permissions, permission_key(peer), now())) return {};
-        // RFC 8656 §11.2: a Send indication carrying DONT-FRAGMENT is
-        // silently discarded when the server cannot honor DF.
-        if (df && !df_supported_) return {};
-        // RFC 8656 §11.1: relay only if a permission is installed for the peer.
-        if (it->second.permissions.count(permission_key(peer)) == 0) return {};
-        emit_action(act(ServerAction::Kind::SendToPeer, src, it->second.relayed, peer, 0, 0,
-                        std::move(data), 0, df));
-        return {};
-    }
+    result<void, Error> handle_indication(const TurnMessage& ind, TransportAddress src);
 
     // ChannelData from the client (client -> peer via a bound channel).
-    result<void, Error> handle_channel_data(TransportAddress src, ByteSpan sp) {
-        auto it = allocations_.find(src);
-        if (it == allocations_.end()) return {};
-        if (!allocation_live(it->second, now())) return {};  // expired -> discard
-        auto r = decode_channel_data(sp);
-        if (!r) return {};
-        const auto& cd = r.value();
-        auto cit = it->second.channels.find(cd.channel);
-        if (cit == it->second.channels.end()) return {};  // unbound channel -> discard
-        if (now() >= cit->second.expiry) return {};       // expired binding -> discard
-        emit_action(act(ServerAction::Kind::SendToPeer, src, it->second.relayed, cit->second.peer,
-                        0, 0, cd.data));
-        return {};
-    }
+    result<void, Error> handle_channel_data(TransportAddress src, ByteSpan sp);
 
     // ---- relay event handlers ----
 
     result<void, Error> handle_relay_bound(TransportAddress client, TransportAddress relayed,
-                                           std::uint32_t operation) {
-        auto it = pending_allocates_.find(client);
-        if (it == pending_allocates_.end()) {
-            auto active = allocations_.find(client);
-            if (active == allocations_.end() || active->second.relayed != relayed)
-                emit_action(act(ServerAction::Kind::FreeRelaySocket, client, relayed));
-            return {};
-        }
-        // The operation token is mandatory while a pending request exists:
-        // an untokenized callback cannot be correlated to a generation and
-        // could complete (or fail) the wrong one -- the exact race the
-        // token exists to close. Token 0 is only meaningful when nothing
-        // is pending (nothing to correlate against).
-        if (operation == 0 || it->second.generation != operation) {
-            // Stale or untokenized: release the socket it bound; do not
-            // complete (or fail) the current pending request with it.
-            emit_action(act(ServerAction::Kind::FreeRelaySocket, client, relayed));
-            return {};
-        }
-        PendingAllocate pa = std::move(it->second);
-        pending_allocates_.erase(it);
-        in_flight_.erase({client, pa.txn_id});
+                                           std::uint32_t operation);
 
-        Allocation alloc;
-        alloc.client = client;
-        alloc.username = pa.username;
-        alloc.relayed = relayed;
-        alloc.lifetime = pa.lifetime;
-        alloc.expiry = now() + std::chrono::seconds(pa.lifetime);
-        allocations_[client] = alloc;
-
-        TurnMessage resp;
-        resp.method = kMethodAllocate;
-        resp.cls = MsgClass::Success;
-        resp.txn_id = pa.txn_id;
-        resp.attrs.push_back({kAttrXorRelayedAddress, TurnAttrValue{XorRelayedAddress{relayed}}});
-        resp.attrs.push_back(make_xor_mapped(client));
-        resp.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{pa.lifetime}}});
-        return finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp,
-                               pa.request_key, pa.had_fingerprint);
-    }
-
-    result<void, Error> handle_relay_error(TransportAddress client, std::uint32_t operation) {
-        auto it = pending_allocates_.find(client);
-        if (it == pending_allocates_.end()) return {};
-        if (operation == 0 || it->second.generation != operation) return {};  // stale/untokenized
-        PendingAllocate pa = std::move(it->second);
-        pending_allocates_.erase(it);
-        in_flight_.erase({client, pa.txn_id});
-        // 508 Insufficient Capacity: could not bind a relay socket.
-        TurnMessage resp;
-        resp.method = kMethodAllocate;
-        resp.cls = MsgClass::Error;
-        resp.txn_id = pa.txn_id;
-        resp.attrs.push_back(make_error_code(kErrInsufficientCapacity, "Insufficient Capacity"));
-        return finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp,
-                               pa.request_key, pa.had_fingerprint);
-    }
+    result<void, Error> handle_relay_error(TransportAddress client, std::uint32_t operation);
 
     result<void, Error> handle_peer_datagram(TransportAddress relayed, TransportAddress peer,
-                                             Bytes data) {
-        for (auto it = allocations_.begin(); it != allocations_.end(); ++it) {
-            if (it->second.relayed != relayed) continue;
-            // Allocation liveness at use time: peer traffic must not be
-            // relayed for an allocation that expired between timer sweeps
-            // (the client-side paths have gated this since v0.7.0; the
-            // peer-originated paths were the missing siblings).
-            if (!allocation_live(it->second, now())) {
-                retire_allocation(it, /*use_time=*/true);
-                return {};
-            }
-            auto& alloc = it->second;
-            const auto& client = it->first;
-            {
-                // RFC 8656 §11.3: the permission set gates relaying first --
-                // a channel only decides the *formatting* (ChannelData vs
-                // Data indication). A channel outlives its permission
-                // (600s vs 300s), so checking the channel first kept
-                // forwarding peer traffic for 300s after authorization
-                // expired. (Client-to-peer ChannelData is deliberately
-                // unaffected: that direction follows §12's own rules.)
-                // The expiry timestamp is compared at use time as well:
-                // the map is only swept on timer drives, and an adapter
-                // delivering between drives must not be authorized by a
-                // permission already past its deadline.
-                if (!permission_live(alloc.permissions, permission_key(peer), now())) return {};
-                for (auto& [ch, binding] : alloc.channels) {
-                    if (binding.peer == peer && now() < binding.expiry) {
-                        ChannelData cd;
-                        cd.channel = ch;
-                        cd.data = std::move(data);
-                        auto enc = encode_channel_data(cd);
-                        if (!enc) return enc.error();
-                        outbound_.push_back({client, std::move(enc.value())});
-                        return {};
-                    }
-                }
-                // No channel for this peer -> forward as a Data indication.
-                {
-                    TurnMessage ind;
-                    ind.method = kMethodData;
-                    ind.cls = MsgClass::Indication;
-                    ind.txn_id = new_txn();
-                    ind.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{peer}}});
-                    ind.attrs.push_back({kAttrData, TurnAttrValue{Data{data}}});
-                    auto enc = byoio::turn::encode(ind);
-                    if (!enc) return enc.error();
-                    outbound_.push_back({client, std::move(enc.value())});
-                }
-                return {};
-            }
-        }
-        return {};
-    }
+                                             Bytes data);
 
     result<void, Error> handle_peer_icmp(TransportAddress relayed, TransportAddress peer,
-                                         Icmp icmp) {
-        for (auto it = allocations_.begin(); it != allocations_.end(); ++it) {
-            if (it->second.relayed != relayed) continue;
-            if (!allocation_live(it->second, now())) {
-                retire_allocation(it, /*use_time=*/true);
-                return {};
-            }
-            auto& [client, alloc] = *it;
-            {
-                // RFC 8656 §11.3 applies to ICMP relaying too: the
-                // permission set gates it (a channel alone no longer does),
-                // with the same use-time expiry comparison.
-                if (!permission_live(alloc.permissions, permission_key(peer), now())) {
-                    return {};
-                }
-                TurnMessage ind;
-                ind.method = kMethodData;
-                ind.cls = MsgClass::Indication;
-                ind.txn_id = new_txn();
-                ind.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{peer}}});
-                ind.attrs.push_back({kAttrIcmp, TurnAttrValue{icmp}});
-                auto enc = byoio::turn::encode(ind);
-                if (!enc) return enc.error();
-                outbound_.push_back({client, std::move(enc.value())});
-                return {};
-            }
-        }
-        return {};
-    }
+                                         Icmp icmp);
 
-    static bool has_channel_for(const Allocation& alloc, const TransportAddress& peer) {
-        for (const auto& [ch, binding] : alloc.channels) {
-            if (binding.peer == peer) return true;
-        }
-        return false;
-    }
+    static bool has_channel_for(const Allocation& alloc, const TransportAddress& peer);
 
     // ---- timers ----
 
-    void expire_cache(TimePoint now) {
-        for (auto it = txn_cache_.begin(); it != txn_cache_.end();) {
-            if (now >= it->second.expiry) {
-                it = txn_cache_.erase(it);
-            } else {
-                ++it;
-            }
-        }
-    }
+    void expire_cache(TimePoint now);
 
     // A pending Allocate whose relay-bind result never arrived is failed
     // with 508 after pending_allocate_ttl_: without this the entry would
     // 437-lock the client's 5-tuple, silently swallow retransmissions and
     // count against the allocation quota forever.
-    result<void, Error> expire_pending_allocates(TimePoint now) {
-        for (auto it = pending_allocates_.begin(); it != pending_allocates_.end();) {
-            if (now < it->second.created_at + pending_allocate_ttl_) {
-                ++it;
-                continue;
-            }
-            const TransportAddress client = it->first;
-            PendingAllocate pa = std::move(it->second);
-            it = pending_allocates_.erase(it);
-            in_flight_.erase({client, pa.txn_id});
-            TurnMessage resp;
-            resp.method = kMethodAllocate;
-            resp.cls = MsgClass::Error;
-            resp.txn_id = pa.txn_id;
-            resp.attrs.push_back(
-                make_error_code(kErrInsufficientCapacity, "Insufficient Capacity"));
-            // Retire every due entry in one drive: returning after the
-            // first left the rest due-but-alive for a tick each, with
-            // poll_timeout() reporting a past deadline the whole time.
-            if (auto r = finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm,
-                                         resp, pa.request_key, pa.had_fingerprint);
-                !r) {
-                return r;
-            }
-        }
-        return {};
-    }
+    result<void, Error> expire_pending_allocates(TimePoint now);
 
-    void expire_allocations(TimePoint now) {
-        for (auto it = allocations_.begin(); it != allocations_.end();) {
-            auto& alloc = it->second;
-            for (auto pit = alloc.permissions.begin(); pit != alloc.permissions.end();) {
-                if (now >= pit->second) {
-                    emit_action(act(ServerAction::Kind::RemovePermission, it->first, alloc.relayed,
-                                    pit->first));
-                    pit = alloc.permissions.erase(pit);
-                } else {
-                    ++pit;
-                }
-            }
-            for (auto cit = alloc.channels.begin(); cit != alloc.channels.end();) {
-                if (now >= cit->second.expiry) {
-                    cit = alloc.channels.erase(cit);
-                } else {
-                    ++cit;
-                }
-            }
-            if (now >= alloc.expiry) {
-                emit_action(act(ServerAction::Kind::AllocationExpired, it->first, alloc.relayed));
-                emit_action(act(ServerAction::Kind::FreeRelaySocket, it->first, alloc.relayed));
-                it = allocations_.erase(it);
-            } else {
-                ++it;
-            }
-        }
-    }
+    void expire_allocations(TimePoint now);
 
     // ---- response building ----
 
     result<void, Error> send_response(const TurnMessage& req, TransportAddress src,
-                                      const TurnMessage& resp, bool sign = true) {
-        return finish_response(src, req.txn_id, sign && req_had_integrity(req),
-                               text_attr(req, kAttrUsername), text_attr(req, kAttrRealm), resp,
-                               std::nullopt, req_had_fingerprint(req));
-    }
+                                      const TurnMessage& resp, bool sign = true);
 
     result<void, Error> finish_response(TransportAddress to, const TxnId& txn, bool had_integrity,
                                         const std::optional<std::string>& username,
                                         const std::optional<std::string>& realm,
                                         const TurnMessage& resp,
                                         const std::optional<Bytes>& request_key = std::nullopt,
-                                        bool had_fingerprint = false) {
-        auto enc_r = byoio::turn::encode(resp);
-        if (!enc_r) return enc_r.error();
-        Bytes enc = std::move(enc_r.value());
-        // RFC 8489 §9.2.4's final paragraph (inherited via RFC 8656 §5): a
-        // response MUST use MESSAGE-INTEGRITY-SHA256 unless the request was
-        // processed as though PASSWORD-ALGORITHM was MD5 (neither
-        // PASSWORD-ALGORITHMS nor PASSWORD-ALGORITHM present) -- in which case
-        // MESSAGE-INTEGRITY (SHA1) MUST be used instead. This server never
-        // implements that negotiation, so every request falls into the latter
-        // case: the response always signs with SHA1, regardless of which
-        // algorithm authenticated the request (see dispatch_request()'s
-        // separate verification-algorithm selection). The key is the
-        // long-term ha1 for the request's username+realm; for
-        // short-term/unauthenticated (no creds) we omit it.
-        if (had_integrity && (request_key || creds_ != nullptr) && username && realm &&
-            *realm == default_realm_) {
-            auto key = request_key ? request_key : creds_->long_term_key(*username, default_realm_);
-            if (key) (void)add_message_integrity(enc, to_span(*key), crypto_);
-        }
-        // RFC 8489 §7 (inherited via RFC 8656 §5): echo FINGERPRINT on the
-        // response when the request used the extension, so fingerprinting
-        // clients can verify responses per §6.3.
-        if (had_fingerprint) (void)add_fingerprint(enc, crypto_);
-        // RFC 8489 §6.3.1 (inherited via RFC 8656 §5): retransmission
-        // caching "is inappropriate for any requests that are not
-        // authenticated" -- but a *success* response reflects committed
-        // server state and MUST replay for a retransmission (reprocessing
-        // an Allocate retransmission would wrongly 437). So: success
-        // responses always cache; error responses cache only when the
-        // request was authenticated (an unsigned 401 challenge is cheap to
-        // rebuild and is the spoof-flood vector). The cache is capped so a
-        // flood of unique (source, txn) pairs cannot grow it without bound.
-        if (had_integrity || resp.cls == MsgClass::Success) {
-            cache_response({to, txn}, {enc, now() + cache_ttl_});
-        }
-        outbound_.push_back({to, std::move(enc)});
-        return {};
-    }
+                                        bool had_fingerprint = false);
 
     result<void, Error> send_error(const TurnMessage& req, TransportAddress src, std::uint16_t code,
-                                   std::string_view reason) {
-        TurnMessage resp;
-        resp.method = req.method;
-        resp.cls = MsgClass::Error;
-        resp.txn_id = req.txn_id;
-        resp.attrs.push_back(make_error_code(code, std::string{reason}));
-        if (code == 401 || code == 438) {
-            // Unauthenticated: challenge with REALM + NONCE (RFC 8489 §9.2).
-            resp.attrs.push_back(make_text(kAttrRealm, default_realm_));
-            resp.attrs.push_back(make_text(kAttrNonce, nonces_.issue(src, now(), crypto_)));
-        }
-        send_response(req, src, resp, code != 401);
-        return {};
-    }
+                                   std::string_view reason);
 
     // Extract the REALM from a request (or use the server's default).
-    std::string realm_of(const TurnMessage& req) const {
-        if (auto r = text_attr(req, kAttrRealm)) return *r;
-        return default_realm_;
-    }
+    std::string realm_of(const TurnMessage& req) const;
 };
 
 // Compile-time check that the default instantiation satisfies the sans-IO Protocol
@@ -1268,3 +659,11 @@ static_assert(byoio::core::Protocol<TurnServerAgent<byoio::crypto::OpenSSLCrypto
                                     TurnServerDatagram, std::monostate, TurnServerEvent>);
 
 }  // namespace byoio::turn
+
+// The definitions of the private members declared above, one header per
+// concern. They need the class to be complete, so they cannot go with the
+// other includes at the top; include this header, not them.
+#include "byoio/turn/detail/server_handlers.hpp"
+#include "byoio/turn/detail/server_relay.hpp"
+#include "byoio/turn/detail/server_responses.hpp"
+#include "byoio/turn/detail/server_timers.hpp"

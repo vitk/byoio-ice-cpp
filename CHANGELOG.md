@@ -44,6 +44,10 @@ people reading the history -- not a compatibility promise.
   way: `TurnClient`'s request builders, its response handling and its timers
   move verbatim into three new headers under `turn/detail/`, which `client.hpp`
   includes after the class.
+- **`turn/server.hpp` is split by concern** (1,270 lines down to 669), the same
+  way: `TurnServerAgent`'s request dispatch and method handlers, its relay event
+  handlers, its timers and its response building move verbatim into four new
+  headers under `turn/detail/`, which `server.hpp` includes after the class.
 
 ## [0.15.3] — 2026-12-05
 

@@ -16,7 +16,11 @@ the TURN-specific attributes and the non-STUN ChannelData framing are new.
 | `detail/client_requests.hpp` | Definitions of `TurnClient`'s request builders: Allocate, Refresh, Delete, CreatePermission, ChannelBind, Send and ChannelData |
 | `detail/client_responses.hpp` | Definitions of what `TurnClient` reads back: success responses, error responses (401 and 438 included), Data indications and ChannelData |
 | `detail/client_timers.hpp` | Definitions of `TurnClient`'s timers: allocation, permission and channel maintenance |
-| `server.hpp` | `TurnServerAgent`: server-side state machine for many 5-tuples at once, relay I/O delegated to the adapter via `ServerAction`/`TurnServerEvent` |
+| `server.hpp` | `TurnServerAgent`: server-side state machine for many 5-tuples at once, relay I/O delegated to the adapter via `ServerAction`/`TurnServerEvent` -- its public interface, its state and its small helpers; its larger private members are declared here and defined in `detail/` |
+| `detail/server_handlers.hpp` | Definitions of `TurnServerAgent`'s request dispatch and of its TURN method handlers: Allocate, Refresh, CreatePermission, ChannelBind, Send indications and ChannelData |
+| `detail/server_relay.hpp` | Definitions of `TurnServerAgent`'s relay event handlers: relay socket bound or failed, a peer datagram or ICMP packet arriving |
+| `detail/server_timers.hpp` | Definitions of `TurnServerAgent`'s timers: transaction cache and allocation expiry |
+| `detail/server_responses.hpp` | Definitions of `TurnServerAgent`'s response building: integrity, error responses, the realm of a username |
 
 `detail/` holds the definitions of the state machines' larger private
 members, one file per concern. Each is included by `client.hpp` or
