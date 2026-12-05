@@ -89,6 +89,9 @@ Out of scope (but feel free to open a regular issue):
   custom provider's `random_bytes` must fill every byte or throw; never let
   it fall back to a weaker source. (Earlier releases used
   `std::random_device` for these values.)
-- MESSAGE-INTEGRITY and nonce comparisons use a constant-time fold; the
-  property is a property of the optimized machine code and is checked by
-  `tools/check_constant_time.sh`, not by the unit suite.
+- MESSAGE-INTEGRITY and nonce comparisons use a constant-time fold. The
+  property is a property of the optimized machine code, so the unit suite
+  cannot show it: `tools/check_constant_time.py` analyzes the compiled code
+  for branches that depend on the compared bytes and for calls (a `memcmp`),
+  and CI runs it on every push together with a negative control that
+  requires it to reject every kind of short-circuiting compare.

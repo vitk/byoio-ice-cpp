@@ -52,11 +52,15 @@ inline constexpr std::uint32_t kFingerprintXor = 0x5354554Eu;
 // which would silently undo the fix; it just as legitimately vectorizes
 // the loop (fine: the SIMD version still branches only on the index). No
 // behavioral test can tell the two apart -- they are functionally
-// identical. tools/check_constant_time.sh disassembles this function and
-// rejects any conditional branch keyed on loaded data; it passes on this
-// source and FAILS on a std::equal body, for clang and gcc at -O1..-Os
-// (at -O0 neither has a data-dependent exit, so the distinction only
-// exists in optimized code). Re-run it when this helper, the compiler or
+// identical. tools/check_constant_time.py compiles noinline callers of this
+// helper (a run-time length, and the 20- and 32-byte MAC lengths), follows
+// it wherever the compiler put it, and runs a taint analysis over the
+// disassembly. A branch whose condition derives from the compared bytes is
+// a violation -- and so is any call: with libstdc++ 15, std::equal compiles
+// to a call to memcmp, which has no compare instruction to look at. The
+// gate passes on this source and FAILS on every body in
+// tools/mutate_constant_time.py, verified with clang 18 and 21 and gcc 13
+// and 15 at -O0 through -Oz. Re-run it when this helper, the compiler or
 // the optimization flags change.
 //
 // If a crypto backend offers a memcmp with an explicit constant-time

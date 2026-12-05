@@ -45,8 +45,9 @@ is on by default — new warnings break the build.
    break what it guards and watch it fail. Properties of the optimized
    machine code (constant-time comparison, no data-dependent branches)
    cannot be unit-tested: gate them mechanically instead
-   (`tools/check_constant_time.sh`), prove the gate fails on the thing it
-   replaces, and do not present a behavioral test as coverage for them.
+   (`tools/check_constant_time.py`), prove the gate fails on each shape of
+   the thing it replaces, and do not present a behavioral test as coverage
+   for them.
 4. **RFC citations**: when a change is grounded in an RFC requirement,
    quote the exact clause in the code comment or PR description — use
    `tools/rfc_tool.py section <NNNN> <id>` to get verbatim text, and add

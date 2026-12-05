@@ -75,10 +75,19 @@ partial, or had introduced regressions invisible to the shipped tests:
   code* are invisible to behavioral tests (an XOR-fold and `std::equal`
   are functionally identical). Do not ship a unit test next to such code
   and call it coverage. Disassemble and check (`tools/
-  check_constant_time.sh` is the pattern: noinline wrapper, production
-  optimization level, reject the bad instruction pattern), prove the
+  check_constant_time.py` is the pattern: noinline wrapper, production
+  optimization level, taint analysis of the disassembly), prove the
   check FAILS on the thing it replaces, and document in the code that the
   property lives in the binary.
+- **A negative control is only as wide as the shapes it was run against,
+  and only as real as the runner it ran on.** The constant-time gate
+  looked for a compare instruction, and its control mutated the helper to
+  `std::equal` -- which libstdc++ 13 turns into a compare loop, so the
+  control passed locally. On the runner (libstdc++ 15) `std::equal` is a
+  call to `memcmp`, and the control failed on its first real run. Mutate
+  several shapes (a compare loop, a library call, a branch on an
+  accumulator), run the control on every compiler of the matrix, and call
+  a job that has never executed on a runner "registered", not "passing".
 
 
 Lessons from a repo recheck that found several prior "fixed" P1/P2 items

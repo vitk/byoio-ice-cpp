@@ -31,7 +31,52 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **The constant-time gate missed two shapes of a short-circuiting compare.**
+  `tools/check_constant_time.sh` (now `tools/check_constant_time.py`)
+  rejected only a conditional jump that followed a compare with a memory
+  operand. A call to `memcmp`/`bcmp` has no such instruction, and neither
+  does a compare of two registers that hold loaded bytes. This surfaced on
+  the first hosted run of the `constant-time compare` job (2026-12-05; the
+  job had been registered in v0.14.1 while the Actions quota was exhausted):
+  the runner image is Ubuntu 26.04, whose libstdc++ 15 turns `std::equal`
+  into a call to `memcmp`, and the gate passed it. The library code was
+  never at fault -- the real fold passed on both toolchains -- and is
+  unchanged; what failed was the gate's ability to notice a regression. On
+  the same run the `msvc` job (first since v0.13.0) and the `thread
+  sanitizer` job (first ever) passed, so all 13 jobs have now executed on
+  a hosted runner.
+
+### Changed
+
+- **The gate is a taint analysis of the disassembly.** It tracks every
+  value read from the compared buffers through registers, stack slots,
+  vector registers and EFLAGS, and rejects any conditional or indirect
+  jump, or `cmov`, whose condition derives from one. Any call is a
+  violation (control flow the gate cannot inspect), except a call to
+  `fixed_time_equal` itself, which it follows into the section the
+  compiler put it -- so unoptimized (-O0) and size-optimized (-Os, -Oz)
+  builds are analyzed for real instead of passing without looking, as they
+  did before. The probe covers the run-time-length loop and the two MAC
+  lengths the library compares (20 and 32 bytes). A `FAIL` names the
+  offending instruction and the load the data came from; anything the
+  parser cannot read fails the gate instead of counting as clean.
+
+### Added
+
+- **`tools/test_constant_time_gate.py`**: the analyzer's own tests --
+  short functions written directly in disassembly, one per path the
+  compared bytes can take to a branch and per shape that must not be
+  flagged, plus an end-to-end run of the real header and every mutation.
+  They are mutation-tested: 32 deliberate changes to the analyzer, one per
+  rule, and every one makes at least one test fail. CI runs them.
+- **`tools/constant_time_negative_control.sh`**, and three more mutations in
+  `tools/mutate_constant_time.py` (`memcmp`, `early-exit`, `block-fold`).
+  The CI negative control now requires the gate to report a *violation*
+  for every mutation with clang++ and g++ at -O2 and -O3; "could not
+  analyze" does not count as detection. Pointed at the previous gate, it
+  fails on both toolchains.
 
 ## [0.15.2] — 2026-11-29
 

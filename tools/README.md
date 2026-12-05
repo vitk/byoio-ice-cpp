@@ -32,3 +32,33 @@ project cares about (with a one-line note on why); `tools/rfcs/cache/` is
 the gitignored, re-fetchable download cache plus an auto-generated
 `index.json`. Add a new RFC by appending an entry to the manifest, then
 `fetch --all` (or fetch just that number) to pull it in.
+
+# The constant-time gate
+
+`include/byoio/stun/integrity.hpp` compares MESSAGE-INTEGRITY values with a
+fold that takes the same time wherever the inputs differ. Whether the
+*compiled* code really does is a property of the optimized machine code: an
+XOR-fold and `std::equal` are functionally identical, so no unit test can
+tell a regression from the real thing (a `std::equal` mutation passed every
+unit test). Four tools check it instead:
+
+| Tool | Role |
+|---|---|
+| `check_constant_time.py [compiler] [flags]` | The gate. Compiles noinline callers of the helper, disassembles them and runs a taint analysis over the instructions: any jump or `cmov` whose condition derives from the compared bytes is a violation, and so is any call (a `memcmp` is how a short-circuiting compare comes back after the compiler is done with it) or string compare. Exit 0 clean, 1 violation, 2 could not analyze. |
+| `constant_time_negative_control.sh` | Proves the gate still detects: applies every mutation to a copy of `include/` and requires the gate to report a violation for each, with clang++ and g++ at -O2 and -O3. |
+| `mutate_constant_time.py <integrity.hpp> [mutation]` | Replaces the helper with a short-circuiting compare. Four shapes, because each compiles differently: `std::equal`, `memcmp`, `early-exit`, `block-fold`. `--list` names them. |
+| `test_constant_time_gate.py` | The analyzer's own tests: short functions written directly in disassembly, one per path the bytes can take to a branch and per shape that must not be flagged; plus the end-to-end run of the real header and every mutation with the installed compiler. |
+
+```sh
+python3 tools/test_constant_time_gate.py     # the analyzer's tests
+tools/check_constant_time.py clang++ -O2     # the gate; default clang++ -O2
+tools/constant_time_negative_control.sh      # what CI's `constant-time compare` job runs
+```
+
+CI runs all three on every push. The gate is x86-64 only: it reads AT&T
+disassembly.
+
+To check that the negative control itself fails when the gate is broken,
+point it at another gate with `GATE=<path>`. It reports a gate that passes a
+mutation as "no longer detects what it exists to detect", and a gate that
+cannot analyze one as "not detection".

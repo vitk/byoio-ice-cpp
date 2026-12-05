@@ -5,12 +5,13 @@
 #               The tree is clean under clang-format 18 and 20 with this config.
 #   const-time- the fixed-time MAC comparison has no data-dependent branch.
 #               A property of the optimized machine code, so it is checked by
-#               disassembly (tools/check_constant_time.sh), not by a unit test.
-#               Both clang and g++ (downstream builds with both), at -O2 and
-#               -O3. The job also runs the gate's NEGATIVE control for every
-#               compiler/level pair (a std::equal body must make it fail), so
-#               a gate that stops detecting -- on either compiler -- can't
-#               pass vacuously.
+#               a taint analysis of its disassembly
+#               (tools/check_constant_time.py), not by a unit test. Both clang
+#               and g++ (downstream builds with both), at -O2 and -O3. The job
+#               also runs the gate's own tests and its NEGATIVE control for
+#               every compiler/level pair and every mutation (each must make
+#               the gate report a violation), so a gate that stops detecting
+#               -- on either compiler, on any shape -- can't pass vacuously.
 #   build     - gcc/clang matrix x {base, ASan+UBSan, examples} + a clang
 #               libFuzzer smoke job (the 4 fuzzers run 2s regression passes
 #               via ctest, see fuzz/CMakeLists.txt).
@@ -58,42 +59,33 @@ jobs:
       - name: Install clang and binutils
         # g++ ships on ubuntu-latest; clang and objdump do not.
         run: sudo apt-get update && sudo apt-get install -y clang binutils
-      - name: Gate passes on the real helper (clang -O2)
-        run: tools/check_constant_time.sh clang++ -O2
-      - name: Gate passes on the real helper (clang -O3)
+      - name: The gate's own tests
+        # The analyzer is a program, and programs regress. Its tests are
+        # mutation-tested (each rule they pin can be made to fail), and the
+        # end-to-end ones compile the real header and every mutation.
+        run: python3 tools/test_constant_time_gate.py
+      - name: Gate passes on the real helper (clang++ -O2)
+        run: tools/check_constant_time.py clang++ -O2
+      - name: Gate passes on the real helper (clang++ -O3)
         # -O3 is where a future clang is most likely to "optimize" the fold
         # back into an early exit; check the aggressive level too.
-        run: tools/check_constant_time.sh clang++ -O3
+        run: tools/check_constant_time.py clang++ -O3
       - name: Gate passes on the real helper (g++ -O2)
-        run: tools/check_constant_time.sh g++ -O2
+        run: tools/check_constant_time.py g++ -O2
       - name: Gate passes on the real helper (g++ -O3)
-        run: tools/check_constant_time.sh g++ -O3
-      - name: NEGATIVE control - the gate must FAIL on a std::equal body
+        run: tools/check_constant_time.py g++ -O3
+      - name: NEGATIVE control - the gate must FAIL on every mutation
         # Prove the gate still detects what it exists to detect, for EVERY
-        # compiler/level the positive steps check -- a control that only ran
-        # on clang would say nothing about g++'s different code generation.
-        # If any pair finds the mutated helper "OK", the gate has rotted for
-        # that compiler and its positive step proves nothing: fail loudly.
-        run: |
-          set -euo pipefail
-          mut="$(mktemp -d)"
-          cp -r include "$mut/include"
-          # -e: if the mutator cannot find the helper (renamed?), stop HERE
-          # with its message. Without -e the step would run the gate on an
-          # unmutated copy, see it pass, and then blame the gate.
-          tools/mutate_constant_time.py "$mut/include/byoio/stun/integrity.hpp"
-          broken=0
-          for cc in clang++ g++; do
-            for opt in -O2 -O3; do
-              if INCLUDE="$mut/include" tools/check_constant_time.sh "$cc" "$opt" > /dev/null 2>&1; then
-                echo "::error::constant-time gate did NOT fail on a std::equal body with $cc $opt -- the gate is broken for that compiler"
-                broken=1
-              else
-                echo "negative control OK: $cc $opt rejects a short-circuiting compare"
-              fi
-            done
-          done
-          exit "$broken"
+        # compiler/level the positive steps check and EVERY shape a
+        # short-circuiting compare can take (a compare loop, a call to
+        # memcmp/bcmp, a branch on an accumulator). A control that runs on one
+        # compiler, or with one mutation, says nothing about the others: the
+        # previous gate looked only for a compare instruction, and its control
+        # passed locally (libstdc++ 13 turns std::equal into an inline loop)
+        # and failed on its first run on the runner (libstdc++ 15 turns it
+        # into a call to memcmp). The control fails unless every
+        # (mutation, compiler, level) makes the gate report a violation.
+        run: tools/constant_time_negative_control.sh
 
   build:
     name: ${{ matrix.name }}
