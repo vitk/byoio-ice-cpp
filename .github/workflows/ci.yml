@@ -3,6 +3,8 @@
 # Jobs (all commands mirror the ones documented in README.md):
 #   format    - clang-format enforcement over the library/tests/examples sources.
 #               The tree is clean under clang-format 18 and 20 with this config.
+#   tools     - tests of the repository's own tools that need no external
+#               fixture (tools/test_rfc_tool.py).
 #   const-time- the fixed-time MAC comparison has no data-dependent branch.
 #               A property of the optimized machine code, so it is checked by
 #               a taint analysis of its disassembly
@@ -51,6 +53,19 @@ jobs:
           find include tests examples fuzz src
           \( -name '*.hpp' -o -name '*.cpp' \) -print0
           | xargs -0 clang-format --dry-run --Werror
+
+  # rfc_tool's table-of-contents reader, one fixture per layout: no network,
+  # no compiler. Its check of every cached RFC against the headings of its
+  # body is skipped here (the cache is gitignored), so that part still only
+  # runs on a machine that has the cache.
+  tools:
+    name: tools (rfc_tool tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: rfc_tool tests
+        run: python3 tools/test_rfc_tool.py
 
   const-time:
     name: constant-time compare

@@ -700,7 +700,8 @@ libFuzzer regression runs plus 2 deterministic seed-reachability checks. With `-
 `SKIP_RETURN_CODE 77` if coturn/libnice aren't reachable; `turn_echo`/`ice_echo` are
 self-contained). An ASan+UBSan build is green with no sanitizer trips.
 clang-format is enforced in CI ([ci.yml](.github/workflows/ci.yml), which also
-runs the gcc/clang build matrix, sanitizer, fuzz-smoke, and coverage jobs).
+runs the gcc/clang build matrix, sanitizer, fuzz-smoke, and coverage jobs, and
+the tests of the repository's own tools under `tools/`).
 clang-tidy runs in CI as a blocking job (`--warnings-as-errors=*` on the
 command line; `.clang-tidy` itself keeps the advisory defaults for local
 runs).

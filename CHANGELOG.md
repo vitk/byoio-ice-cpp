@@ -32,7 +32,12 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Added
+
+- **A `tools` job in CI runs `tools/test_rfc_tool.py`** on every push. Its
+  fixture tests need no network and no RFC cache. The check of every cached
+  RFC's table against the headings of its body is skipped there, the cache
+  being gitignored, so that part still only runs on a machine that has one.
 
 ## [0.16.0] — 2026-12-05
 

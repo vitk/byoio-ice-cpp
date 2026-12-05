@@ -44,8 +44,12 @@ where the cache exists, checks every cached RFC's table against the
 headings of its body:
 
 ```sh
-python3 tools/test_rfc_tool.py                  # not run in CI: the cache is local
+python3 tools/test_rfc_tool.py
 ```
+
+CI runs the suite on every push (`tools` job). There the last test is
+skipped, the cache being local, so it covers the fixtures only; a change to
+the reader should also be run by hand where the cache exists.
 
 # The constant-time gate
 
