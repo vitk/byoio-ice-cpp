@@ -1,0 +1,656 @@
+# Changelog archive
+
+Releases up to and including 0.13.0, moved here verbatim from
+[`CHANGELOG.md`](CHANGELOG.md) once that file passed 900 lines. Nothing
+below this paragraph has been rewritten: the entries are as they were
+written, in the same format, and the "API stability" section of the main
+changelog applies to all of them.
+
+## [0.13.0] — 2026-11-22
+
+### Fixed
+
+- **Empty-checklist behavior is order-independent**: `maybe_conclude()`
+  applies the same peer-reflexive-waiting policy as Start — an EMPTY
+  checklist never latches terminal failure (failure requires a non-empty
+  exhausted checklist). A responder whose own advertised pacing deadline
+  fires before the peer's first check arrives used to latch Failed and
+  never complete (pure event-ordering dependence); both orderings now
+  complete (tested). The empty-checklist pacing deadline is kept and its
+  purpose documented (it wakes the adapter to dispatch the triggered
+  check once an inbound request teaches a pair). The trickle
+  end-of-candidates-with-nothing-paired expectation changed accordingly:
+  empty stays Running and the application owns any hard deadline —
+  a deliberate behavior change, replacement coverage included.
+- **Each Delete revokes all earlier resume authorizations**: resume
+  stamps are zeroed when a Delete begins, so a request resumed after a
+  previous Delete but still pending across this one cannot re-enable
+  maintenance after this Delete fails without a fresh application
+  resume (tested with the 438-reissue construction; mutation red).
+- **Resume authorization is per entry, not per kind**: permission and
+  channel resume markers are keyed by peer address / channel number.
+  Permission A's explicit resume no longer re-enables permission B's old
+  pending outcome (cross-entry test asserts B's requests stay silent by
+  XOR-PEER-ADDRESS; mutation red). An accepted ChannelBind stamps both
+  its channel entry and its peer's permission (§12.2 installs it) —
+  documented.
+- **The 487 reachability gate asserts causal repair**: the counter now
+  requires the agent's observed role to differ from the role recorded
+  at 487 delivery (in addition to pre-completion, same-generation and
+  different-transaction conditions), and the marker is cleared when the
+  original transaction is answered instead. The reviewer's
+  withheld-delivery control (marker set, no delivery) fails the gate;
+  the loose different-txn form is shown insufficient alongside.
+
+## [0.12.0] — 2026-11-22
+
+### Fixed
+
+- **Resource-local resume is outcome-correlated**: maintenance
+  eligibility is tracked per resource against a Delete-generation
+  counter — each accepted explicit resume stamps its own resource, and a
+  pending success or timeout may only re-arm maintenance for a request
+  that was armed after the last Delete or under that resource's explicit
+  resume. One resource's resume can no longer re-enable an unrelated
+  old pending outcome (kept alive past the Delete by a challenge
+  reissue); both directions (permission↔allocation) tested with the
+  438-reissue construction and red-proven against global-boolean
+  semantics.
+- **Start concludes every finalized path**: the unified tail conclusion
+  no longer requires accepted pre-Start nominations — an insufficient
+  non-empty checklist (the ordinary capped two-component both-lite flow
+  with no pre-Start USE-CANDIDATE) emits its terminal `Failed` at Start.
+  An empty checklist deliberately stays Running: peer-reflexive remotes
+  can still be learned from inbound checks (asserted by a test that
+  completes such a session).
+- **The 487 reachability gate counts transaction-specific pre-completion
+  repair**: the counter fires only when a 487 delivered to an ordinary
+  (pre-completion) check is followed by the agent dispatching a
+  replacement request with a different transaction id in the same
+  generation. The previous marker counted post-completion consent
+  traffic (the reviewer's trace showed the corpus's only "repair" was
+  exactly that false positive); the seed set gained a bootstrap-487
+  seed (the peer answers one conflict per session cooperatively), and
+  both negatives — 487s withheld, and 487s delivered only
+  post-completion — fail the gate.
+- **Long-grant expiry test boundaries**: absolute-time assertions — live
+  at t=601 (past the stale 600 deadline where the old code closed) and
+  closed by t=1010 — with each direction independently sensitive to the
+  expiry-update mutation; the inaccurate "Delete fails at t=11" comment
+  corrected.
+
+## [0.11.0] — 2026-11-22
+
+### Fixed
+
+- **Suspended Refresh success still updates allocation expiry**: expiry
+  bookkeeping is now separated from maintenance scheduling — a sibling
+  Refresh's grant extends the allocation's truthful deadline even while
+  maintenance is suspended (the v0.10.0 latch had left the stale
+  pre-Delete expiry, closing a live allocation early on short grants or
+  staying Allocated past the real deadline on long ones). Tests cover
+  both grant directions past the original deadline.
+- **Rejected commands no longer resume maintenance**: the suspension
+  latch clears only after an application command is *accepted* — a
+  rejected Allocate/Refresh/CreatePermission/ChannelBind (wrong state,
+  invalid arguments) changes no policy. Negative test: a rejected
+  Allocate during Delete leaves the latch intact.
+- **Lite Start concludes loudly**: `start()` finalizes `started_` and the
+  end-of-candidates flags *before* running conclusion, so an
+  intrinsically insufficient restored checklist (capped two-component
+  lite session) emits a terminal `Failed` event at Start instead of
+  exposing a silent Failed state with no event and — for a lite agent,
+  which has no pacing timer — no later drive to conclude.
+- **The 487 reachability gate counts repair processing**: the counter
+  increments when a delivered 487 is followed by the agent dispatching a
+  replacement request, not when a response is generated — withholding
+  every 487 now fails the gate (the v0.10.0 review's control passed it).
+
+### Changed
+
+- **Documented resource-local resume semantics**: after a failed Delete,
+  an accepted explicit command restores *its own* resource's maintenance
+  only; still-live subordinates keep their cleared refresh timers until
+  each gets its own explicit command. Contract documented on the latch
+  and exercised by a resource-local resume test (allocation refresh
+  resumes, permission maintenance stays suspended until explicitly
+  re-issued).
+
+## [0.10.0] — 2026-11-22
+
+### Fixed
+
+- **Nomination identity is component-aware**: the pre-Start
+  protection/restoration key now carries the component (matching the
+  checklist's own redundancy key), so two components sharing a local
+  base and remote address can no longer have one component's nomination
+  protect or restore the other's pair; the pair cap is enforced outright
+  when every retained pair is protected (the newcomer is dropped, never
+  an overflow).
+- **Admission protects pending nominations**: `admit_pair()` refuses to
+  replace a slot holding a deferred nomination (a higher-priority
+  inbound pair used to evict it and silently erase the pending
+  nomination before Start could snapshot the identity); with no
+  evictable slot the newcomer is rejected — bounded, never a loss.
+- **Delete maintenance suspension is a latch**: a `maintenance_suspended_`
+  flag set by Delete is honored at every re-arm site (sibling
+  Refresh/CreatePermission/ChannelBind successes, give-up retries), so
+  requests straddling the Delete can no longer restart automatic
+  maintenance for an allocation the application asked to close. Resource
+  expiry timestamps stay truthful; outcomes are still reported. Resumed
+  only by an application-issued Allocate/Refresh/CreatePermission/
+  ChannelBind.
+- **Consent reachability is current-generation-aware**: the ICE seed
+  gate's counter resets on restart and counts only requests answered
+  while the current generation is Completed; the bootstrap's consent
+  drive runs after the feedback loop completes the connectivity check.
+  The reviewer's false-positive scenario (restart + bootstrap with
+  consent disabled) now counts zero; the corpus coupling (post-completion
+  487 traffic rides consent requests) is documented in the gate.
+- Documentation: the `peer_is_lite` knob comment describes dual-role
+  single-pair behavior and the both-peers requirement;
+  `terminal_recover`'s comment matches the transaction-owned code; a
+  cap-test comment no longer overstates its coverage.
+
+### Added
+
+- Self-audit follow-up closing the v0.11.0 review's action-clause gaps:
+  the TIMEOUT outcome of a cross-resource resume (an installed
+  permission's reissued refresh giving up after another resource's
+  explicit resume — its retry re-arm stays refused; mutation red), and
+  the empty-lite-checklist contract (Running, no events, no wake-up,
+  non-trickle and pre-Start-end-of-candidates trickle variants).
+- Client-originated ChannelData on an expired channel binding is dropped
+  (isolated: permission and allocation live), completing the
+  direction-specific §11.3/§12 expiry coverage alongside the peer-side
+  fallback test.
+
+## [0.9.0] — 2026-11-22
+
+### Fixed
+
+- **Both-lite single-pair completion on both roles**: with one pair per
+  component the §6.2 selection is identical for either role (nothing to
+  reconcile; §8.2's exchange applies to the multiple-pair case), so the
+  Controlled endpoint completes again — the v0.8.0 Controlling-only gate
+  had left it Running forever, and a shipped test asserted that
+  regression. Multi-pair completion remains Controlling-only and
+  conformance-partial, now accurately documented.
+- **Pair-cap victim ordering**: a protected nomination now displaces the
+  *lowest*-priority unprotected pair (the descending-sorted list is
+  scanned from the back; the v0.8.0 forward scan evicted the best
+  unprotected route), and deferred (full-agent pending) pre-Start
+  nominations receive the same cap protection as accepted ones.
+- **Refresh-success/Delete ownership**: only the Delete transaction's own
+  success (a Refresh with LIFETIME=0) closes the allocation — an ordinary
+  Refresh already pending when the Delete started reported
+  `AllocationClosed` and `cancel_all()` discarded the real Delete.
+- **Delete suspends maintenance**: beginning a Delete clears the
+  allocation-refresh and permission/channel refresh timers; a failed
+  Delete no longer silently resumes extending an allocation the caller
+  asked to close (the original 540 s refresh deadline used to fire
+  afterwards). Expiry timers stay armed; the application may re-issue.
+- **Clock sweep completed**: the remaining unsynchronized inputs — writes
+  in turn_echo/turn_coturn_test, the relay-bound event in turn_echo, the
+  ICE examples (ice_echo, ice_nice_interop_test now use the composite
+  `set_now` APIs), and the netsim harnesses' initial commands — are
+  stamped before use; the README's claim of automatic gatherer child
+  re-stamping (removed code) is gone.
+- **Clock-contract test now guards the clock**: the delayed response is a
+  401 challenge that re-arms the transaction, and an idle gap precedes
+  the initial arming — with every explicit `set_now` removed the test
+  fails (verified), where the previous terminal-Success leg passed
+  clockless.
+- **CI failure diagnostics**: the coturn gate's capture is errexit-safe
+  (`|| status=$?`; the runner's inherited `bash -e` used to exit before
+  printing any ctest output) — negative-tested under `bash -e`: failure
+  output preserved, exit status propagated, green path 0.
+- **Reachability gates tightened**: the TURN gate separately asserts
+  use-time retirement (`use_time_retirement_count()`; a sweep-only seed
+  corpus fails it — verified), and the ICE gate asserts role-conflict
+  (487) repair traffic (mutation red-proven). The clock-only seed set was
+  corrected (a parity-byte error made the "clock-only" jumps sweep).
+- **`give_up_estimate()` matches RetxState's actual schedule** (geometric
+  sum + final wait; min with a configured wall cap) instead of
+  overcounting an extra interval.
+
+### Added
+
+- Self-review follow-ups closing the v0.8.0 review's action-clause test
+  gaps: multi-component and default-cap pair-capping coverage (each
+  component's best unprotected pair provably survives a protected
+  displacement), a consent-reachability assertion in the ICE seed gate
+  (the bootstrap seed now drives past the consent interval; two
+  negative controls), and default-policy maintenance-retry tests for
+  the allocation and the channel binding alongside the permission one.
+- Isolated expiry tests for the TURN permission (Send dropped while
+  client ChannelData still forwards, §12's direction-specific rules) and
+  channel binding (peer reply falls back to a Data indication, asserted
+  by framing) with the allocation and the other subordinate live.
+
+### Documentation
+
+- README fuzz-run counts corrected (7 + 2 reachability); the blocking
+  driver's clock-concept comment describes the v0.6+ instance-clock
+  model instead of the removed static clock; an agent-test comment no
+  longer cites lite semantics in a full-agent glare setup.
+
+## [0.8.0] — 2026-11-22
+
+### Added
+
+- `IceAgent::set_now(t)` and `CandidateGatherer::set_now(t)`: the composite
+  machines now follow the same clock contract as the plain STUN/TURN
+  machines — one call stamps the composite and propagates to every embedded
+  transaction, never dispatching. The gatherer's hidden real-clock read on
+  interface supply is gone, so virtual-time operation works end to end.
+- Deterministic seed-reachability checks (`seed_reachability_turn/ice`)
+  next to the crash-smoke fuzz gates: they replay the committed seeds in
+  sorted order and assert observable-effect counters (authenticated
+  allocations, relayed data, use-time retirement, nomination/completion),
+  so a do-nothing fuzz target can no longer pass as "coverage". Both were
+  proven to fail with their target's feedback loop disabled.
+- A clock-only advance mode in the TURN fuzzer (half the timer jumps no
+  longer drive the sweep), making the expired-but-unswept use-time state
+  reachable; ICE gained a self-contained bootstrap op so one seed input
+  walks a full session regardless of libFuzzer's seed shuffling.
+
+### Fixed
+
+- **Consent spin after terminal failure**: declaring Failed now closes
+  in-flight consent transactions and clears their scheduling state —
+  `poll_timeout()` previously kept reporting consent deadlines nothing
+  would ever service (a README-style loop spun at full CPU).
+- **Pre-Start end-of-candidates**: checklist failure can no longer be
+  inferred before `start()` (trickle signalling both sides done used to
+  latch `agent_failed_`, silently disabling consent for a session that
+  then completed).
+- **Two latent conclusion bugs** found while hardening the above: the
+  inbound-USE-CANDIDATE nomination path never called `maybe_conclude()`
+  (a Controlled session concluded only on the next timer drive — the
+  stale pacing deadline was accidentally load-bearing), and finished
+  check transactions lingered in `active_checks_` until the next sweep,
+  holding the conclusion gate shut.
+- **Accepted nominations survive the pair cap**: `start()`'s rebuild
+  protects accepted pre-Start nomination identities from priority-based
+  eviction (they displace the lowest unprotected pair; the bound holds).
+  Restoration no longer replays `Nominated`/`Completed` the consumer
+  already saw for the same generation.
+- **Retired transactions keep a cleanup wake-up**: `poll_timeout()`
+  advertises retired-check deadlines (only timeout drives remove them);
+  after conclusion with consent off the agent previously reported no
+  wake-up while retired state stayed live forever.
+- **Lite agents schedule no idle Ta wake-ups** (§2.5: they generate no
+  checks at all).
+- **TURN peer/ICMP allocation liveness at use time**: peer datagrams and
+  ICMP relaying gate on allocation expiry like the client-side paths, and
+  retirement is centralized (`retire_allocation`) so the timer sweep and
+  every use-time check share one-shot cleanup. An expired-but-unswept
+  allocation no longer blocks a fresh Allocate with 437 nor counts
+  against the quota.
+- **Delete transaction ownership**: `terminal_recover` keys its
+  `Deleting → Allocated` recovery to the failing transaction (a Refresh
+  with LIFETIME=0), so a sibling permission failure — error response or
+  timeout — can no longer undo an in-flight Delete whose success then
+  read as an ordinary refresh. A timed-out Delete arms no allocation
+  refresh (it must not start extending an allocation the caller asked to
+  close).
+- **Maintenance retries are lifetime-bounded**: the retry deadline is
+  clamped to the resource's remaining lifetime minus the retransmission
+  budget, so retries fire while the resource is still live under the
+  default policy too (fixed 30 s backoff + 39.5 s give-up overran the
+  60 s refresh margin; permissions died unretried).
+- **Both-lite bounded honestly**: `lite + peer_is_lite + trickle` is
+  rejected at `start()` (the §6.2 selection runs once; trickled
+  candidates would silently stall); the selection is gated to the
+  Controlling role; documentation states `peer_is_lite` belongs on both
+  peers and conformance marks multi-pair completion partial (§8.2's
+  updated candidate exchange is not implemented).
+- **Clock-contract sweep**: custom example loops (turn_echo,
+  turn_coturn_test) and the netsim harnesses stamp the machine clock
+  before reads/writes/events; the loopback clock-contract test gained a
+  real delayed-response leg so the pre-read synchronization actually
+  executes.
+- **CI no-skips gate**: `--no-tests=error` (zero matching tests used to
+  pass vacuously) and failure diagnostics are preserved (output prints
+  before propagating a non-zero ctest status).
+
+### Documentation
+
+- README: the clock contract covers `handle_event` inputs and names the
+  composite `set_now` APIs; clang-tidy described as blocking (it has
+  `--warnings-as-errors=*` since v0.6.0); fuzz run counts corrected.
+- conformance.md: the ICE-lite row no longer claims the both-lite flag
+  forces a role; the both-lite row is marked partial with the §8.2
+  limitation and the both-peers requirement.
+
+## [0.7.0] — 2026-11-22
+
+### Added
+
+- `IceAgentConfig::peer_is_lite`: the both-lite assertion (RFC 8445 §6.2)
+  is now an explicit opt-in. Setting only `lite = true` always means
+  Controlled regardless of `role` — the "ICE-lite server facing a full
+  peer" default works again.
+- Committed seed corpora for the two stateful fuzz targets
+  (`fuzz/seeds/`): each seed walks one full authenticated session
+  (401 → signed Allocate → tokened relay callback → permission →
+  channel), so regression runs reach those states on every clean
+  checkout instead of hoping coverage feedback rediscovers them.
+
+### Fixed
+
+- **ICE-lite default regression**: `lite = true` with the default
+  (Controlling) role reported Nominated/Completed at Start with no STUN
+  exchanged — the both-lite path had swallowed the standard lite
+  deployment. Both-lite now requires `peer_is_lite = true`; `lite` alone
+  forces Controlled. (Behavior change for anyone relying on
+  `lite`+Controlling to self-conclude.)
+- **Clock contract**: the README push/poll loop is now a documented,
+  tested contract — adapters must `set_now(real_now)` before *every*
+  input, not just timeouts. Both stock blocking drivers resync before
+  `handle_read` (fixes a 401 retransmission armed from a stale clock, and
+  an idle TURN server expiring allocations on the first timer drive);
+  the gatherer stamps its arming time when interfaces are supplied. A
+  loop-conformance test (`stun_loopback_test`'s `clock_contract_check`)
+  implements the documented loop verbatim.
+- **Post-completion spin**: `IceAgent::poll_timeout()` no longer reports
+  an already-due pacing deadline after the session concludes (a
+  README-style loop would spin at full CPU; consent timers still run).
+- **Pre-Start nomination**: a USE-CANDIDATE accepted before `start()` now
+  survives the checklist rebuild — the lite conclusion is re-anchored and
+  re-concluded instead of hanging in Running, and the full-agent snapshot
+  matches by local base *and* remote address (two local candidates to one
+  peer no longer nominate the wrong base).
+- **TURN server use-time expiry**: Send indications on expired
+  permissions, ChannelData on expired bindings, and peer replies through
+  expired channels are dropped at use time; non-Allocate methods arriving
+  for an expired allocation emit `AllocationExpired` + `FreeRelaySocket`
+  instead of resurrecting it.
+- **Stateful fuzzer reachability**: both stateful fuzzers now harvest
+  what the machine under test actually issued (challenge nonce/realm,
+  relay operation tokens, bound relayed addresses, the agent's own
+  outbound checks) and feed it back — on a fixed input set,
+  turn/server.hpp line coverage went from 26% to 70% and
+  ice/agent.hpp from 19% to 43%, with the allocate/bind/permission/
+  channel/nomination/487-repair paths now actually executed.
+- **CI no-skips gate**: the coturn job's gate now parses the ctest output
+  and fails on any `Skipped` line (previously a skip counted as pass, so
+  a missing `turnserver` was invisible); fuzz run count corrected to 7.
+- **`release_turn_client` used early**: releasing a TURN allocation still
+  in flight is refused (returns nullopt until that (interface, server)
+  slot finishes), and gatherer completion is tracked per key — the old
+  size comparison could signal Complete over a slot that never resolved.
+- **TurnClient timeout consistency**: all terminal-failure paths
+  (error response, challenge give-up, 300-alternate, integrity failure,
+  timeout) now share one `terminal_recover` transition; a timed-out
+  CreatePermission reports `PermissionError` (matching the error paths);
+  one-shot refresh timers are re-armed after a Refresh/CreatePermission/
+  ChannelBind timeout (30 s retry) instead of silently stopping
+  maintenance.
+
+### Documentation
+
+- README and include/byoio/ice/README.md: ICE-lite rewritten for the
+  `peer_is_lite` semantics with correct RFC citations (§4.2/§2.5/§6.2/
+  §7.3.2); the checklist-scheduler test suite renamed to the real
+  section (§7.2.5.4; "§8.2.1/§8.2.2" do not exist in RFC 8445); the
+  value-clock contract documented with updated loop pseudocode.
+
+## [0.6.0] — 2026-11-22
+
+### Added
+
+- `byoio::ice::RelayBridge` (relay_bridge.hpp): the reusable sans-IO
+  translation between an IceAgent and the TurnClient behind one of its
+  relay candidates — relay-local agent outbounds become SendTo (or
+  ChannelData via `bind_channel`), others pass through for direct
+  sendto(), and DataFromPeer becomes an agent inbound datagram.
+- `CandidateGatherer::release_turn_client`: move a finished allocation's
+  TurnClient out so the application can keep driving it (permissions,
+  channels, data) instead of the gatherer dropping its events.
+- Stateful fuzz targets for the STUN client, ICE agent and TURN server
+  (in addition to the decoder fuzzers), and a CI coturn interop job that
+  builds the Boost.Asio TCP/TLS stream tests against a real coturn.
+- Enforcing clang-tidy (`--warnings-as-errors=*`) in CI.
+
+### Changed (breaking while 0.x)
+
+- The clock model is values end to end: `TimePoint*` constructor
+  parameters and `default_now()` statics are gone; machines seed
+  `Clock::now()` at construction, advance on `handle_timeout(t)`, and
+  expose `set_now()`.
+- `lite = true` no longer forces Controlled when `role` is Controlling:
+  that combination now performs the both-lite §6.2 assertion
+  (self-selects a pair at Start and concludes with no STUN).
+- `UdpSocket::sendto` is virtual.
+- Relay-bind callbacks must carry the operation token copied from the
+  `AllocateRelaySocket` action; untokenized callbacks are rejected while
+  a pending allocate exists.
+
+### Fixed
+
+- Retired-transaction regressions: retired entries carry checklist
+  generation and pair identity, so a response to a superseded check can
+  neither complete nor fail its successor (RFC 8445 §7.3.1.4).
+- Protocol machines are move-safe (no owner-member pointers or statics;
+  ASan-verified move-then-destroy probes).
+- Terminal nomination failure latches the agent (no consent or
+  nomination after Failed); inbound USE-CANDIDATE idempotence no longer
+  refreshes consent (RFC 7675 §5.1).
+- 487 role-conflict repair switches to the opposite of the *request's*
+  role attribute (§7.2.5.1) and re-randomizes the tiebreaker;
+  response-address symmetry applies to active, consent and retired
+  checks.
+- ICE-lite procedures implemented (§2.5 no generated checks; §7.3.2
+  direct valid/nominated pair on accepted USE-CANDIDATE; §6.2 both-lite).
+- TURN client terminal recovery (Allocate integrity failure, Delete
+  timeout); permission-gated peer relay; deferred-response FINGERPRINT
+  echoed on success, error and expiry; encoder and integrity-append
+  length bounds enforced.
+
+## [0.5.0] — 2026-11-21
+
+### Added
+
+- `byoio::ice::RelayBridge` (relay_bridge.hpp): the reusable sans-IO
+  translation between an IceAgent and the TurnClient behind one of its
+  relay candidates — relay-local agent outbounds become SendTo (or
+  ChannelData via `bind_channel`), others pass through for direct
+  sendto(), and DataFromPeer becomes an agent inbound datagram. This
+  was previously "reconstruct the RelayPeer pattern from the netsim
+  test yourself".
+- Stateful fuzz target (`stun_client_stateful_fuzz`): one long-lived
+  StunClientTransaction driven by arbitrary datagrams and timer jumps,
+  exercising the shared response validator and retransmission machinery
+  on hostile bytes end-to-end, beyond the decoder-only fuzzers.
+- CI: a coturn interop job builds the Boost.Asio TCP/TLS stream tests
+  against a real provisioned coturn (`BYOIO_BUILD_ASIO_TESTS=ON`), so
+  the interop suites can no longer silently skip.
+
+### Fixed
+
+- The security-attribute append helpers (`add_message_integrity`,
+  `add_message_integrity_sha256`, `add_fingerprint`) refuse to exceed the
+  16-bit message length instead of appending and clamping — a 65,520-byte
+  body previously "signed successfully" with a wire length that had wrapped
+  to 0. Also fixes `encode_frame`'s own capacity check, which bounded
+  header+body (capping the body at 65515 instead of 65535).
+- A timed-out Allocate returns `TurnClient` to Idle for reuse (the 437 and
+  error-response paths already did; the timeout path emitted Error but
+  stayed Allocating, wedging every subsequent Allocate).
+- `StunServerAgent` and `TurnServerAgent` accept an optional `TimePoint*`
+  at construction (per-instance clocks; the process-wide statics are now
+  `default_now()` — breaking for direct callers). Generic adapters
+  following the documented push/poll contract get correct deadlines and
+  nonce validation without externally mutating a static; concurrent
+  servers no longer share one mutable clock.
+- RFC 8656 §11.3: peer-to-client relaying (datagrams and ICMP) is gated by
+  the permission set *before* channel selection — a channel outlives its
+  permission (600s vs 300s), and the old channel-first order kept
+  forwarding peer traffic for 300s after authorization expired.
+  Client-to-peer ChannelData is deliberately unchanged (§12 governs that
+  direction).
+- TURN allocation quota in anonymous mode (no credential policy) uses one
+  shared bucket instead of the request's unverified USERNAME — varying the
+  attribute minted fresh buckets and bypassed the limit. A global
+  allocation limit (default 10000, `set_global_allocation_limit`) backs
+  the per-username quota as defense in depth.
+- TURN relay-bind callbacks carry an operation token (copied from the
+  `AllocateRelaySocket` action into `RelaySocketBound`/`RelaySocketError`;
+  0 = legacy untokenized). A late callback for an expired allocate is
+  rejected and its socket freed instead of completing — or 508-failing —
+  the successor request on the same 5-tuple.
+- RFC 8445 §7.3.1.4: a triggered check that replaces an in-flight one now
+  *retires* the old transaction instead of discarding it -- retransmissions
+  cease, but its response is accepted until timeout. Discarding made
+  repeated triggers on slow (relay-routed) paths drop every in-flight
+  response and livelock the pair; the TURN-rescue netsim scenario no
+  longer needs its 1s pacing workaround and runs at the default 50ms ta.
+  A retired nomination's success completes the nomination (attributed via
+  the transaction's own USE-CANDIDATE flag).
+- CandidateGatherer routes inbound datagrams to *every* machine matching
+  the (interface, server) pair and lets transaction-id correlation decide
+  ownership: STUN and TURN on one shared endpoint (coturn-style :3478)
+  previously starved TURN, whose responses were swallowed by the STUN
+  transaction's first-match routing.
+- CandidateGatherer::cancel() flushes queued candidates, requests and
+  datagrams -- cancellation is terminal, nothing stays observable.
+- RFC 8445 §7.2.5.3.4 (correcting behavior shipped since v0.2.0): a failed
+  nomination is terminal — the pair leaves the valid list, is set Failed,
+  and the checklist is latched Failed, in both roles (a nomination the
+  agent sent, and a check the peer's USE-CANDIDATE triggered). The
+  previous keep-valid/retry-next-pair semantics contradicted the RFC, and
+  could leave negotiation running forever against a peer that vanished
+  between the successful check and the nomination.
+- RFC 7675 §5.2: an authenticated 403 Forbidden response to a consent
+  check revokes consent immediately (ConsentLost is emitted at once);
+  spoofed/unverifiable 403s are discarded by response validation and
+  revoke nothing.
+- `IceAgent::close()` is terminal: commands are rejected and reads,
+  timeouts and events are ignored afterwards (previously a later timer
+  drive could resume scheduling checks and emit traffic).
+
+## [0.4.0] — 2026-11-21
+
+### Fixed
+
+- RFC 8656 §12 rebinding quarantine: after a channel binding expires, the
+  client rejects for five minutes any attempt to bind that channel number
+  to a different peer (or that peer to a different number); re-binding the
+  exact same pair remains a plain refresh.
+- `prune_pairs()` keeps same-base/same-remote pairs of *different*
+  components distinct (RTP/RTCP): the redundancy key omitted the component
+  and collapsed a component's pair away, which would leave the second
+  component checkless for hand-built checklists.
+- `IceAgent::bounded_pairs()` is now literally `form_pairs()` →
+  `prune_pairs()` → the new exported `cap_pairs()` — one §6.1.2 pipeline
+  instead of a private reimplementation that had already drifted from the
+  exported one.
+
+### Changed
+
+- Per-instance clocks: `StunClientTransaction`, `TurnClient`,
+  `CheckClientTransaction` and `CandidateGatherer` accept an optional
+  `TimePoint*` clock at construction; `IceAgent` and `CandidateGatherer`
+  feed their own clock to every machine they create, so two agents (or an
+  agent next to a gatherer) no longer share one process-wide mutable
+  static — that was a data race with concurrent agents on two threads.
+  The old statics remain as `default_now()` for standalone/test use.
+  Breaking for code that called the statics `now()` directly.
+
+## [0.3.0] — 2026-11-21
+
+### Fixed
+
+- Server request processing order per RFC 8489 §6.3: the unknown-attribute
+  (420) scan now runs *after* authentication in both `StunServerAgent` and
+  `TurnServerAgent`, so an unsigned request carrying unknown attributes is
+  challenged with 401 instead of getting a free 420 oracle.
+- DONT-FRAGMENT is enforced (RFC 8656 §7.2 step 4 / §11.2): a server that
+  cannot send DF UDP (the default — a plain `sendto()` adapter cannot)
+  rejects a DONT-FRAGMENT Allocate with 420 and silently discards DF Send
+  indications; opt in via `set_df_supported(true)`, after which
+  `ServerAction::SendToPeer` carries the `df` flag for the adapter.
+- ERROR-CODE values are range-validated (RFC 8489 §14.8: class 3–6, number
+  0–99 on decode; 300–699 on encode) instead of decoding non-canonical codes.
+- `TurnClient` validates channel numbers locally (0x4000–0x4FFF) before
+  sending a ChannelBind, and discards a Data indication without
+  XOR-PEER-ADDRESS instead of delivering it with a fabricated 0.0.0.0:0 peer.
+- `CandidateGatherer` no longer signals a server-reflexive candidate equal
+  to its base (the no-NAT case) — redundant with the host candidate per
+  RFC 8445 §5.1.3.
+- `StunServerAgent::send_response` signs exactly once (a duplicated USERNAME
+  attribute used to append two MESSAGE-INTEGRITY attributes) and propagates
+  signing failures instead of sending an unsigned response.
+
+### Changed
+
+- `Writer::buffer()` is ref-qualified: `std::move(w).buffer()` now moves
+  (it previously *copied*, charging every message encode and integrity
+  append a full buffer copy). `pad_to(0)` is a no-op instead of a
+  modulo-by-zero.
+
+### Performance
+
+- `OpenSSLCrypto` fetches the OpenSSL HMAC method once per process instead
+  of once per MAC call, and clears the OpenSSL error queue around digest
+  operations so a caught exception cannot pollute the thread's next error
+  diagnostic.
+
+### Removed
+
+- Internal duplication: `permission_key()` now lives in `turn/codec.hpp`
+  (shared by client and server); `TurnServerAgent`'s indication transaction
+  ids are random per RFC 8489 §6.2.2 instead of a predictable sequence.
+
+## [0.2.0] — 2026-11-16
+
+Protocol-correctness release; full details in the `v0.2.0` tag message.
+
+### Added
+
+- One shared client-side response-validation pipeline (`stun/validate.hpp`)
+  used by `StunClientTransaction`, `TurnClient` and ICE
+  `CheckClientTransaction`; all three now report the RFC 8489 §9.2.5
+  integrity-violation outcome at terminal timeout, and long-term clients
+  discard unsigned Success responses.
+- IPv6 scope-id is preserved through the sockaddr conversions (link-local
+  candidates round-trip correctly); `from_sockaddr` rejects unknown
+  families.
+- TURN allocation quota is per username (RFC 8656 §7.2); pending allocates
+  expire with 508 instead of 437-locking the 5-tuple; CreatePermission
+  installs a permission for every XOR-PEER-ADDRESS.
+- ICE: role-switch-to-Controlling nominates already-valid pairs (glare
+  repair can no longer deadlock); failed nominations keep validity and move
+  to the next valid pair; per-foundation unfreezing per §6.1.4.2; random
+  tiebreaker default per §16.1.
+
+### Changed (breaking)
+
+- `stun::encode`, `turn::encode` and `encode_channel_data` return
+  `result<Bytes, Error>` — attribute values / message bodies / ChannelData
+  over 65535 bytes fail instead of silently truncating a 16-bit length
+  field.
+- `TurnServerAgent::send_response`/`finish_response` are `result`-returning.
+- `NatBox::permits()` takes the clock and refuses expired mappings.
+- Nonces are base64url-encoded (102 chars) to fit RFC 8489 §14.10's
+  <128-character budget; servers echo FINGERPRINT and clients verify it
+  where the RFCs require.
+
+### Fixed
+
+- netsim: address pools exhaust instead of wrapping; topology cycles are
+  rejected at construction; wildcard-host `bind()` keeps its port;
+  `permits()` honors mapping expiry. blocking-UDP `sendto`/`wait_readable`
+  survive `EINTR`; over-24.8-day poll waits clamp instead of going negative.
+- CI replaced the never-working autotools template with a gcc/clang matrix
+  (base, sanitizers, examples, fuzz smoke), coverage, clang-format
+  enforcement and an MSVC job.
+
+## [0.1.0] — 2026-11-15
+
+Initial tagged release: sans-IO STUN (RFC 8489), TURN (RFC 8656) and ICE
+(RFC 8445) for C++20, with the netsim NAT-traversal test fabric, libFuzzer
+targets, CMake install + pkg-config packaging, and CI. See the `v0.1.0` tag
+message and `docs/conformance.md` for the per-feature status.
