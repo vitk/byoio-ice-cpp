@@ -32,6 +32,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.16.0] — 2026-12-05
+
 ### Changed
 
 - **`ice/agent.hpp` is split by concern** (1,457 lines down to 647). The class
