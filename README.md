@@ -234,7 +234,8 @@ A per-feature checklist with covered/partial/gap status lives in
   `check.hpp` (connectivity-check message building/parsing + role-conflict resolution),
   `check_transaction.hpp` (`CheckClientTransaction`, per-pair check with
   retransmission), `agent.hpp` (`IceAgent`, the orchestration layer: trickle
-  (RFC 8838), ICE-lite (§4.2), consent freshness (RFC 7675), and ICE restart (§9)),
+  (RFC 8838), ICE-lite (§4.2), consent freshness (RFC 7675), and ICE restart (§9);
+  the definitions of its larger private members are in `ice/detail/agent_*.hpp`),
   `gather.hpp` (`CandidateGatherer`: host/srflx/relay candidate gathering,
   `InterfaceEnumerator` adapter concept, RFC 8828 mDNS opt-in), `mdns.hpp`
   (`MdnsRegistrar`/`MdnsResolver` adapter concepts + `generate_mdns_name(crypto)`),

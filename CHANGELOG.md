@@ -31,7 +31,15 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Changed
+
+- **`ice/agent.hpp` is split by concern** (1,457 lines down to 647). The class
+  keeps its public interface, its state and its small helpers; the definitions
+  of its 26 larger private members move verbatim into four new headers under
+  `ice/detail/` -- start, restart and pair admission; the client-side checks;
+  consent freshness; the server-side inbound checks -- which `agent.hpp`
+  includes after the class. Nothing a consumer sees changes:
+  `#include "byoio/ice/agent.hpp"` is still all it takes.
 
 ## [0.15.3] — 2026-12-05
 

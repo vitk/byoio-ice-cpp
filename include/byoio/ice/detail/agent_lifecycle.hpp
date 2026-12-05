@@ -1,0 +1,346 @@
+// byoio::ice::detail — IceAgent start, restart and pair admission.
+//
+// Definitions of the private IceAgent members declared in byoio/ice/agent.hpp
+// that decide which candidate pairs enter the checklist, and what start()
+// and restart() set in motion. agent.hpp includes this header after the
+// class definition; include that one, not this one.
+#pragma once
+
+#include "byoio/ice/agent.hpp"
+
+namespace byoio::ice {
+
+// ---- Pair admission (RFC 8445 §6.1.2) ----
+
+template <class CP>
+inline std::vector<CandidatePair> IceAgent<CP>::bounded_pairs(
+    const std::vector<Candidate>& locals, const std::vector<Candidate>& remotes) const {
+    // The exported §6.1.2 pipeline, plus the IceAgentConfig pair cap.
+    // This used to be a private reimplementation of form_pairs() +
+    // prune_pairs() with its own (component-aware!) dedup key -- the
+    // exported prune_pairs() was missing the component and had no cap,
+    // a textbook copy-drift bug (the private copy was the correct one).
+    return cap_pairs(prune_pairs(form_pairs(locals, remotes, role_)), cfg_.max_candidate_pairs);
+}
+
+template <class CP>
+inline std::optional<std::size_t> IceAgent<CP>::admit_pair(CandidatePair pair) {
+    if (checklist_.pairs().size() < cfg_.max_candidate_pairs)
+        return checklist_.add_pair(std::move(pair));
+    std::optional<std::size_t> lowest;
+    for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
+        const auto& p = checklist_.pair(i);
+        if (p.state != CandidatePairState::Waiting && p.state != CandidatePairState::Frozen)
+            continue;
+        // A pair holding a pending (deferred) nomination is as
+        // protected as an in-flight one: admission used to evict it
+        // and erase the pending nomination before Start() could
+        // snapshot the identity (the v0.9.0 review's admission-path
+        // finding). With no evictable slot the newcomer is rejected --
+        // bounded, never a silent nomination loss.
+        if (checked_pairs_.count(i) || active_checks_.count(i) || nominating_.count(i) ||
+            pending_nomination_.count(i)) {
+            continue;
+        }
+        if (!lowest || p.priority < checklist_.pair(*lowest).priority) lowest = i;
+    }
+    if (!lowest || checklist_.pair(*lowest).priority >= pair.priority) return std::nullopt;
+    pending_nomination_.erase(*lowest);
+    pending_nom_txn_.erase(*lowest);
+    checklist_.replace_pair(*lowest, std::move(pair));
+    return lowest;
+}
+
+template <class CP>
+inline std::uint32_t IceAgent<CP>::check_priority(const Candidate& c) {
+    return (c.priority & 0x00ffffffu) | (type_preference(CandidateType::PeerReflexive) << 24);
+}
+
+// ---- Start and restart (RFC 8445 §6, §9); trickle (RFC 8838) ----
+
+template <class CP>
+inline result<void, Error> IceAgent<CP>::start() {
+    if (started_) {
+        // A second start() would re-run checklist_.initialize(), which
+        // replaces and re-sorts pairs_ while nominating_/
+        // nominated_pair_/pending_nomination_/checked_pairs_ still hold
+        // indices into the old ordering -- later Checklist::pair() calls
+        // (pairs_.at) would throw std::out_of_range or act on the wrong
+        // pair. Restart under fresh credentials is restart()'s job.
+        return Error{ErrorCategory::Invalid, 0, "ICE checks already started"};
+    }
+    // A USE-CANDIDATE accepted before Start() must survive the rebuild:
+    // snapshot the affected pairs by identity (local base + remote
+    // address + component -- the checklist's own redundancy key: two
+    // components can share a local base and a remote address, so an
+    // address-only identity aliases across components and can protect
+    // or restore the wrong pair) and re-apply them to the re-sorted
+    // checklist. Indices are meaningless across initialize(), and so is
+    // any concluded/nominated state computed against the old ordering.
+    // Deferred nominations (full agent, pair not yet Succeeded) and
+    // accepted ones (lite §7.3.2, nominated directly) are handled
+    // separately: the latter restore bookkeeping WITHOUT replaying
+    // Nominated/Completed the consumer already saw.
+    struct NomIdentity {
+        TransportAddress local_base;
+        TransportAddress remote;
+        std::uint16_t component;
+    };
+    std::vector<NomIdentity> deferred_noms;
+    std::vector<NomIdentity> accepted_noms;
+    deferred_noms.reserve(pending_nomination_.size());
+    accepted_noms.reserve(nominated_pair_.size());
+    for (const auto idx : pending_nomination_) {
+        deferred_noms.push_back({checklist_.pair(idx).local.base,
+                                 checklist_.pair(idx).remote.address,
+                                 checklist_.pair(idx).local.component});
+    }
+    for (const auto& [component, idx] : nominated_pair_) {
+        accepted_noms.push_back({checklist_.pair(idx).local.base,
+                                 checklist_.pair(idx).remote.address,
+                                 checklist_.pair(idx).local.component});
+    }
+    const bool was_concluded = concluded_;  // pre-Start lite acceptance
+    // Protection-aware pair cap: bounded_pairs() keeps only the
+    // top-priority pairs, and a nomination must survive the rebuild
+    // even when a higher-priority newcomer would displace it. Accepted
+    // (lite §7.3.2) and deferred (full agent, §7.3.1.5 pending) nominate
+    // identities are both protected; protected pairs displace the
+    // LOWEST-priority unprotected pair (the list is sorted descending,
+    // so the victim is found from the back -- scanning forward evicted
+    // the best unprotected route, the v0.8.0 regression), and the
+    // configured bound still holds. (admit_pair() already refuses to
+    // evict a Succeeded/nominated pair, so accepted nominations can
+    // never outnumber the cap in the first place.)
+    auto pairs = prune_pairs(form_pairs(local_candidates_, remote_candidates_, role_));
+    const auto is_protected = [&](const CandidatePair& p) {
+        for (const auto& n : accepted_noms) {
+            if (p.local.component == n.component && p.local.base == n.local_base &&
+                p.remote.address == n.remote) {
+                return true;
+            }
+        }
+        for (const auto& n : deferred_noms) {
+            if (p.local.component == n.component && p.local.base == n.local_base &&
+                p.remote.address == n.remote) {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (pairs.size() > cfg_.max_candidate_pairs) {
+        std::stable_sort(
+            pairs.begin(), pairs.end(),
+            [](const CandidatePair& a, const CandidatePair& b) { return a.priority > b.priority; });
+        std::vector<CandidatePair> kept;
+        kept.reserve(cfg_.max_candidate_pairs);
+        for (auto& p : pairs) {
+            if (kept.size() >= cfg_.max_candidate_pairs && !is_protected(p)) continue;
+            if (kept.size() >= cfg_.max_candidate_pairs) {
+                // Displace the lowest-priority unprotected entry:
+                // `kept` inherits the descending sort, so the last
+                // unprotected element is the minimum. When every kept
+                // entry is protected the bound wins outright: the
+                // newcomer is dropped rather than appending past the
+                // cap (address-aliased nominations across components
+                // can otherwise overflow it).
+                auto vit = std::find_if(kept.rbegin(), kept.rend(),
+                                        [&](const CandidatePair& k) { return !is_protected(k); });
+                if (vit == kept.rend()) continue;
+                kept.erase(vit.base() - 1);
+            }
+            kept.push_back(std::move(p));
+        }
+        pairs = std::move(kept);
+    }
+    checklist_.initialize(std::move(pairs));
+    ++checklist_generation_;
+    // initialize() re-sorts and re-indexes the pairs (and clears the
+    // triggered queue), so any index-tracking state captured against the
+    // pre-Start checklist must go too. The learned candidates
+    // themselves survive in local_candidates_/remote_candidates_.
+    nominating_.clear();
+    pending_nomination_.clear();
+    pending_nom_txn_.clear();
+    checked_pairs_.clear();
+    nominated_pair_.clear();
+    concluded_ = false;  // recomputed below from the re-applied nominations
+    for (auto& [id, entry] : retired_checks_) (void)entry.txn.close();
+    retired_checks_.clear();
+    for (const auto& n : deferred_noms) {
+        for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
+            const CandidatePair& p = checklist_.pair(i);
+            if (p.local.component == n.component && p.local.base == n.local_base &&
+                p.remote.address == n.remote && pending_nomination_.count(i) == 0) {
+                pending_nomination_.insert(i);
+                break;
+            }
+        }
+    }
+    for (const auto& n : accepted_noms) {
+        for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
+            CandidatePair& p = checklist_.pair(i);
+            if (p.local.component != n.component || p.local.base != n.local_base ||
+                p.remote.address != n.remote) {
+                continue;
+            }
+            p.state = CandidatePairState::Succeeded;
+            if (!p.nominated) {
+                p.nominated = true;
+                on_nominated(p.local.component, i, /*emit_event=*/false);
+            }
+            break;
+        }
+    }
+    started_ = true;
+    paced_ = false;
+    if (cfg_.lite && cfg_.peer_is_lite && cfg_.trickle) {
+        // The §6.2 selection runs once, here; candidates trickled
+        // afterwards would never re-select and the session would
+        // silently stall. Reject the combination loudly instead of
+        // accepting a configuration that cannot converge.
+        return Error{ErrorCategory::Invalid, 0,
+                     "both-lite (lite + peer_is_lite) does not support trickle; "
+                     "supply all candidates before Start"};
+    }
+    if (cfg_.lite && cfg_.peer_is_lite) {
+        // RFC 8445 §6.2 (both-lite): "it selects a candidate pair based
+        // on the ones in the candidate exchange ... and then updates
+        // the peer with the new candidate information reflecting that
+        // selection, if needed (it is never needed for an IPv4-only
+        // host)". No checks are exchanged between lite agents; each
+        // side selects from the exchange and concludes.
+        //
+        // Single-pair-per-component (the ordinary both-lite IPv4
+        // deployment): the selection is identical for either role --
+        // there is nothing to reconcile -- so BOTH endpoints apply it
+        // (§8.2's updated candidate exchange applies to the multiple-
+        // pair case). For multiple pairs per component only the
+        // Controlling side self-selects: the Controlled side's
+        // selection arrives via the peer's update, which this library
+        // does not yet transport (documented conformance limitation).
+        const bool single = [this] {
+            for (const auto component : cfg_.components) {
+                std::size_t count = 0;
+                for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
+                    if (checklist_.pair(i).local.component == component) ++count;
+                }
+                if (count > 1) return false;
+            }
+            return true;
+        }();
+        if (single || role_ == IceRole::Controlling) {
+            for (const auto component : cfg_.components) {
+                std::optional<std::size_t> idx;
+                for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
+                    if (checklist_.pair(i).local.component != component) continue;
+                    if (!idx || checklist_.pair(i).priority > checklist_.pair(*idx).priority) {
+                        idx = i;
+                    }
+                }
+                if (!idx) continue;
+                CandidatePair& p = checklist_.pair(*idx);
+                p.state = CandidatePairState::Succeeded;
+                p.nominated = true;
+                on_nominated(component, *idx);
+            }
+            // Conclusion deliberately does NOT run here: the flags are
+            // not final yet and the unified tail conclusion (below)
+            // covers this path, including its failure outcomes (a
+            // partial both-lite selection used to end Start silently).
+        }
+    }
+    if (!cfg_.trickle) {
+        // Non-trickle: every candidate is already known, so both sides
+        // are trivially "done" -- preserves M8's one-shot behavior.
+        local_done_ = true;
+        remote_done_ = true;
+    }
+    // Conclusion runs for EVERY finalized Start path (not only restored
+    // accepted nominations): running it earlier -- or gating it on
+    // accepted_noms -- left an insufficient NON-EMPTY checklist (a
+    // capped two-component both-lite selection with no pre-Start
+    // nominations) in state() == Failed with no terminal event and --
+    // for a lite agent, which has no pacing timer -- no later drive to
+    // run maybe_conclude() again (the v0.10.0/v0.11.0 silent-terminal
+    // findings). An EMPTY checklist is deliberately left Running:
+    // peer-reflexive remote candidates can still be learned from
+    // inbound checks (the responder test's flow), so it is "not yet",
+    // not "nothing worked". The pre-Start conclusion's
+    // duplicate-Completed suppression stays keyed on the
+    // accepted-nomination identity.
+    if (was_concluded && !accepted_noms.empty() &&
+        checklist_.state(cfg_.components) == ChecklistState::Completed) {
+        // Already reported pre-Start: restore the latch, don't replay
+        // the Completed event for an unchanged generation.
+        concluded_ = true;
+    } else {
+        maybe_conclude();  // empty checklists stay Running (see above)
+    }
+    return {};
+}
+
+template <class CP>
+inline result<void, Error> IceAgent<CP>::restart(IceCredentials new_local,
+                                                 IceCredentials new_remote) {
+    cfg_.local = std::move(new_local);
+    cfg_.remote = std::move(new_remote);
+    checklist_ = Checklist{};
+    ++checklist_generation_;
+    local_candidates_.clear();
+    remote_candidates_.clear();
+    remote_foundations_ = FoundationTable{};
+    local_foundations_ = FoundationTable{};
+    for (auto& [idx, txn] : active_checks_) (void)txn.close();
+    active_checks_.clear();
+    for (auto& [component, txn] : consent_checks_) (void)txn.close();
+    consent_checks_.clear();
+    consent_next_send_.clear();
+    consent_last_ok_.clear();
+    consent_lost_reported_.clear();
+    nominated_pair_.clear();
+    nominating_.clear();
+    pending_nomination_.clear();
+    pending_nom_txn_.clear();
+    // checked_pairs_ is index-based against the (replaced) checklist and
+    // would otherwise block admission of new peer-reflexive pairs into
+    // recycled slots; outbound_/events_ may still hold datagrams and
+    // events signed with the old generation's credentials.
+    checked_pairs_.clear();
+    for (auto& [id, entry] : retired_checks_) (void)entry.txn.close();
+    retired_checks_.clear();
+    outbound_.clear();
+    events_.clear();
+    started_ = false;
+    paced_ = false;
+    concluded_ = false;
+    agent_failed_ = false;
+    local_done_ = false;
+    remote_done_ = false;
+    return {};
+}
+
+template <class CP>
+inline void IceAgent<CP>::insert_trickled_pairs(std::vector<CandidatePair> fresh) {
+    for (auto& np : fresh) {
+        auto existing = find_pair_index(np.local.base, np.remote.address, np.local.component);
+        if (existing) {
+            CandidatePair& old = checklist_.pair(*existing);
+            if (old.state == CandidatePairState::Succeeded ||
+                old.state == CandidatePairState::InProgress) {
+                continue;
+            }
+            if (np.priority > old.priority) {
+                old.local = np.local;
+                old.remote = np.remote;
+                old.priority = np.priority;
+            }
+            continue;
+        }
+        np.state = CandidatePairState::Waiting;
+        (void)admit_pair(std::move(np));
+    }
+    maybe_conclude();
+}
+
+}  // namespace byoio::ice

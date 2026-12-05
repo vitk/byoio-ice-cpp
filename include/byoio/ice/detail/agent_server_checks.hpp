@@ -1,0 +1,172 @@
+// byoio::ice::detail — IceAgent's server side: inbound checks (RFC 8445 §7.3).
+//
+// Definitions of the private IceAgent members declared in byoio/ice/agent.hpp
+// that answer inbound check requests: peer-reflexive candidate learning
+// (§7.3.1.3) and role-conflict handling (§7.3.1.1). agent.hpp includes this
+// header after the class definition; include that one, not this one.
+#pragma once
+
+#include "byoio/ice/agent.hpp"
+
+namespace byoio::ice {
+
+// ---- Server side: inbound checks (RFC 8445 §7.3) ----
+
+template <class CP>
+inline result<void, Error> IceAgent<CP>::handle_inbound_request(const IceInboundDatagram& dg) {
+    auto parsed = parse_inbound_check(to_span(dg.data), cfg_.local, cfg_.remote.ufrag, crypto_);
+    if (!parsed) return {};  // malformed/unauthenticated: drop silently (see file comment)
+    const InboundCheck& check = parsed.value();
+
+    auto conflict = resolve_role_conflict(role_, cfg_.tiebreaker, check);
+    // RFC 8445 §4.2: a lite agent never controls, so it must not honor
+    // an instruction to switch to Controlling -- reply 487 instead (a
+    // well-behaved peer won't send ICE-CONTROLLED to a lite agent in
+    // the first place, since role is normally settled out of band).
+    if (cfg_.lite && conflict == RoleConflictOutcome::SwitchToControlling) {
+        conflict = RoleConflictOutcome::Reply487;
+    }
+    if (conflict == RoleConflictOutcome::Reply487) {
+        send_role_conflict_response(dg, check.txn_id);
+        return {};
+    }
+    if (conflict == RoleConflictOutcome::SwitchToControlled) {
+        role_ = IceRole::Controlled;
+        for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
+            checklist_.pair(i).update_priority(role_);
+        }
+    } else if (conflict == RoleConflictOutcome::SwitchToControlling) {
+        role_ = IceRole::Controlling;
+        for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
+            checklist_.pair(i).update_priority(role_);
+        }
+        // Same reasoning as flip_role(): already-valid pairs will never
+        // generate a new check event, so nomination must be kicked here.
+        nominate_all_components();
+    }
+
+    const auto admitted = find_or_learn_pair(dg.local, dg.from, check.priority);
+    send_success_response(dg, check.txn_id);
+    if (!admitted) return {};
+    const auto idx = *admitted;
+    checklist_.trigger(idx);
+
+    if (check.use_candidate && cfg_.lite) {
+        // RFC 8445 §7.3.2 (lite): an accepted USE-CANDIDATE request
+        // constructs the valid, nominated pair directly -- local = the
+        // address the request arrived on, remote = its source, "an
+        // arbitrary priority" -- with no checks of our own (§2.5: lite
+        // agents do not generate connectivity checks).
+        CandidatePair& p = checklist_.pair(idx);
+        p.state = CandidatePairState::Succeeded;
+        if (!p.nominated) {
+            p.nominated = true;
+            on_nominated(p.local.component, idx);
+            maybe_conclude();
+        }
+        return {};
+    }
+    if (check.use_candidate) {
+        // RFC 8445 §7.3.1.5 "Updating the Nominated Flag": the
+        // controlled side learns nomination from the peer's request,
+        // not from a check it sends itself.
+        CandidatePair& p = checklist_.pair(idx);
+        if (p.state == CandidatePairState::Succeeded && !p.nominated) {
+            // Idempotent: a repeat USE-CANDIDATE for an already-
+            // nominated pair neither re-emits Nominated nor refreshes
+            // consent (RFC 7675 §5.1 -- only a matched response
+            // refreshes).
+            p.nominated = true;
+            on_nominated(p.local.component, idx);
+            // Conclude now, not on some later timer drive: without
+            // this, a Controlled session nominated by its peer kept
+            // reporting its (dead) pacing deadline until the next
+            // handle_timeout happened to run maybe_conclude -- the
+            // stale-deadline spin v0.6.0/v0.7.0 shipped.
+            maybe_conclude();
+        } else if (p.state != CandidatePairState::Succeeded) {
+            pending_nomination_.insert(idx);
+        }
+    }
+    return {};
+}
+
+template <class CP>
+inline std::optional<std::size_t> IceAgent<CP>::find_pair_index(
+    const TransportAddress& local_base, const TransportAddress& remote_addr,
+    std::optional<std::uint16_t> component) const {
+    for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
+        const CandidatePair& p = checklist_.pair(i);
+        if (p.local.base == local_base && p.remote.address == remote_addr &&
+            (!component || p.local.component == *component))
+            return i;
+    }
+    return std::nullopt;
+}
+
+template <class CP>
+inline std::optional<std::size_t> IceAgent<CP>::find_or_learn_pair(
+    const TransportAddress& local_addr, const TransportAddress& remote_addr,
+    std::uint32_t priority) {
+    if (auto idx = find_pair_index(local_addr, remote_addr)) return idx;
+
+    const Candidate* local_cand = nullptr;
+    for (const auto& c : local_candidates_) {
+        if (c.base == local_addr) {
+            local_cand = &c;
+            break;
+        }
+    }
+
+    Candidate remote_c;
+    remote_c.type = CandidateType::PeerReflexive;
+    remote_c.address = remote_addr;
+    remote_c.base = remote_addr;
+    remote_c.component = local_cand != nullptr ? local_cand->component : kComponentRtp;
+    remote_c.priority = priority;
+
+    CandidatePair p;
+    p.local = local_cand != nullptr ? *local_cand : synthetic_local(local_addr);
+    p.remote = remote_c;
+    p.state = CandidatePairState::Waiting;
+    p.update_priority(role_);
+    auto idx = admit_pair(std::move(p));
+    if (idx) {
+        remote_c.foundation =
+            remote_foundations_.assign(CandidateType::PeerReflexive, remote_addr, std::nullopt);
+        checklist_.pair(*idx).remote.foundation = remote_c.foundation;
+        remote_candidates_.push_back(std::move(remote_c));
+    }
+    return idx;
+}
+
+template <class CP>
+inline Candidate IceAgent<CP>::synthetic_local(const TransportAddress& addr) {
+    // Defensive fallback if the adapter reports a `local` address that
+    // doesn't match any known local candidate's base -- should not
+    // happen in correct usage, but avoids fabricating an invalid pair.
+    Candidate c;
+    c.type = CandidateType::Host;
+    c.address = addr;
+    c.base = addr;
+    c.component = kComponentRtp;
+    c.foundation = "0";
+    return c;
+}
+
+template <class CP>
+inline void IceAgent<CP>::send_success_response(const IceInboundDatagram& dg, const TxnId& txn_id) {
+    auto resp = build_check_success_response(txn_id, dg.from, cfg_.local.pwd, crypto_);
+    if (!resp) return;
+    outbound_.push_back(IceOutboundDatagram{resp.value(), dg.local, dg.from});
+}
+
+template <class CP>
+inline void IceAgent<CP>::send_role_conflict_response(const IceInboundDatagram& dg,
+                                                      const TxnId& txn_id) {
+    auto resp = build_role_conflict_response(txn_id, cfg_.local.pwd, crypto_);
+    if (!resp) return;
+    outbound_.push_back(IceOutboundDatagram{resp.value(), dg.local, dg.from});
+}
+
+}  // namespace byoio::ice

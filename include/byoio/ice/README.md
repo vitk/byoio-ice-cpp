@@ -19,10 +19,22 @@ STUN Binding messages) and `byoio::turn` (relay candidates, via
 | `checklist.hpp` | `form_pairs()`/`prune_pairs()` (§6.1.2.2/.4) and the stateful `Checklist` scheduler (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks) |
 | `check.hpp` | Connectivity-check message building/parsing (§7.1-§7.3) and role-conflict resolution (§7.3.1.1) -- stateless, one message at a time |
 | `check_transaction.hpp` | `CheckClientTransaction`: one pair's check, with retransmission (client side only -- the server side is stateless, see `check.hpp`) |
-| `agent.hpp` | `IceAgent`: the orchestration layer wiring everything above into one `Protocol` |
+| `agent.hpp` | `IceAgent`: the orchestration layer wiring everything above into one `Protocol` -- its public interface, its state and its small helpers; its larger private members are declared here and defined in `detail/` |
+| `detail/agent_lifecycle.hpp` | Definitions of `IceAgent`'s start, restart and pair admission (§6.1.2, §9) |
+| `detail/agent_checks.hpp` | Definitions of `IceAgent`'s client side: the per-pair check transactions (§7.2), nomination and concluding (§8) |
+| `detail/agent_consent.hpp` | Definitions of `IceAgent`'s consent freshness (RFC 7675) |
+| `detail/agent_server_checks.hpp` | Definitions of `IceAgent`'s server side: inbound checks (§7.3) |
 | `gather.hpp` | `CandidateGatherer`: host/srflx/relay candidate gathering, decoupled from `IceAgent` |
 | `mdns.hpp` | RFC 8828 `MdnsRegistrar`/`MdnsResolver` adapter concepts + `generate_mdns_name(const CP&)` (and a seedable `RNG&` overload for tests) |
 | `sdp_candidate.hpp` | RFC 8839 §5.1 `a=candidate:...` string parse/format |
+
+`detail/` holds the definitions of `IceAgent`'s larger private members, one
+file per concern. Each is included by `agent.hpp` after the class definition,
+because it needs the class to be complete: include `agent.hpp`, never a
+`detail/` header directly. A definition written outside the class must say
+`inline` itself -- a member function defined in the class body is implicitly
+inline, one defined outside it is not, and gcc inlines the two differently.
+The definitions moved there carry the keyword; keep it on any new one.
 
 New STUN attributes ICE needs (PRIORITY, USE-CANDIDATE, ICE-CONTROLLED,
 ICE-CONTROLLING) live in `byoio/stun/attr.hpp` alongside the existing STUN
