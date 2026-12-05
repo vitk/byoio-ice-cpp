@@ -68,15 +68,32 @@ people reading the history -- not a compatibility promise.
 - **`tools/test_constant_time_gate.py`**: the analyzer's own tests --
   short functions written directly in disassembly, one per path the
   compared bytes can take to a branch and per shape that must not be
-  flagged, plus an end-to-end run of the real header and every mutation.
-  They are mutation-tested: 32 deliberate changes to the analyzer, one per
-  rule, and every one makes at least one test fail. CI runs them.
+  flagged, plus an end-to-end run of the real header and every mutation
+  with the installed compiler.
+- **`tools/mutation_test_constant_time_gate.py`**: mutation-tests those
+  tests. It breaks the analyzer one rule at a time -- 41 mutants, several
+  of them bugs the analyzer had while it was written -- and requires a test
+  to notice each. It found three rules that no test could fail, and --
+  after a later change to the analyzer -- three mutants that no longer
+  applied, or no longer changed anything. CI runs it; it needs no compiler
+  and finishes in under a second.
 - **`tools/constant_time_negative_control.sh`**, and three more mutations in
   `tools/mutate_constant_time.py` (`memcmp`, `early-exit`, `block-fold`).
   The CI negative control now requires the gate to report a *violation*
-  for every mutation with clang++ and g++ at -O2 and -O3; "could not
-  analyze" does not count as detection. Pointed at the previous gate, it
-  fails on both toolchains.
+  for every mutation; "could not analyze" does not count as detection.
+  Pointed at the previous gate, it fails on both toolchains.
+- **The gate covers AVX2 and AVX-512.** The first run of the new control on
+  the runner found the hosted image's g++ emitting AVX2 with no `-march`
+  flag, and an operand spelling the gate could not read: objdump appends
+  `# <address>` to a rip-relative operand. The parser now reads that, and
+  AVX-512 write masks (`{%k1}`, `{z}`), embedded broadcasts (`{1to8}`) and
+  the instructions that set EFLAGS there (`kortest`, `ptest`); a merge
+  mask keeps part of the old destination, a zeroing mask does not. CI no
+  longer relies on the runner's compiler default: it passes
+  `-march=x86-64-v3` and `-march=skylake-avx512` to both the gate and the
+  control. The real helper passes for baseline x86-64, v2, v3 and AVX-512
+  on both toolchains above, at every level; the control prints each
+  compiler's version and default `-march`.
 
 ## [0.15.2] — 2026-11-29
 

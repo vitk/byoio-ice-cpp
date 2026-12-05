@@ -183,6 +183,62 @@ class DataPathsToABranch(unittest.TestCase):
             "movsd (%rdi),%xmm0", "movsd (%rsi),%xmm1", "cmpsd %xmm1,%xmm0",
             "je OUT", "ret", "OUT:", "ret"), [BRANCH])
 
+    def test_avx2_compare(self):
+        self.assertEqual(kinds(
+            "vmovdqu (%rdi),%ymm0", "vmovdqu (%rsi),%ymm1", "vpxor %ymm0,%ymm1,%ymm2",
+            "vpcmpeqb %ymm3,%ymm3,%ymm4", "vpternlogd $0x0,%ymm4,%ymm2,%ymm2",
+            "vmovdqa 0x0(%rip),%ymm1        # 37 <f+0x37>",
+            "vpandn %ymm2,%ymm1,%ymm2", "vpmovmskb %ymm2,%eax", "test %eax,%eax",
+            "jne OUT", "ret", "OUT:", "ret"), [BRANCH])
+
+    def test_avx512_compare_through_a_mask_register(self):
+        # The result of the compare is a mask; it is branched on with kortest.
+        self.assertEqual(kinds(
+            "vmovdqu (%rdi),%ymm0", "vmovdqu (%rsi),%ymm1",
+            "vpcmpeqb %ymm0,%ymm1,%k0", "kortestd %k0,%k0", "jne OUT",
+            "ret", "OUT:", "ret"), [BRANCH])
+        # ... and through ptest on the way back from SSE code.
+        self.assertEqual(kinds(
+            "movdqu (%rdi),%xmm0", "movdqu (%rsi),%xmm4", "pxor %xmm4,%xmm0",
+            "ptest %xmm0,%xmm4", "jne OUT", "ret", "OUT:", "ret"), [BRANCH])
+
+    def test_three_operand_compare_reads_both_sources(self):
+        # vcmpsd $imm,src1,src2,dst: a compare with a destination.
+        self.assertEqual(kinds(
+            "movzbl (%rdi),%eax", "vmovd %eax,%xmm2",
+            "vcmpsd $0x0,%xmm1,%xmm2,%xmm3",
+            "vmovq %xmm3,%rax", "test %rax,%rax", "je OUT", "ret", "OUT:", "ret"), [BRANCH])
+
+    def test_embedded_broadcast_reads_memory(self):
+        self.assertEqual(kinds(
+            "vpbroadcastq (%rdi),%ymm0", "vptest %ymm0,%ymm0", "jne OUT", "ret",
+            "OUT:", "ret"), [BRANCH])
+
+    def test_masked_writes(self):
+        loaded = ["movzbl (%rdi),%eax", "vmovd %eax,%xmm0",       # holds compared data
+                  "vpxor %ymm1,%ymm1,%ymm2", "mov $0xff,%eax", "kmovb %eax,%k1"]
+        tail = ["vmovq %xmm0,%rax", "cmp %rax,%rdx", "je OUT", "ret", "OUT:", "ret"]
+        # A zeroing mask rewrites the whole destination.
+        self.assertEqual(kinds(*(loaded + ["vmovdqu32 %ymm2,%ymm0{%k1}{z}"] + tail)), [])
+        # A merge mask leaves the unselected elements alone.
+        self.assertEqual(kinds(*(loaded + ["vmovdqu32 %ymm2,%ymm0{%k1}"] + tail)), [BRANCH])
+        # The mask is an input too.
+        self.assertEqual(kinds(
+            "movzbl (%rdi),%eax", "kmovb %eax,%k1", "vpxor %ymm1,%ymm1,%ymm2",
+            "vmovdqu32 %ymm2,%ymm0{%k1}{z}", "vmovq %xmm0,%rax",
+            "cmp %rax,%rdx", "je OUT", "ret", "OUT:", "ret"), [BRANCH])
+
+    def test_vector_instructions_do_not_set_eflags(self):
+        # vpxord ends in 'd' like kortestd, but it does not touch EFLAGS: a
+        # compiler may schedule it between a compare and its jump. Were the
+        # gate to count it as a flag setter, the loop bound here -- on data
+        # it has nothing to do with -- would look tainted.
+        self.assertEqual(kinds(
+            "movzbl (%rdi),%eax", "vmovd %eax,%xmm1",
+            "xor %ecx,%ecx", "cmp %rdx,%rcx",
+            "vpxord %ymm1,%ymm1,%ymm3", "vpblendd %ymm3,%ymm1,%ymm3,%ymm5",
+            "je OUT", "ret", "OUT:", "ret"), [])
+
     def test_through_the_stack_frame(self):
         # What -O0 does with a local: spill it, reload it, compare it.
         self.assertEqual(kinds(
@@ -486,6 +542,17 @@ class Parsing(unittest.TestCase):
         self.assertEqual(gate._split_instr("rep cmpsb"), ("cmpsb", []))
         self.assertEqual(gate._split_instr("callq  1a <f+0x1a>"), ("call", ["1a <f+0x1a>"]))
 
+    def test_rip_relative_comment_and_brace_suffixes(self):
+        # objdump appends the target address of a rip-relative operand.
+        self.assertEqual(gate._split_instr("vmovdqa 0x0(%rip),%ymm1        # 37 <f+0x37>"),
+                         ("vmovdqa", ["0x0(%rip)", "%ymm1"]))
+        # AVX-512 write masks, zeroing, embedded broadcast.
+        self.assertEqual(gate._split_instr("vpaddq (%rdi,%rax,8){1to8},%ymm3,%ymm4{%k5}"),
+                         ("vpaddq", ["(%rdi,%rax,8)", "%ymm3", "%ymm4"]))
+        self.assertEqual(gate._masks("vpaddq (%rdi,%rax,8){1to8},%ymm3,%ymm4{%k5}"), [("k5", False)])
+        self.assertEqual(gate._masks("vmovdqu8 %ymm1,%ymm2{%k1}{z}"), [("k1", True)])
+        self.assertEqual(gate._masks("vpxor %ymm1,%ymm1,%ymm2"), [])
+
     def test_register_families(self):
         for narrow in ("al", "ax", "eax", "rax", "ah"):
             self.assertEqual(gate._family(narrow)[0], "rax")
@@ -505,6 +572,14 @@ class Parsing(unittest.TestCase):
         self.assertEqual(gate._stem("imull"), "imul")
         self.assertEqual(gate._stem("sal"), "sal")
         self.assertEqual(gate._stem("sete"), "sete")
+        # The 32-bit suffix is 'd' in AVX-512's mask mnemonics.
+        self.assertEqual(gate._stem("kortestd"), "kortest")
+        self.assertEqual(gate._stem("ktestw"), "ktest")
+        self.assertTrue(gate._stem("kortestd") in gate._FLAG_SETTERS)
+        self.assertTrue(gate._stem("kortestd") in gate._COMPARES)
+        # ... which must not turn vector instructions into flag setters.
+        for not_flags in ("vpxord", "vpand", "vpblendd", "vpcmpeqd", "kmovd"):
+            self.assertFalse(gate._stem(not_flags) in gate._FLAG_SETTERS, not_flags)
 
     def test_relocation_names_the_target(self):
         units = gate.parse_objdump(asm("call EXTERN bcmp", "ret"))
@@ -653,6 +728,16 @@ class EndToEnd(unittest.TestCase):
         for opt in ("-O1", "-Os"):
             ok, lines = gate.check(self.cc, [opt], os.path.normpath(self.include))
             self.assertTrue(ok, " ".join(lines))
+
+    def test_wider_instruction_sets(self):
+        # x86-64-v3 (AVX2) and AVX-512: ymm/zmm registers, masked writes,
+        # rip-relative constants. Whether the installed compiler defaults to
+        # any of them is not assumed -- the flags are passed explicitly.
+        # (The hosted runner's g++ emits AVX2 with no flag at all.)
+        for march in ("-march=x86-64-v2", "-march=x86-64-v3", "-march=skylake-avx512"):
+            for opt in ("-O2", "-O3"):
+                ok, lines = gate.check(self.cc, [opt, march], os.path.normpath(self.include))
+                self.assertTrue(ok, "%s %s: %s" % (march, opt, " ".join(lines)))
 
 
 if __name__ == "__main__":

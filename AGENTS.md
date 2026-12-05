@@ -88,6 +88,9 @@ partial, or had introduced regressions invisible to the shipped tests:
   several shapes (a compare loop, a library call, a branch on an
   accumulator), run the control on every compiler of the matrix, and call
   a job that has never executed on a runner "registered", not "passing".
+  An analyzer's own tests get the same treatment mechanically:
+  `tools/mutation_test_constant_time_gate.py` breaks each of its rules and
+  requires a test to notice.
 
 
 Lessons from a repo recheck that found several prior "fixed" P1/P2 items

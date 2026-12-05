@@ -8,10 +8,12 @@
 #               a taint analysis of its disassembly
 #               (tools/check_constant_time.py), not by a unit test. Both clang
 #               and g++ (downstream builds with both), at -O2 and -O3. The job
-#               also runs the gate's own tests and its NEGATIVE control for
-#               every compiler/level pair and every mutation (each must make
-#               the gate report a violation), so a gate that stops detecting
-#               -- on either compiler, on any shape -- can't pass vacuously.
+#               also runs the gate's own tests, mutation-tests those tests,
+#               and runs its NEGATIVE control for every compiler, instruction
+#               set (baseline, x86-64-v3, AVX-512), level and mutation (each
+#               must make the gate report a violation), so a gate that stops
+#               detecting -- on either compiler, on any shape -- can't pass
+#               vacuously.
 #   build     - gcc/clang matrix x {base, ASan+UBSan, examples} + a clang
 #               libFuzzer smoke job (the 4 fuzzers run 2s regression passes
 #               via ctest, see fuzz/CMakeLists.txt).
@@ -64,16 +66,23 @@ jobs:
         # mutation-tested (each rule they pin can be made to fail), and the
         # end-to-end ones compile the real header and every mutation.
         run: python3 tools/test_constant_time_gate.py
-      - name: Gate passes on the real helper (clang++ -O2)
-        run: tools/check_constant_time.py clang++ -O2
-      - name: Gate passes on the real helper (clang++ -O3)
-        # -O3 is where a future clang is most likely to "optimize" the fold
-        # back into an early exit; check the aggressive level too.
-        run: tools/check_constant_time.py clang++ -O3
-      - name: Gate passes on the real helper (g++ -O2)
-        run: tools/check_constant_time.py g++ -O2
-      - name: Gate passes on the real helper (g++ -O3)
-        run: tools/check_constant_time.py g++ -O3
+      - name: Mutation-test the gate's own tests
+        # A test that cannot be made to fail is not a test: break the
+        # analyzer one rule at a time, and require a test to notice each time.
+        run: python3 tools/mutation_test_constant_time_gate.py
+      - name: Gate passes on the real helper
+        # Baseline x86-64 with clang and g++, and the wider instruction sets a
+        # consumer may target: x86-64-v3 is AVX2, skylake-avx512 is AVX-512
+        # (ymm/zmm registers, masked writes, rip-relative constants). Whether
+        # the runner's own g++ defaults to any of them is not assumed -- on
+        # this image it emits AVX2 with no -march at all -- so the flags are
+        # passed. -O3 is where a future compiler is most likely to turn the
+        # fold back into an early exit; both levels are checked.
+        run: |
+          for cc in clang++ g++ "g++ -march=x86-64-v3" "clang++ -march=x86-64-v3" \
+                    "g++ -march=skylake-avx512" "clang++ -march=skylake-avx512"; do
+            for opt in -O2 -O3; do tools/check_constant_time.py $cc $opt; done
+          done
       - name: NEGATIVE control - the gate must FAIL on every mutation
         # Prove the gate still detects what it exists to detect, for EVERY
         # compiler/level the positive steps check and EVERY shape a
@@ -83,9 +92,16 @@ jobs:
         # previous gate looked only for a compare instruction, and its control
         # passed locally (libstdc++ 13 turns std::equal into an inline loop)
         # and failed on its first run on the runner (libstdc++ 15 turns it
-        # into a call to memcmp). The control fails unless every
+        # into a call to memcmp). And a shape depends on the instruction set
+        # too: with AVX2, g++ -O3 vectorizes even an early-exit loop -- the
+        # first run of this control on the runner found an operand spelling
+        # the gate could not read. The control fails unless every
         # (mutation, compiler, level) makes the gate report a violation.
-        run: tools/constant_time_negative_control.sh
+        run: >-
+          tools/constant_time_negative_control.sh
+          clang++ g++
+          "g++ -march=x86-64-v3" "clang++ -march=x86-64-v3"
+          "g++ -march=skylake-avx512" "clang++ -march=skylake-avx512"
 
   build:
     name: ${{ matrix.name }}

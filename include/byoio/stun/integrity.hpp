@@ -59,9 +59,10 @@ inline constexpr std::uint32_t kFingerprintXor = 0x5354554Eu;
 // a violation -- and so is any call: with libstdc++ 15, std::equal compiles
 // to a call to memcmp, which has no compare instruction to look at. The
 // gate passes on this source and FAILS on every body in
-// tools/mutate_constant_time.py, verified with clang 18 and 21 and gcc 13
-// and 15 at -O0 through -Oz. Re-run it when this helper, the compiler or
-// the optimization flags change.
+// tools/mutate_constant_time.py -- verified with clang 18 and 21 and gcc 13
+// and 15, at -O0 through -Oz, for baseline x86-64 and the v2, v3 (AVX2) and
+// AVX-512 targets. Re-run it when this helper, the compiler or the
+// optimization flags change.
 //
 // If a crypto backend offers a memcmp with an explicit constant-time
 // contract (e.g. CRYPTO_memcmp), routing it through the CryptoProvider

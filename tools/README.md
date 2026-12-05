@@ -45,18 +45,20 @@ unit test). Four tools check it instead:
 | Tool | Role |
 |---|---|
 | `check_constant_time.py [compiler] [flags]` | The gate. Compiles noinline callers of the helper, disassembles them and runs a taint analysis over the instructions: any jump or `cmov` whose condition derives from the compared bytes is a violation, and so is any call (a `memcmp` is how a short-circuiting compare comes back after the compiler is done with it) or string compare. Exit 0 clean, 1 violation, 2 could not analyze. |
-| `constant_time_negative_control.sh` | Proves the gate still detects: applies every mutation to a copy of `include/` and requires the gate to report a violation for each, with clang++ and g++ at -O2 and -O3. |
+| `constant_time_negative_control.sh` | Proves the gate still detects: applies every mutation to a copy of `include/` and requires the gate to report a violation for each, with every compiler it is given at -O2 and -O3. An argument is a compiler plus flags, so instruction sets can be covered explicitly (`"g++ -march=x86-64-v3"`). |
 | `mutate_constant_time.py <integrity.hpp> [mutation]` | Replaces the helper with a short-circuiting compare. Four shapes, because each compiles differently: `std::equal`, `memcmp`, `early-exit`, `block-fold`. `--list` names them. |
 | `test_constant_time_gate.py` | The analyzer's own tests: short functions written directly in disassembly, one per path the bytes can take to a branch and per shape that must not be flagged; plus the end-to-end run of the real header and every mutation with the installed compiler. |
+| `mutation_test_constant_time_gate.py` | Breaks the analyzer one rule at a time and requires a test to notice each break. Runs in under a second; `--full` also runs the end-to-end tests per mutant. |
 
 ```sh
-python3 tools/test_constant_time_gate.py     # the analyzer's tests
-tools/check_constant_time.py clang++ -O2     # the gate; default clang++ -O2
-tools/constant_time_negative_control.sh      # what CI's `constant-time compare` job runs
+python3 tools/test_constant_time_gate.py               # the analyzer's tests
+python3 tools/mutation_test_constant_time_gate.py      # ...and whether they can fail
+tools/check_constant_time.py clang++ -O2               # the gate; default clang++ -O2
+tools/constant_time_negative_control.sh "g++ -march=x86-64-v3"
 ```
 
-CI runs all three on every push. The gate is x86-64 only: it reads AT&T
-disassembly.
+CI runs all of them on every push. The gate is x86-64 only: it reads AT&T
+disassembly, from the baseline ISA to AVX-512.
 
 To check that the negative control itself fails when the gate is broken,
 point it at another gate with `GATE=<path>`. It reports a gate that passes a

@@ -16,8 +16,17 @@
 # gone blind; exit 2 ("could not analyze") is a gate that choked, which is not
 # detection either. Both are reported as errors.
 #
-# Usage: tools/constant_time_negative_control.sh [compiler ...]
+# Which shape a mutation takes also depends on the instruction set the
+# compiler targets: with AVX2 available, g++ -O3 vectorizes even an early-exit
+# loop. A hosted runner's compiler may target a wider ISA by default than a
+# local one (the GitHub ubuntu-26.04 image's g++ emits AVX2 with no -march at
+# all), so the control prints each compiler's default and does not rely on it:
+# CI passes -march presets explicitly. Each argument is a compiler plus any
+# flags, and is tried at -O2 and at -O3.
+#
+# Usage: tools/constant_time_negative_control.sh [compiler [flags] ...] ...
 #        default: clang++ and g++, at -O2 and -O3 each
+#        e.g.    tools/constant_time_negative_control.sh "g++ -march=x86-64-v3"
 #        GATE=<path>   run a different gate, to prove that THIS control fails
 #                      when the gate is broken (see tools/README.md).
 set -uo pipefail
@@ -32,6 +41,16 @@ run_gate() {
 
 compilers=("$@")
 [ ${#compilers[@]} -eq 0 ] && compilers=(clang++ g++)
+
+describe() {
+    # The compiler's own default, before the flags of the argument apply.
+    local arg="$1" arch
+    set -- $1                          # deliberately unquoted: "compiler flags..."
+    arch="$("$1" -Q --help=target 2> /dev/null | awk '$1 == "-march=" { print $2; exit }')"
+    printf 'toolchain: %s (%s), compiler default -march=%s\n' \
+        "$arg" "$("$1" --version 2> /dev/null | head -1)" "${arch:-not reported}"
+}
+for cc in "${compilers[@]}"; do describe "$cc"; done
 
 broken=0
 while read -r mutation; do

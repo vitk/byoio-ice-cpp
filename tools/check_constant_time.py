@@ -34,7 +34,8 @@ CI runs it on every push. Anything the parser does not recognize fails the
 gate (a format it cannot read must never read as "no violations").
 
 Scope: x86-64 AT&T syntax as printed by `objdump -dr -M att` (GNU binutils),
-every code section.
+every code section. Baseline x86-64 through AVX-512: masked writes and
+embedded broadcasts are read as what they are.
 
 Usage: tools/check_constant_time.py [compiler] [flags]
        default: clang++ -O2 (the CI release configuration)
@@ -133,7 +134,17 @@ _FLAG_SETTERS = {
     "rol", "ror", "shld", "shrd", "bt", "bts", "btr", "btc", "bsf", "bsr",
     "tzcnt", "lzcnt", "cmpxchg", "xadd", "comiss", "comisd", "ucomiss",
     "ucomisd", "vcomiss", "vcomisd", "vucomiss", "vucomisd", "cmpss", "cmpsd",
+    "ptest", "vptest", "vtestps", "vtestpd", "pcmpestri", "pcmpestrm",
+    "vpcmpestri", "vpcmpestrm", "ktest", "kortest", "vcmpss", "vcmpsd",
+    "vcmpps", "vcmppd",
 }
+
+# Instructions that only compare: every operand is read, nothing is written
+# except by the three-operand AVX forms, which also write their mask.
+_COMPARES = {"cmp", "test", "ktest", "kortest", "ptest", "vptest", "vtestps",
+             "vtestpd", "comiss", "comisd", "ucomiss", "ucomisd", "vcomiss",
+             "vcomisd", "vucomiss", "vucomisd", "cmpss", "cmpsd", "vcmpss",
+             "vcmpsd", "vcmpps", "vcmppd"}
 
 # Read-modify-write instructions with a single operand.
 _UNARY_RMW = re.compile(r"^(inc|dec|neg|not|bswap)[bwlq]?$")
@@ -149,7 +160,7 @@ _UNARY_RMW = re.compile(r"^(inc|dec|neg|not|bswap)[bwlq]?$")
 # is false).
 _PURE_DST = re.compile(
     r"(v?mov[a-z0-9]*|lea[ql]?|set[a-z]+|[vp]?movmsk[bp]d?|v?pextr[bdqw]|"
-    r"vp?broadcast[a-z]*|v?insert[a-z]*|v?extract[a-z]*|v?pmov[zxs][a-z]*|"
+    r"vp?broadcast[a-z]*|v?insert[a-z]*|v?extract[a-z]*|v?pmov[a-z0-9]*|"
     r"popcnt|andn|bzhi|shlx|shrx|sarx|rorx|bextr|pdep|pext|v?pslldq|v?psrldq)$")
 _NOT_PURE = re.compile(r"^v?(movsd|movss|movlps|movhps|movlpd|movhpd|movlhps|movhlps)$")
 
@@ -203,6 +214,7 @@ class Instr(object):
         self.sets_flags = False
         self.uses_flags = False     # setcc/cmovcc: result drawn from EFLAGS
         self.special = None         # push | pop | leave | xchg | signext | muldiv
+        self.masked = False         # merge-masked write: keeps part of the old destination
 
 
 def _split_operands(s):
@@ -225,9 +237,18 @@ def _split_operands(s):
     return ops
 
 
+# AVX-512 operand suffixes: a write mask (%ymm0{%k1}), zeroing ({z}), an
+# embedded broadcast ((%rsp){1to8}), a rounding mode ({rz-sae}).
+_BRACES = re.compile(r"\{[^}]*\}")
+_MASK_REG = re.compile(r"\{%([a-z0-9]+)\}")
+
+
 def _split_instr(text):
-    """'data16 cs nopw 0x0(%rax,%rax,1)' -> ('nopw', ['0x0(%rax,%rax,1)'])."""
-    toks = text.split()
+    """'vmovdqa 0x0(%rip),%ymm1  # 37 <f+0x37>' -> ('vmovdqa', ['0x0(%rip)', '%ymm1']);
+    'data16 cs nopw 0x0(%rax,%rax,1)' -> ('nopw', ['0x0(%rax,%rax,1)']).
+    objdump appends the target address of a rip-relative operand as a
+    comment; brace suffixes are returned separately by _masks()."""
+    toks = text.split("#", 1)[0].split()
     i = 0
     while i < len(toks) and toks[i].lower() in _PREFIXES:
         i += 1
@@ -236,7 +257,13 @@ def _split_instr(text):
     mnem = toks[i].lower()
     mnem = _ALIASES.get(mnem, mnem)
     rest = " ".join(toks[i + 1:])
-    return mnem, _split_operands(rest) if rest else []
+    ops = [_BRACES.sub("", op) for op in _split_operands(rest)] if rest else []
+    return mnem, ops
+
+
+def _masks(text):
+    """Write masks of an instruction, as (register name, zeroing) tuples."""
+    return [(m.group(1), "{z}" in text[m.end():m.end() + 4]) for m in _MASK_REG.finditer(text)]
 
 
 def _family(name):
@@ -301,9 +328,10 @@ def parse_objdump(text):
 
 
 def _stem(mnem):
-    """Drop an AT&T size suffix where the result is a real mnemonic:
-    'cmpb' -> 'cmp', 'imull' -> 'imul' (but 'sal' stays 'sal')."""
-    return mnem[:-1] if mnem[-1:] in "bwlq" and mnem[:-1] in _FLAG_SETTERS else mnem
+    """Drop the AT&T size suffix where the result is a real mnemonic:
+    'cmpb' -> 'cmp', 'imull' -> 'imul' (but 'sal' stays 'sal'). The 32-bit
+    suffix is 'l' in the classic mnemonics and 'd' in AVX-512's ('kortestd')."""
+    return mnem[:-1] if mnem[-1:] in "bwlqd" and mnem[:-1] in _FLAG_SETTERS else mnem
 
 
 def _zero_idiom(mnem, ops):
@@ -408,6 +436,7 @@ def _semantics(instrs, rbp_is_fp):
         ins.dst, ins.dst_op, ins.partial, ins.rmw = None, "", False, False
         ins.sets_flags, ins.uses_flags, ins.special = False, False, None
         ins.cond, ins.target, ins.indirect = [], None, False
+        ins.masked = False
 
         if m.startswith("nop"):
             continue            # padding; objdump gives it a dummy operand
@@ -458,6 +487,15 @@ def _semantics(instrs, rbp_is_fp):
             _exactly(ins, 1)
             ins.dst = _write(ins, ops[0], rbp_is_fp)
             continue
+        masks = _masks(ins.text)
+        if masks:
+            # A masked write selects elements with the mask: it is read, and
+            # without {z} the unselected elements keep the old destination.
+            for name, zeroing in masks:
+                if name != "k0":                 # k0 is not a mask: "all elements"
+                    _read(ins, "%" + name, rbp_is_fp)
+            if not any(zeroing for _, zeroing in masks):
+                ins.masked = True
         if m.startswith("cmov"):
             ins.struct = CMOV
             ins.uses_flags = True
@@ -483,9 +521,14 @@ def _semantics(instrs, rbp_is_fp):
             continue
         _exactly(ins, 2, at_least=True)
         stem = _stem(m)
-        if stem in ("cmp", "test"):
-            for op in ops:
-                _read(ins, op, rbp_is_fp)
+        if stem in _COMPARES:
+            if len(ops) >= 3:                     # imm, src, src, dst: vcmpsd $0,%xmm1,%xmm2,%xmm3
+                for op in ops[:-1]:
+                    _read(ins, op, rbp_is_fp)
+                ins.dst = _write(ins, ops[-1], rbp_is_fp)
+            else:
+                for op in ops:
+                    _read(ins, op, rbp_is_fp)
             ins.sets_flags = True
             continue
 
@@ -495,7 +538,8 @@ def _semantics(instrs, rbp_is_fp):
                 _read(ins, op, rbp_is_fp)
         ins.dst = _write(ins, ops[-1], rbp_is_fp)
         vex3 = m.startswith("v") and len(ops) >= 3 and stem not in _RMW_3OP
-        ins.rmw = (not zero and not _PURE_DST.match(m) and not vex3) or _NOT_PURE.match(m) is not None
+        ins.rmw = ((not zero and not _PURE_DST.match(m) and not vex3)
+                   or _NOT_PURE.match(m) is not None or ins.masked)
         if ins.rmw and ins.dst is None:
             ins.reads.append((ins.dst_op, None))           # add %eax,(%rcx): reads what it writes
         ins.sets_flags = stem in _FLAG_SETTERS
