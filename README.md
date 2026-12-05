@@ -226,7 +226,8 @@ A per-feature checklist with covered/partial/gap status lives in
   `StunDiscovery`/`DnsResolver`). Exposes `decode_header` + `for_each_attr` so TURN
   reuses them.
 - `include/byoio/turn/` — TURN message + attribute codec, ChannelData framing, and the
-  sans-IO `TurnClient` and `TurnServer` state machines; reuses the STUN header/TLV codec.
+  sans-IO `TurnClient` and `TurnServer` state machines; reuses the STUN header/TLV codec
+  (`TurnClient`'s larger private members are defined in `turn/detail/client_*.hpp`).
 - `include/byoio/ice/` — ICE (RFC 8445, M6-M11): `candidate.hpp` (`Candidate`,
   priority/foundation, optional `mdns_name`), `candidate_pair.hpp` (`CandidatePair`,
   pair priority, `IceRole`), `checklist.hpp` (`form_pairs`/`prune_pairs` + the stateful

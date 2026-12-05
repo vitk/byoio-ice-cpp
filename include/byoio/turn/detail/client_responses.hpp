@@ -1,0 +1,476 @@
+// byoio::turn::detail — What the server sends back: responses, errors, data.
+//
+// Definitions of the private TurnClient members declared in byoio/turn/client.hpp
+// that read what the server sends: success responses and the state they advance,
+// error responses including the 401 and 438 challenge dances, and Data indications
+// and ChannelData. client.hpp includes this header after the class definition;
+// include that one, not this one.
+#pragma once
+
+#include "byoio/turn/client.hpp"
+
+namespace byoio::turn {
+
+// ---- Response handling (RFC 8656 §7.3-§7.4, §8.3, §10.3, §12.3) ----
+
+template <class CP>
+inline result<void, Error> TurnClient<CP>::handle_server_datagram(RawDatagram dg) {
+    // Demultiplex by first byte: STUN-formatted vs ChannelData (RFC 7983).
+    if (dg.data.empty()) return {};
+    if (is_channel_data(to_span(dg.data))) {
+        return handle_channel_data(std::move(dg));
+    }
+    if (!byoio::stun::is_stun(to_span(dg.data))) return {};
+    auto r = byoio::turn::decode(to_span(dg.data));
+    if (!r) return {};  // malformed -> silently discard
+    const auto& msg = r.value();
+    // Correlate to a pending request by transaction id.
+    auto it = pending_.find(msg.txn_id);
+    if (it != pending_.end()) {
+        return handle_response(it->second, msg, to_span(dg.data));
+    }
+    // A Data indication arrives with its own (new) transaction id.
+    if (msg.method == kMethodData && msg.cls == MsgClass::Indication) {
+        return handle_data_indication(msg);
+    }
+    return {};
+}
+
+template <class CP>
+inline result<void, Error> TurnClient<CP>::handle_response(Pending& p, const TurnMessage& msg,
+                                                           ByteSpan raw) {
+    // Everything except the transaction-id lookup (done by the caller)
+    // is the shared response pipeline (RFC 8489 §6.3 + §9.2.5) -- see
+    // stun/validate.hpp. Note this now also discards an unsigned
+    // *Success* to the pre-401 unsigned Allocate, which the hand-rolled
+    // version accepted (a spoofable relayed-address oracle).
+    byoio::stun::ResponseCheck check;
+    check.request_method = p.method;
+    check.response_method = msg.method;
+    check.response_cls = msg.cls;
+    check.is_challenge_error =
+        msg.cls == MsgClass::Error && is_challenge_code(peek_error_code(msg));
+    check.require_fingerprint = false;  // TurnClient never sends FINGERPRINT
+    check.signed_request = p.signed_request;
+    check.long_term = true;  // TURN always uses long-term credentials (RFC 8656 §5)
+    auto verdict =
+        byoio::stun::check_response(raw, check, to_span(p.request_key), crypto_provider_);
+    if (!verdict) return {};  // defensive: malformed counts as a discard
+    if (verdict.value() == byoio::stun::ResponseVerdict::Discard) return {};
+    if (verdict.value() == byoio::stun::ResponseVerdict::IntegrityViolated) {
+        // §9.2.5: the response is discarded as if never received. UDP
+        // retransmission continues and reports the violation at give-up;
+        // reliable mode fails the transaction immediately (except for an
+        // unsigned 400, which is just a transport-level rejection).
+        p.saw_integrity_violation = true;
+        if (reliable_ &&
+            (msg.cls != MsgClass::Error || peek_error_code(msg) != 400 ||
+             has_attr(msg, kAttrMessageIntegrity) || has_attr(msg, kAttrMessageIntegritySha256))) {
+            TurnClientEvent ev{};
+            ev.kind = TurnClientEvent::Kind::Error;
+            ev.peer = p.peer;
+            ev.channel = p.channel;
+            ev.error = Error{ErrorCategory::Auth, 0, "response integrity violated"};
+            emit(std::move(ev));
+            // Copy what recovery needs before erasing the node `p`
+            // lives in.
+            const auto method = p.method;
+            const auto lifetime = p.lifetime;
+            pending_.erase(msg.txn_id);
+            terminal_recover(method, lifetime);
+        }
+        return {};
+    }
+    // Handle first, erase after: handle_401/438 reissue needs `p`
+    // (which lives in the map), so erasing up-front would dangle it.
+    result<void, Error> resp = {};
+    if (msg.cls == MsgClass::Success) {
+        resp = handle_success(p, msg);
+    } else {
+        resp = handle_error(p, msg);
+    }
+    pending_.erase(msg.txn_id);
+    return resp;
+}
+
+template <class CP>
+inline std::uint16_t TurnClient<CP>::peek_error_code(const TurnMessage& msg) noexcept {
+    for (const auto& a : msg.attrs) {
+        if (a.type == kAttrErrorCode) {
+            if (const auto* sv = std::get_if<AttrValue>(&a.value)) {
+                if (const auto* e = std::get_if<byoio::stun::ErrorCode>(sv)) return e->code;
+            }
+        }
+    }
+    return 0;
+}
+
+template <class CP>
+inline result<void, Error> TurnClient<CP>::handle_success(Pending& p, const TurnMessage& msg) {
+    switch (msg.method) {
+        case kMethodAllocate:
+            return handle_allocate_success(p, msg);
+        case kMethodRefresh:
+            return handle_refresh_success(p, msg);
+        case kMethodCreatePermission:
+            return handle_permission_success(p, msg);
+        case kMethodChannelBind:
+            return handle_channel_bind_success(p, msg);
+        default:
+            break;  // unknown method -> no-op (fallthrough to return {})
+    }
+    return {};
+}
+
+template <class CP>
+inline void TurnClient<CP>::extract_addr(const TurnMessage& msg, TransportAddress& out) {
+    for (const auto& a : msg.attrs) {
+        if (a.type == kAttrXorMappedAddress) {
+            if (const auto* sv = std::get_if<AttrValue>(&a.value)) {
+                if (const auto* x = std::get_if<byoio::stun::XorMappedAddr>(sv)) {
+                    out = x->addr;
+                }
+            }
+        }
+    }
+}
+
+template <class CP>
+inline result<void, Error> TurnClient<CP>::handle_allocate_success(Pending& /*p*/,
+                                                                   const TurnMessage& msg) {
+    alloc_.lifetime = 0;
+    for (const auto& a : msg.attrs) {
+        if (a.type == kAttrXorRelayedAddress) {
+            if (const auto* v = std::get_if<XorRelayedAddress>(&a.value)) alloc_.relayed = v->addr;
+        } else if (a.type == kAttrXorMappedAddress) {
+            if (const auto* sv = std::get_if<AttrValue>(&a.value)) {
+                if (const auto* x = std::get_if<byoio::stun::XorMappedAddr>(sv))
+                    alloc_.srflx = x->addr;
+            }
+        } else if (a.type == kAttrLifetime) {
+            if (const auto* v = std::get_if<Lifetime>(&a.value)) alloc_.lifetime = v->seconds;
+        }
+    }
+    state_ = State::Allocated;
+    arm_allocation_timers();
+    emit(TurnClientEvent{TurnClientEvent::Kind::Allocated,
+                         alloc_.relayed,
+                         alloc_.srflx,
+                         alloc_.lifetime,
+                         {},
+                         0,
+                         {},
+                         Error{}});
+    return {};
+}
+
+template <class CP>
+inline result<void, Error> TurnClient<CP>::handle_refresh_success(Pending& p,
+                                                                  const TurnMessage& msg) {
+    for (const auto& a : msg.attrs) {
+        if (a.type == kAttrLifetime) {
+            if (const auto* v = std::get_if<Lifetime>(&a.value)) alloc_.lifetime = v->seconds;
+        }
+    }
+    // Transaction ownership (mirrors terminal_recover): only the Delete
+    // transaction's own success (a Refresh with LIFETIME=0) closes the
+    // allocation. An ordinary Refresh that was already pending when the
+    // Delete started must report AllocationRefreshed and leave the
+    // in-flight Delete alone -- keying on global state_ alone closed the
+    // allocation and cancel_all() discarded the real Delete.
+    const bool is_delete = p.method == kMethodRefresh && p.lifetime == 0;
+    if (is_delete && state_ == State::Deleting) {
+        state_ = State::Closed;
+        cancel_all();
+        emit(TurnClientEvent{
+            TurnClientEvent::Kind::AllocationClosed, {}, {}, 0, {}, 0, {}, Error{}});
+    } else {
+        // Expiry bookkeeping is always truthful -- the grant extends
+        // the allocation regardless of maintenance policy (skipping it
+        // left the client closing a live allocation early, or Allocated
+        // past its real deadline, after a suspended Refresh + failed
+        // Delete). Only the automatic refresh scheduling is suppressed
+        // while maintenance is suspended.
+        alloc_expiry_at_ = TurnClient::now() + std::chrono::seconds(alloc_.lifetime);
+        if (alloc_maintenance_eligible(p)) arm_allocation_timers();
+        emit(TurnClientEvent{TurnClientEvent::Kind::AllocationRefreshed,
+                             alloc_.relayed,
+                             alloc_.srflx,
+                             alloc_.lifetime,
+                             {},
+                             0,
+                             {},
+                             Error{}});
+    }
+    return {};
+}
+
+template <class CP>
+inline result<void, Error> TurnClient<CP>::handle_permission_success(Pending& p,
+                                                                     const TurnMessage& /*msg*/) {
+    // Permission installed/refreshed: expiry = now + 300s (RFC 8656 §9).
+    const auto now = TurnClient::now();
+    permissions_[permission_key(p.peer)] =
+        Permission{perm_maintenance_eligible(p) ? std::optional<TimePoint>{now + kPermissionRefresh}
+                                                : std::optional<TimePoint>{},
+                   now + kPermissionLifetime};
+    emit(TurnClientEvent{TurnClientEvent::Kind::PermissionOk, {}, {}, 0, p.peer, 0, {}, Error{}});
+    return {};
+}
+
+template <class CP>
+inline result<void, Error> TurnClient<CP>::handle_channel_bind_success(Pending& p,
+                                                                       const TurnMessage& /*msg*/) {
+    const auto now = TurnClient::now();
+    channels_[p.channel] =
+        Channel{p.peer,
+                chan_maintenance_eligible(p) ? std::optional<TimePoint>{now + kChannelRefresh}
+                                             : std::optional<TimePoint>{},
+                now + kChannelLifetime};
+    // ChannelBind also installs/refreshes a permission for the peer (RFC 8656 §12.2).
+    permissions_[permission_key(p.peer)] =
+        Permission{perm_maintenance_eligible(p) ? std::optional<TimePoint>{now + kPermissionRefresh}
+                                                : std::optional<TimePoint>{},
+                   now + kPermissionLifetime};
+    emit(TurnClientEvent{
+        TurnClientEvent::Kind::ChannelBound, {}, {}, 0, p.peer, p.channel, {}, Error{}});
+    return {};
+}
+
+template <class CP>
+inline result<void, Error> TurnClient<CP>::handle_error(Pending& p, const TurnMessage& msg) {
+    std::uint16_t code = 0;
+    std::optional<std::string> reason;
+    for (const auto& a : msg.attrs) {
+        if (a.type == kAttrErrorCode) {
+            if (const auto* sv = std::get_if<AttrValue>(&a.value)) {
+                if (const auto* e = std::get_if<byoio::stun::ErrorCode>(sv)) {
+                    code = e->code;
+                    if (!e->reason.empty()) reason = e->reason;
+                }
+            }
+        }
+    }
+    switch (code) {
+        case 401:
+            return handle_401(p, msg);  // Unauthenticated -> long-term re-auth
+        case 438:
+            return handle_438(p, msg);  // Stale Nonce -> re-auth
+        case 300:
+            return handle_300(p, msg);  // Try Alternate -> redirect
+        case 437: {
+            // RFC 8656 §5: "A client receiving a 437 error response to a
+            // request other than Allocate MUST assume the allocation no
+            // longer exists." §8.3: a 437 answering a delete means the
+            // allocation is already gone, so the delete has effectively
+            // succeeded. Retransmitted deletes produce 437 per §8.2.
+            const bool deleting =
+                state_ == State::Deleting || (p.method == kMethodRefresh && p.lifetime == 0);
+            // Copy what the event needs before cancel_all() clears the
+            // pending map `p` lives in (the caller only re-erases by key,
+            // which is a safe no-op once emptied).
+            const auto peer = p.peer;
+            const auto channel = p.channel;
+            state_ = State::Closed;
+            cancel_all();
+            emit(TurnClientEvent{
+                deleting ? TurnClientEvent::Kind::AllocationClosed : TurnClientEvent::Kind::Error,
+                {},
+                {},
+                0,
+                peer,
+                channel,
+                {},
+                Error{ErrorCategory::Transaction, code,
+                      deleting ? "allocation gone (delete complete)"
+                               : reason.value_or("allocation no longer exists")}});
+            return {};
+        }
+        default: {
+            // Terminal errors must not wedge the state machine: a failed
+            // Allocate returns to Idle (same as the auth-challenge
+            // failure path) so it can be retried, and a failed delete
+            // leaves the still-live allocation usable.
+            terminal_recover(p.method, p.lifetime);
+            // Pick the event kind from the request method: CreatePermission
+            // failures surface as PermissionError; others as generic Error.
+            auto ek = (p.method == kMethodCreatePermission) ? TurnClientEvent::Kind::PermissionError
+                                                            : TurnClientEvent::Kind::Error;
+            emit(TurnClientEvent{
+                ek,
+                {},
+                {},
+                0,
+                p.peer,
+                p.channel,
+                {},
+                Error{ErrorCategory::Transaction, code, reason.value_or("TURN error")}});
+            return {};
+        }
+    }
+}
+
+template <class CP>
+inline result<void, Error> TurnClient<CP>::handle_401(Pending& p, const TurnMessage& msg) {
+    return handle_challenge(p, msg, 401);
+}
+
+template <class CP>
+inline result<void, Error> TurnClient<CP>::handle_438(Pending& p, const TurnMessage& msg) {
+    return handle_challenge(p, msg, 438);
+}
+
+template <class CP>
+inline result<void, Error> TurnClient<CP>::handle_challenge(Pending& p, const TurnMessage& msg,
+                                                            std::uint16_t code) {
+    std::string realm, nonce;
+    for (const auto& a : msg.attrs) {
+        if (const auto* value = std::get_if<AttrValue>(&a.value)) {
+            if (const auto* text = std::get_if<byoio::stun::TextAttr>(value)) {
+                if (a.type == kAttrRealm) realm = text->s;
+                if (a.type == kAttrNonce) nonce = text->s;
+            }
+        }
+    }
+    if (creds_.username.empty() || creds_.password.empty() ||
+        !byoio::stun::retry_authentication_challenge(code, p.auth_realm, realm, nonce,
+                                                     p.auth_rounds)) {
+        terminal_recover(p.method, p.lifetime);
+        auto event = TurnClientEvent{};
+        event.kind = p.method == kMethodCreatePermission ? TurnClientEvent::Kind::PermissionError
+                                                         : TurnClientEvent::Kind::Error;
+        event.peer = p.peer;
+        event.channel = p.channel;
+        event.error =
+            Error{ErrorCategory::Auth, code, "invalid or repeated authentication challenge"};
+        emit(std::move(event));
+        return {};
+    }
+    ++p.auth_rounds;
+    p.auth_realm = realm;
+    creds_.realm = std::move(realm);
+    creds_.nonce = std::move(nonce);
+    return reissue(p);
+}
+
+template <class CP>
+inline result<void, Error> TurnClient<CP>::reissue(Pending& p) {
+    auto old_txn = p.txn_id;
+    auto new_id = byoio::stun::random_txn_id(crypto_provider_);
+    // Re-decode the original request, patch txn id + USERNAME/NONCE/REALM, re-encode.
+    auto decoded = byoio::turn::decode(to_span(p.encoded));
+    if (!decoded) return decoded.error();
+    auto& m = decoded.value();
+    m.txn_id = new_id;
+    // Strip any existing MESSAGE-INTEGRITY from the decoded message (it was
+    // computed over the old txn id / nonce and must not be re-encoded).
+    m.attrs.erase(std::remove_if(m.attrs.begin(), m.attrs.end(),
+                                 [](const TurnAttr& a) { return a.type == kAttrMessageIntegrity; }),
+                  m.attrs.end());
+    // Add/replace USERNAME, REALM, NONCE.  Per RFC 5389 §15.4 the USERNAME
+    // is the bare username (e.g. "alice"), not "alice:realm" — the realm is
+    // carried separately in REALM.
+    replace_text_attr(m, kAttrUsername, creds_.username);
+    replace_text_attr(m, kAttrRealm, creds_.realm);
+    replace_text_attr(m, kAttrNonce, creds_.nonce);
+    p.txn_id = new_id;
+    auto encoded_r = byoio::turn::encode(m);
+    if (!encoded_r) return encoded_r.error();
+    Bytes encoded = std::move(encoded_r.value());
+    p.request_key = current_key();
+    if (auto r = add_message_integrity(encoded, to_span(p.request_key), crypto_provider_); !r)
+        return r.error();
+    p.encoded = encoded;
+    p.signed_request = true;  // reissue() always runs post-challenge, with a nonce in hand
+    p.retx.arm(now());
+    pending_[new_id] = std::move(p);
+    pending_.erase(old_txn);
+    enqueue_outbound(encoded);
+    return {};
+}
+
+template <class CP>
+inline void TurnClient<CP>::replace_text_attr(TurnMessage& m, std::uint16_t type,
+                                              std::string_view s) {
+    m.attrs.erase(std::remove_if(m.attrs.begin(), m.attrs.end(),
+                                 [type](const TurnAttr& a) { return a.type == type; }),
+                  m.attrs.end());
+    // Build the shared STUN text attribute and wrap it as a TurnAttrValue holding
+    // an AttrValue (delegation).  Constructing in three steps avoids nested-variant
+    // brace-init ambiguity.
+    std::string text{s};
+    TextAttr ta{std::move(text)};
+    AttrValue av(std::in_place_type<TextAttr>, std::move(ta));
+    m.attrs.push_back(TurnAttr{type, TurnAttrValue{std::move(av)}});
+}
+
+template <class CP>
+inline result<void, Error> TurnClient<CP>::handle_300(Pending& p, const TurnMessage& msg) {
+    for (const auto& a : msg.attrs) {
+        if (a.type == byoio::stun::kAttrAlternateServer) {
+            if (const auto* sv = std::get_if<AttrValue>(&a.value)) {
+                if (const auto* ma = std::get_if<byoio::stun::MappedAddr>(sv)) {
+                    alternate_server_ = ma->addr;
+                }
+            }
+        }
+    }
+    terminal_recover(p.method, p.lifetime);
+    pending_.erase(msg.txn_id);
+    emit(TurnClientEvent{TurnClientEvent::Kind::Error,
+                         {},
+                         {},
+                         0,
+                         {},
+                         0,
+                         {},
+                         Error{ErrorCategory::Transaction, 300, "Try Alternate"}});
+    return {};
+}
+
+// ---- Data indications and ChannelData (RFC 8656 §11.4, §12.4-§12.6) ----
+
+template <class CP>
+inline result<void, Error> TurnClient<CP>::handle_data_indication(const TurnMessage& msg) {
+    // RFC 8656 §11.4: a Data indication always carries XOR-PEER-ADDRESS.
+    // A malformed/forged one without it is discarded, not delivered with
+    // a fabricated 0.0.0.0:0 peer the app might treat as a reply target.
+    bool got_peer = false;
+    TransportAddress peer;
+    Bytes data;
+    for (const auto& a : msg.attrs) {
+        if (a.type == kAttrXorPeerAddress) {
+            if (const auto* v = std::get_if<XorPeerAddress>(&a.value)) {
+                peer = v->addr;
+                got_peer = true;
+            }
+        } else if (a.type == kAttrData) {
+            if (const auto* v = std::get_if<Data>(&a.value)) data = v->data;
+        }
+    }
+    if (!got_peer) return {};
+    emit(TurnClientEvent{
+        TurnClientEvent::Kind::DataFromPeer, {}, {}, 0, peer, 0, std::move(data), Error{}});
+    return {};
+}
+
+template <class CP>
+inline result<void, Error> TurnClient<CP>::handle_channel_data(RawDatagram dg) {
+    auto r = byoio::turn::decode_channel_data(to_span(dg.data));
+    if (!r) return {};
+    const auto& cd = r.value();
+    auto it = channels_.find(cd.channel);
+    if (it == channels_.end() || !it->second.expiry_at || now() >= *it->second.expiry_at)
+        return {};  // unbound or expired channel -> discard
+    emit(TurnClientEvent{TurnClientEvent::Kind::DataFromPeer,
+                         {},
+                         {},
+                         0,
+                         it->second.peer,
+                         cd.channel,
+                         cd.data,
+                         Error{}});
+    return {};
+}
+
+}  // namespace byoio::turn

@@ -12,8 +12,20 @@ the TURN-specific attributes and the non-STUN ChannelData framing are new.
 | --- | --- |
 | `attr.hpp` | TURN attribute type constants, typed value structs (CHANNEL-NUMBER, LIFETIME, XOR-PEER-ADDRESS, DATA, XOR-RELAYED-ADDRESS, ...), the `TurnAttrValue` union (shared STUN attributes delegate to `byoio::stun::AttrValue`) |
 | `codec.hpp` | `decode()`/`encode()` for `TurnMessage` (reuses `byoio::stun`'s header/TLV parsing), plus `ChannelData` encode/decode (its own 4-byte header, not STUN-formatted) |
-| `client.hpp` | `TurnClient`: one allocation's client-side state machine |
+| `client.hpp` | `TurnClient`: one allocation's client-side state machine -- its public interface, its state and its small helpers; its larger private members are declared here and defined in `detail/` |
+| `detail/client_requests.hpp` | Definitions of `TurnClient`'s request builders: Allocate, Refresh, Delete, CreatePermission, ChannelBind, Send and ChannelData |
+| `detail/client_responses.hpp` | Definitions of what `TurnClient` reads back: success responses, error responses (401 and 438 included), Data indications and ChannelData |
+| `detail/client_timers.hpp` | Definitions of `TurnClient`'s timers: allocation, permission and channel maintenance |
 | `server.hpp` | `TurnServerAgent`: server-side state machine for many 5-tuples at once, relay I/O delegated to the adapter via `ServerAction`/`TurnServerEvent` |
+
+`detail/` holds the definitions of the state machines' larger private
+members, one file per concern. Each is included by `client.hpp` or
+`server.hpp` after the class definition, because it needs the class to be
+complete: include those, never a `detail/` header directly. A definition
+written outside the class must say `inline` itself -- a member function
+defined in the class body is implicitly inline, one defined outside it is
+not, and gcc inlines the two differently. The definitions moved there carry
+the keyword; keep it on any new one.
 
 ## The allocation lifecycle, precisely
 
