@@ -127,9 +127,15 @@ real sockets anywhere in the test.
 | Test file | Covers |
 | --- | --- |
 | `tests/turn_tests.cpp` | Message/attribute codec round-trips, ChannelData framing |
-| `tests/turn_client_tests.cpp` | `TurnClient`: Allocate success/401-reauth/300-alternate/403-forbidden/timeout, Refresh+Delete, CreatePermission, ChannelBind, Send/Data, ChannelData, refresh/expiry timers |
-| `tests/turn_server_tests.cpp` | `TurnServerAgent`: Allocate + deferred relay bind, all error codes (437/440/441/442/443/486/508), CreatePermission/ChannelBind, Send->SendToPeer, peer Data/ChannelData relay, retransmission idempotency, expiry |
+| `tests/turn_client_tests.cpp` (and four more files of the same executable) | `TurnClient`: Allocate success/401-reauth/300-alternate/403-forbidden/timeout, Refresh+Delete, CreatePermission, ChannelBind, Send/Data, ChannelData, refresh/expiry timers |
+| `tests/turn_server_tests.cpp` (and four more files of the same executable) | `TurnServerAgent`: Allocate + deferred relay bind, all error codes (437/440/441/442/443/486/508), CreatePermission/ChannelBind, Send->SendToPeer, peer Data/ChannelData relay, retransmission idempotency, expiry |
 | `tests/netsim_turn_tests.cpp` | The real client+server pair driven over `byoio::netsim`, proving a relay candidate bypasses a Symmetric-NAT'd client's own mapping/filtering end to end |
+
+The client and server executables are each built from five `.cpp` files --
+`turn_client_delete_tests.cpp`, `turn_client_relay_tests.cpp`, ... -- with
+their fixtures in `tests/turn_client_support.hpp` and
+`tests/turn_server_support.hpp`; [`tests/README.md`](../../../tests/README.md)
+says which file holds what.
 
 See [`tests/README.md`](../../../tests/README.md) for the full test-suite
 map. `examples/turn_echo.cpp` (gated behind `BYOIO_BUILD_EXAMPLES`) runs

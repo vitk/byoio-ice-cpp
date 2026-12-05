@@ -19,7 +19,7 @@ deterministic.
 - **One executable per concern.** Each `add_executable()` in
   `CMakeLists.txt` is its own ctest entry, so a failure immediately
   identifies which layer broke without needing to filter a monolithic test
-  binary's output.
+  binary's output. Three of them are built from several files (below).
 
 ## Running
 
@@ -45,13 +45,13 @@ change done.
 | `stun_server_tests.cpp` | [`stun`](../include/byoio/stun/README.md) | `StunServerAgent`: Binding handling, retransmission idempotency, errors | M2 |
 | `stun_uri_tests.cpp` | [`stun`](../include/byoio/stun/README.md) | `parse_stun_uri()`, `StunDiscovery` with a fake `DnsResolver` | M2.5 |
 | `turn_tests.cpp` | [`turn`](../include/byoio/turn/README.md) | TURN message/attribute codec, ChannelData framing | M3-prereq |
-| `turn_client_tests.cpp` | [`turn`](../include/byoio/turn/README.md) | `TurnClient`: Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data, timers | M3 |
-| `turn_server_tests.cpp` | [`turn`](../include/byoio/turn/README.md) | `TurnServerAgent`: deferred relay bind, all error codes, relay/expiry | M4 |
+| `turn_client_tests.cpp` (+4 files) | [`turn`](../include/byoio/turn/README.md) | `TurnClient`: Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data, timers | M3 |
+| `turn_server_tests.cpp` (+4 files) | [`turn`](../include/byoio/turn/README.md) | `TurnServerAgent`: deferred relay bind, all error codes, relay/expiry | M4 |
 | `ice_candidate_tests.cpp` | [`ice`](../include/byoio/ice/README.md) | Candidate priority/foundation math, pairing/pruning | M6 |
 | `ice_check_tests.cpp` | [`ice`](../include/byoio/ice/README.md) | Connectivity-check message build/parse, role-conflict resolution | M7 |
 | `ice_check_transaction_tests.cpp` | [`ice`](../include/byoio/ice/README.md) | `CheckClientTransaction`: success, role conflict, retransmission, timeout | M7 |
 | `ice_checklist_scheduler_tests.cpp` | [`ice`](../include/byoio/ice/README.md) | `Checklist`: frozen algorithm, triggered checks, unfreezing, state | M8 |
-| `ice_agent_tests.cpp` | [`ice`](../include/byoio/ice/README.md) | Full two-`IceAgent` convergence, role conflict, trickle, ICE-lite, consent, restart | M8-M10 |
+| `ice_agent_tests.cpp` (+3 files) | [`ice`](../include/byoio/ice/README.md) | Full two-`IceAgent` convergence, role conflict, trickle, ICE-lite, consent, restart | M8-M10 |
 | `ice_sdp_candidate_tests.cpp` | [`ice`](../include/byoio/ice/README.md) | SDP candidate-attribute parse/format round-trips, mDNS `.local` support | M9a |
 | `ice_gather_tests.cpp` | [`ice`](../include/byoio/ice/README.md) | `CandidateGatherer`: host/srflx/relay sourcing, mDNS name assignment | M11a-c |
 | `ice_mdns_tests.cpp` | [`ice`](../include/byoio/ice/README.md) | `generate_mdns_name(RNG&)`/`generate_mdns_name(const CP&)`/`has_mdns_suffix()` | M11c |
@@ -60,6 +60,34 @@ change done.
 | `netsim_stun_tests.cpp` | [`netsim`](../include/byoio/netsim/README.md) | Real `StunClientTransaction`/`StunServerAgent` over `SimNetwork` | M12c |
 | `netsim_turn_tests.cpp` | [`netsim`](../include/byoio/netsim/README.md) | Real `TurnClient`/`TurnServerAgent` over `SimNetwork` | M12c |
 | `ice_nat_sim_tests.cpp` | [`ice`](../include/byoio/ice/README.md) / [`netsim`](../include/byoio/netsim/README.md) | Full `CandidateGatherer` + `IceAgent` over the simulated NAT-traversal scenario matrix | M12d |
+
+The "(+N files)" rows are executables built from several `.cpp` files;
+they have their own section below.
+
+## Executables built from several files
+
+Three executables each grew past 2,400 lines in a single file. Each is now
+several `.cpp` files linked into one executable -- still one ctest entry,
+with the same cases -- and the fixtures the files share live in a
+`*_support.hpp` header next to them:
+
+| Executable | Files |
+| --- | --- |
+| `byoio_turn_client_tests` | `turn_client_tests.cpp` (Allocate; Refresh and an in-flight Delete), `turn_client_delete_tests.cpp` (suspended maintenance and resume around a Delete), `turn_client_relay_tests.cpp` (permissions, channels, data, their timers), `turn_client_auth_tests.cpp` (438, response validation, HMAC keys), `turn_client_lifecycle_tests.cpp` (reliable transport, expiry, reuse after failure); fixtures in `turn_client_support.hpp` |
+| `byoio_turn_server_tests` | `turn_server_tests.cpp` (Allocate, CreatePermission, ChannelBind, data both ways), `turn_server_refresh_tests.cpp` (Refresh and timers, retransmission idempotency), `turn_server_auth_tests.cpp` (authentication, SHA1/SHA256, request dispatch and validation), `turn_server_validation_tests.cpp` (ownership, nonces, lifetimes, request validation), `turn_server_expiry_tests.cpp` (expiry, quotas, relay callbacks, DONT-FRAGMENT); fixtures in `turn_server_support.hpp` |
+| `byoio_ice_agent_tests` | `ice_agent_tests.cpp` (the RFC scenario suites), `ice_agent_check_tests.cpp` (checks, caps, failure), `ice_agent_nomination_tests.cpp` (nomination and the pair cap), `ice_agent_lite_tests.cpp` (ICE-lite, empty checklists, timers); fixtures in `ice_agent_support.hpp` |
+
+Things to know when adding a case to one of them:
+
+- Doctest runs the cases file by file in alphabetical order
+  (`--order-by=file`, its default), so the order in the table is not the run
+  order, and no case may depend on another having run first.
+- A function or variable defined in a `*_support.hpp` says `inline`, since
+  more than one file includes it. That goes for state that looks local: an
+  anonymous namespace in such a header gives every file its own copy, which
+  for the fake clocks (`test_now`) would leave the fixtures disagreeing
+  about the time.
+- `CMakeLists.txt` lists an executable's files in the table's order.
 
 With `-DBYOIO_BUILD_EXAMPLES=ON`, the build additionally registers the
 integration tests under `examples/` -- see

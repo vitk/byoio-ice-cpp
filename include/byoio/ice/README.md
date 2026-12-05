@@ -240,7 +240,7 @@ and the test harness's explicit bridge.
 | `tests/ice_check_tests.cpp` | Connectivity-check message build/parse, role-conflict resolution |
 | `tests/ice_check_transaction_tests.cpp` | `CheckClientTransaction`: success, role conflict, retransmission, timeout |
 | `tests/ice_checklist_scheduler_tests.cpp` | `Checklist`: frozen-algorithm initial states, ordinary/triggered selection, unfreezing, state transitions |
-| `tests/ice_agent_tests.cpp` | Full two-`IceAgent` convergence, role conflict, peer-reflexive learning, trickle, ICE-lite, consent freshness, ICE restart, malformed-input robustness |
+| `tests/ice_agent_tests.cpp` (and three more files of the same executable) | Full two-`IceAgent` convergence, role conflict, peer-reflexive learning, trickle, ICE-lite, consent freshness, ICE restart, malformed-input robustness |
 | `tests/ice_sdp_candidate_tests.cpp` | SDP candidate-attribute parser/formatter round-trips, IPv4/IPv6 literals, mDNS `.local` support |
 | `tests/ice_gather_tests.cpp` | `CandidateGatherer`: host/srflx/relay sourcing, mDNS name assignment |
 | `tests/ice_mdns_tests.cpp` | `generate_mdns_name()` (both overloads)/`has_mdns_suffix()` format/determinism/uniqueness |

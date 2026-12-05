@@ -1,0 +1,343 @@
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "byoio/core/bytes.hpp"
+#include "byoio/core/transport_address.hpp"
+#include "byoio/crypto/null_crypto.hpp"
+#include "byoio/crypto/openssl_crypto.hpp"
+#include "byoio/stun/attr.hpp"
+#include "byoio/stun/auth.hpp"
+#include "byoio/stun/codec.hpp"
+#include "byoio/stun/integrity.hpp"
+#include "byoio/stun/message.hpp"
+#include "byoio/turn/attr.hpp"
+#include "byoio/turn/codec.hpp"
+#include "byoio/turn/server.hpp"
+#include "doctest.h"
+#include "turn_server_support.hpp"
+
+using namespace byoio::core;
+using namespace byoio::stun;
+using namespace byoio::turn;
+
+using namespace byoio::test;
+
+TEST_SUITE("TurnServerAgent: authentication") {
+    // Stub credential policy: returns a fixed key for "alice", nullopt otherwise.
+    class StubCreds : public CredentialPolicy {
+    public:
+        [[nodiscard]] std::optional<Bytes> long_term_key(
+            std::string_view username, std::string_view /*realm*/) const override {
+            if (username == "alice") {
+                return Bytes(16, std::byte{0x01});
+            }
+            return std::nullopt;
+        }
+    };
+    TEST_CASE("Unauthenticated Allocate is challenged with 401 + REALM + NONCE") {
+        TestAccess::set_now(TimePoint{});
+        StubCreds creds;
+        Harness h;
+        h.agent = Server{&creds};
+
+        TxnId txn{};
+        txn[0] = std::byte{0xA1};
+        h.deliver(client, make_allocate(txn));  // no MESSAGE-INTEGRITY
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(resp.cls == MsgClass::Error);
+        CHECK(error_code_of(resp) == 401);
+        // The challenge carries REALM + NONCE.
+        bool has_realm = false;
+        bool has_nonce = false;
+        for (const auto& a : resp.attrs) {
+            if (a.type == kAttrRealm) has_realm = true;
+            if (a.type == kAttrNonce) has_nonce = true;
+        }
+        CHECK(has_realm);
+        CHECK(has_nonce);
+    }
+
+    TEST_CASE("Authenticated Allocate with an unknown user is challenged with 401") {
+        TestAccess::set_now(TimePoint{});
+        StubCreds creds;
+        Harness h;
+        h.agent = Server{&creds};
+
+        Bytes key = Bytes(16, std::byte{0x01});
+        TxnId txn{};
+        txn[0] = std::byte{0xA2};
+        h.deliver(client, make_authed_allocate(txn, "baduser", "example.org", "nonce-abc",
+                                               to_span(key), byoio::crypto::NullCrypto{}));
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(resp.cls == MsgClass::Error);
+        CHECK(error_code_of(resp) == 401);
+    }
+
+    TEST_CASE("Authenticated Allocate with a known user proceeds to AllocateRelaySocket") {
+        TestAccess::set_now(TimePoint{});
+        StubCreds creds;
+        Harness h;
+        h.agent = Server{&creds};
+
+        Bytes key = Bytes(16, std::byte{0x01});  // matches StubCreds' key for "alice"
+        TxnId txn{};
+        txn[0] = std::byte{0xA3};
+        h.deliver(client,
+                  make_authed_allocate(txn, "alice", "example.org", issued_nonce(h.agent, client),
+                                       to_span(key), byoio::crypto::NullCrypto{}));
+        REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) != nullptr);
+
+        // The deferred success response is integrity-protected.
+        h.relay_bound(client, relayed);
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(resp.cls == MsgClass::Success);
+        CHECK(xor_relayed_of(resp) == relayed);
+        bool has_integrity = false;
+        for (const auto& a : resp.attrs) {
+            if (a.type == kAttrMessageIntegrity) has_integrity = true;
+        }
+        CHECK(has_integrity);
+    }
+}
+
+TEST_SUITE("TurnServerAgent: SHA1/SHA256 sibling consistency") {
+    // Real credential policies (unlike byoio::crypto::NullCrypto's always-zero HMAC, real
+    // OpenSSL HMACs actually distinguish a correct key/algorithm from an
+    // incorrect one, which these tests need).
+    using RealServer = TurnServerAgent<byoio::crypto::OpenSSLCrypto>;
+    struct RealTestAccess {
+        static void set_now(TimePoint) {}  // per-instance clocks: set after construction
+    };
+    class RealCredsMd5 : public CredentialPolicy {
+    public:
+        [[nodiscard]] std::optional<Bytes> long_term_key(std::string_view username,
+                                                         std::string_view realm) const override {
+            if (username != "alice") return std::nullopt;
+            byoio::crypto::OpenSSLCrypto crypto;
+            return byoio::stun::long_term_key_md5("alice", realm, "secret", crypto);
+        }
+    };
+    class RealCredsSha256 : public CredentialPolicy {
+    public:
+        [[nodiscard]] std::optional<Bytes> long_term_key(std::string_view username,
+                                                         std::string_view realm) const override {
+            if (username != "alice") return std::nullopt;
+            byoio::crypto::OpenSSLCrypto crypto;
+            return byoio::stun::long_term_key_sha256("alice", realm, "secret", crypto);
+        }
+    };
+    TEST_CASE(
+        "Allocate authenticated via MESSAGE-INTEGRITY-SHA256 only succeeds; response is "
+        "always signed with SHA1 (no negotiation)") {
+        RealTestAccess::set_now(TimePoint{});
+        RealCredsSha256 creds;
+        RealServer agent{&creds};
+        byoio::crypto::OpenSSLCrypto crypto;
+        auto key = byoio::stun::long_term_key_sha256("alice", "example.org", "secret", crypto);
+
+        TurnMessage m;
+        m.method = kMethodAllocate;
+        m.cls = MsgClass::Request;
+        TxnId txn{};
+        txn[0] = std::byte{0xE1};
+        m.txn_id = txn;
+        m.attrs.push_back({kAttrRequestedTransport, TurnAttrValue{RequestedTransport{kProtoUdp}}});
+        m.attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{"alice"}}));
+        m.attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{"example.org"}}));
+        m.attrs.push_back(
+            shared_attr(kAttrNonce, AttrValue{TextAttr{issued_nonce(agent, client)}}));
+        Bytes enc = unwrap(byoio::turn::encode(m));
+        REQUIRE(add_message_integrity_sha256(enc, to_span(key), crypto));
+
+        (void)agent.handle_read({client, enc});
+        auto a = agent.poll_read();
+        REQUIRE(a.has_value());
+        CHECK(a->kind == ServerAction::Kind::AllocateRelaySocket);
+
+        TurnServerEvent ev{};
+        ev.kind = TurnServerEvent::Kind::RelaySocketBound;
+        ev.client = client;
+        ev.relayed = relayed;
+        ev.operation = a->operation;
+        (void)agent.handle_event(ev);
+
+        auto out = agent.poll_write();
+        REQUIRE(out.has_value());
+        auto resp = decode_resp(to_span(out->bytes));
+        CHECK(resp.cls == MsgClass::Success);
+        // RFC 8489 §9.2.4's final paragraph: absent PASSWORD-ALGORITHM(S)
+        // negotiation (not implemented here), every response signs with
+        // MESSAGE-INTEGRITY (SHA1), regardless of which algorithm
+        // authenticated the request.
+        bool has_sha256 = false, has_sha1 = false;
+        for (const auto& ra : resp.attrs) {
+            if (ra.type == kAttrMessageIntegritySha256) has_sha256 = true;
+            if (ra.type == kAttrMessageIntegrity) has_sha1 = true;
+        }
+        CHECK(!has_sha256);
+        CHECK(has_sha1);
+        auto v = verify_message_integrity(to_span(out->bytes), to_span(key), crypto);
+        REQUIRE(v.has_value());
+        CHECK(v.value());
+    }
+
+    TEST_CASE(
+        "Allocate with a valid MESSAGE-INTEGRITY but an invalid MESSAGE-INTEGRITY-SHA256 "
+        "is rejected") {
+        // Previously the server only ever checked SHA1, so a genuinely valid
+        // SHA1 MAC alone was enough to authenticate the request even when an
+        // accompanying MESSAGE-INTEGRITY-SHA256 attribute did not verify.
+        RealTestAccess::set_now(TimePoint{});
+        RealCredsMd5 creds;
+        RealServer agent{&creds};
+        byoio::crypto::OpenSSLCrypto crypto;
+        auto key_md5 = byoio::stun::long_term_key_md5("alice", "example.org", "secret", crypto);
+
+        TurnMessage m;
+        m.method = kMethodAllocate;
+        m.cls = MsgClass::Request;
+        TxnId txn{};
+        txn[0] = std::byte{0xE2};
+        m.txn_id = txn;
+        m.attrs.push_back({kAttrRequestedTransport, TurnAttrValue{RequestedTransport{kProtoUdp}}});
+        m.attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{"alice"}}));
+        m.attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{"example.org"}}));
+        m.attrs.push_back(
+            shared_attr(kAttrNonce, AttrValue{TextAttr{issued_nonce(agent, client)}}));
+        Bytes enc = unwrap(byoio::turn::encode(m));
+        REQUIRE(add_message_integrity(enc, to_span(key_md5), crypto));  // genuinely valid SHA1
+        const Bytes wrong_key(32, std::byte{0xAA});
+        REQUIRE(add_message_integrity_sha256(enc, to_span(wrong_key), crypto));  // invalid SHA256
+
+        (void)agent.handle_read({client, enc});
+        auto out = agent.poll_write();
+        REQUIRE(out.has_value());
+        auto resp = decode_resp(to_span(out->bytes));
+        CHECK(resp.cls == MsgClass::Error);
+        CHECK(error_code_of(resp) == 401);  // Unauthenticated
+    }
+}
+
+TEST_SUITE("TurnServerAgent: request dispatch and validation edges") {
+    TEST_CASE("ChannelBind 437 without an allocation") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        TxnId txn{};
+        txn[0] = std::byte{0xB2};
+        h.deliver(client, make_channel_bind(txn, 0x4100, peer));
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(error_code_of(resp) == 437);
+    }
+
+    TEST_CASE("ChannelBind 400 on out-of-range channel number") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        TxnId txn{};
+        txn[0] = std::byte{0xB3};
+        h.deliver(client, make_channel_bind(txn, 0x5000, peer));  // 0x5000 > kChannelMax
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(error_code_of(resp) == 400);
+    }
+
+    TEST_CASE("ChannelBind 443 Peer Address Family Mismatch") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);  // relayed is IPv4
+
+        TxnId txn{};
+        txn[0] = std::byte{0xB4};
+        h.deliver(client, make_channel_bind(txn, 0x4100, peer6));
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(error_code_of(resp) == 443);
+    }
+
+    TEST_CASE("CreatePermission 400 on missing XOR-PEER-ADDRESS") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        TxnId txn{};
+        txn[0] = std::byte{0xC4};
+        h.deliver(client, make_create_permission_no_peer(txn));
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(error_code_of(resp) == 400);
+    }
+
+    TEST_CASE("Unknown request method is rejected with 400") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        TxnId txn{};
+        txn[0] = std::byte{0xD1};
+        h.deliver(client, make_unknown_method_request(txn));
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(error_code_of(resp) == 400);
+    }
+
+    TEST_CASE("Non-Send indication is silently discarded") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        TxnId txn{};
+        txn[0] = std::byte{0xD2};
+        h.deliver(client, make_data_indication_from_client(txn));
+        CHECK(!h.try_write().has_value());
+        CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);
+    }
+
+    TEST_CASE("Send indication without an allocation is silently discarded") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        TxnId txn{};
+        txn[0] = std::byte{0xD3};
+        h.deliver(client, make_send_indication(txn, peer, from_hex("deadbeef")));
+        CHECK(!h.try_write().has_value());
+        CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);
+    }
+
+    TEST_CASE("Send indication with no XOR-PEER-ADDRESS is discarded") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        TxnId txn{};
+        txn[0] = std::byte{0xD4};
+        h.deliver(client, make_send_no_peer(txn, from_hex("deadbeef")));
+        CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);
+    }
+
+    TEST_CASE("Send indication with missing DATA is discarded") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+
+        TxnId txn{};
+        txn[0] = std::byte{0xD5};
+        h.deliver(client, make_send_empty_data(txn, peer));
+        CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);
+    }
+
+    TEST_CASE("ChannelData without an allocation is silently discarded") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        h.deliver(client, make_channel_data_msg(0x4100, from_hex("cafebabe")));
+        CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);
+        CHECK(!h.try_write().has_value());
+    }
+}

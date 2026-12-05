@@ -28,7 +28,13 @@ target_compile_features(byoio_turn_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_turn_tests COMMAND byoio_turn_tests)
 byoio_coverage_track(byoio_turn_tests)
 
-add_executable(byoio_turn_client_tests turn_client_tests.cpp)
+# Several translation units, one executable, with the fixtures they share in
+# turn_client_support.hpp. The units are listed in the order their cases had in
+# the single file they were split from. Doctest itself takes no notice: it runs
+# the cases file by file in alphabetical order (--order-by=file, its default).
+add_executable(byoio_turn_client_tests
+    turn_client_tests.cpp turn_client_delete_tests.cpp turn_client_relay_tests.cpp
+    turn_client_auth_tests.cpp turn_client_lifecycle_tests.cpp)
 target_link_libraries(byoio_turn_client_tests PRIVATE byoio::turn byoio::crypto::openssl byoio_doctest)
 target_compile_features(byoio_turn_client_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_turn_client_tests COMMAND byoio_turn_client_tests)
@@ -46,7 +52,11 @@ target_compile_features(byoio_stun_server_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_stun_server_tests COMMAND byoio_stun_server_tests)
 byoio_coverage_track(byoio_stun_server_tests)
 
-add_executable(byoio_turn_server_tests turn_server_tests.cpp)
+# Several translation units in the original case order (see
+# byoio_turn_client_tests above); fixtures in turn_server_support.hpp.
+add_executable(byoio_turn_server_tests
+    turn_server_tests.cpp turn_server_refresh_tests.cpp turn_server_auth_tests.cpp
+    turn_server_validation_tests.cpp turn_server_expiry_tests.cpp)
 target_link_libraries(byoio_turn_server_tests PRIVATE byoio::turn byoio::crypto::openssl byoio_doctest)
 target_compile_features(byoio_turn_server_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_turn_server_tests COMMAND byoio_turn_server_tests)
@@ -98,7 +108,11 @@ target_link_libraries(byoio_ice_relay_bridge_tests PRIVATE
 byoio_coverage_track(byoio_ice_relay_bridge_tests)
 add_test(NAME byoio_ice_relay_bridge_tests COMMAND byoio_ice_relay_bridge_tests)
 
-add_executable(byoio_ice_agent_tests ice_agent_tests.cpp)
+# Several translation units in the original case order (see
+# byoio_turn_client_tests above); fixtures in ice_agent_support.hpp.
+add_executable(byoio_ice_agent_tests
+    ice_agent_tests.cpp ice_agent_check_tests.cpp ice_agent_nomination_tests.cpp
+    ice_agent_lite_tests.cpp)
 target_link_libraries(byoio_ice_agent_tests PRIVATE byoio::ice byoio::crypto::openssl byoio_doctest)
 target_compile_features(byoio_ice_agent_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_ice_agent_tests COMMAND byoio_ice_agent_tests)

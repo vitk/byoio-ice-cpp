@@ -61,8 +61,8 @@ endif()
 if(BYOIO_WARNINGS_AS_ERRORS)
     if(MSVC)
         # /wd4459 (declaration hides global): the Linux flags do not enable
-        # -Wshadow either, and test globals (client/server/peer/relayed)
-        # collide with same-named parameters in header inline functions.
+        # -Wshadow either, and test fixtures (client/server/peer/relayed, in
+        # tests/*_support.hpp) collide with same-named parameters in headers.
         add_compile_options(/WX /W4 /wd4459)
     else()
         add_compile_options(-Wall -Wextra -Wpedantic -Werror)

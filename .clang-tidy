@@ -18,5 +18,9 @@ Checks: >
   -performance-enum-size,
   -performance-unnecessary-value-param
 WarningsAsErrors: ''
-HeaderFilterRegex: 'include/byoio/.*\.hpp'
+# Diagnostics are shown for the file on the command line and for headers
+# matching this: the library's headers, and the test fixtures in
+# tests/*_support.hpp (clang-tidy runs on tests/*.cpp; the fixtures were in
+# those files before they were split).
+HeaderFilterRegex: '(include/byoio|tests)/.*\.hpp'
 FormatStyle: file

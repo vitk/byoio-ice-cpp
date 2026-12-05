@@ -48,6 +48,23 @@ people reading the history -- not a compatibility promise.
   way: `TurnServerAgent`'s request dispatch and method handlers, its relay event
   handlers, its timers and its response building move verbatim into four new
   headers under `turn/detail/`, which `server.hpp` includes after the class.
+- **The three largest test files are split**: `tests/ice_agent_tests.cpp`
+  (2,814 lines), `tests/turn_client_tests.cpp` (2,442) and
+  `tests/turn_server_tests.cpp` (2,461) are each several translation units of
+  the same executable now, 14 files of 223 to 835 lines, with the fixtures
+  they share in `tests/ice_agent_support.hpp`,
+  `tests/turn_client_support.hpp` and `tests/turn_server_support.hpp`. No
+  case is added, dropped or edited, and none changes suite; the executables
+  still pass 59, 66 and 82 cases. Two things are not what they were. The
+  fixtures say `inline` and live in `namespace byoio::test` instead of
+  anonymous namespaces -- the fake clocks stay one variable for every file,
+  which an anonymous namespace in a header would not have kept. And
+  doctest's default order sorts cases by file name, so the cases no longer
+  run in the order they had as one file (each executable also passes under
+  40 random orders).
+- **`.clang-tidy`'s `HeaderFilterRegex` covers `tests/*.hpp`**. The job lints
+  `tests/*.cpp`; without that the fixtures would have left its scope when
+  they moved into headers.
 
 ## [0.15.3] — 2026-12-05
 
