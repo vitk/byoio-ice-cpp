@@ -31,6 +31,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.15.3] — 2026-12-05
+
 ### Fixed
 
 - **The constant-time gate missed two shapes of a short-circuiting compare.**
