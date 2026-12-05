@@ -336,6 +336,12 @@ that use it, gated behind `BYOIO_BUILD_EXAMPLES`) use POSIX-only headers
 (`arpa/inet.h`, `sys/socket.h`, `poll.h`, `unistd.h`) and have not been verified on
 MSVC/Windows.
 
+Where that is checked: CI builds with the compilers `ubuntu-latest` ships (GCC
+15.2 and Clang 21.1 in December 2026) and with MSVC. The two lower bounds are not
+in CI. They were last checked by hand on 2026-12-05: GCC 13.3 on Ubuntu 24.04,
+and Clang 17.0.6, which built the full tree, examples included, with no warnings
+and every test passing that needs no external fixture.
+
 ### Install + pkg-config
 
 ```sh

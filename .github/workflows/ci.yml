@@ -2,7 +2,7 @@
 #
 # Jobs (all commands mirror the ones documented in README.md):
 #   format    - clang-format enforcement over the library/tests/examples sources.
-#               The tree is clean under clang-format 18 and 20 with this config.
+#               The tree is clean under clang-format 18 and 21 with this config.
 #   tools     - tests of the repository's own tools that need no external
 #               fixture (tools/test_rfc_tool.py).
 #   const-time- the fixed-time MAC comparison has no data-dependent branch.

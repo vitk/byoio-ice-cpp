@@ -39,6 +39,17 @@ people reading the history -- not a compatibility promise.
   RFC's table against the headings of its body is skipped there, the cache
   being gitignored, so that part still only runs on a machine that has one.
 
+### Fixed
+
+- **Two statements about compilers were stale or unearned.** The header of
+  `ci.yml` said the tree is clean under clang-format 18 and 20; it is
+  checked under 18 and 21. The README's "GCC 13+ and Clang 17+" was
+  exercised by nothing, CI building with GCC 15 and Clang 21. Both lower
+  bounds were checked by hand on 2026-12-05 (Clang 17.0.6: the full tree
+  with the examples, no warnings, every test passing that needs no external
+  fixture; GCC 13.3: Ubuntu 24.04), and the README now says which compilers
+  are checked where.
+
 ## [0.16.0] — 2026-12-05
 
 ### Changed
