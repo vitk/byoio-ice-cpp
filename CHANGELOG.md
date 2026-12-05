@@ -69,6 +69,20 @@ people reading the history -- not a compatibility promise.
 - **Releases up to 0.13.0 moved to `CHANGELOG-archive.md`**, unchanged:
   648 lines, leaving `CHANGELOG.md` with 0.14.0 and later.
 
+### Fixed
+
+- **`tools/rfc_tool.py toc` printed nothing for RFC 8489 and RFC 8656.** It
+  recognized one table-of-contents layout, the `. . . . 40` leaders of RFC
+  7675, 7983 and 8445; RFC 8489 runs its dots together and RFC 8656 prints
+  bare entries. The table is now read as the block between its heading and
+  the first section of the body. That also recovers entries the old pattern
+  missed in the three RFCs where it did work: a title too long for its
+  leaders (two in RFC 7983), the first line of a wrapped entry (two in RFC
+  8445). An RFC with no table, or an empty one, is reported with exit 1
+  instead of silence. `tools/test_rfc_tool.py` covers each layout and,
+  where the cache exists, checks every cached RFC's table against the
+  headings of its body; it is not run in CI, which has no cache.
+
 ## [0.15.3] — 2026-12-05
 
 ### Fixed

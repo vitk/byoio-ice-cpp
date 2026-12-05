@@ -60,10 +60,18 @@ _BOILERPLATE_RES = (
     re.compile(r"^\x0c$"),
 )
 
-# IETF plaintext table-of-contents entries look like:
+# The table of contents of an IETF plaintext RFC is the block that follows
+# its "Table of Contents" heading and ends where the body begins, at the
+# first heading in column 0 (entries are indented). The entries themselves
+# come in three layouts, and only the first can be told from body text one
+# line at a time:
 #   "   7.2.4.  Sending the Request . . . . . . . . . . . . . . . . .  40"
-# i.e. a title followed by a run of ". " leaders and a trailing page number.
-_TOC_LINE_RE = re.compile(r"^\s*\S.*(?:\.\s){2,}\.?\s*\d+\s*$")
+#   "   6.1. Forming a Request or an Indication ........................11"
+#   "     3.1.  Transports"
+# (RFC 7675, 7983 and 8445; RFC 8489; RFC 8656). Matching leader dots found
+# nothing at all in the last two, so the block is read as a whole, with the
+# page headers and footers that fall inside it dropped.
+_TOC_TITLE = "Table of Contents"
 
 # A numbered section heading, e.g. "7.2.4.  Sending the Request" or
 # "7.  Performing Connectivity Checks". Captures the dotted section number.
@@ -271,11 +279,34 @@ def cmd_list(args: argparse.Namespace) -> None:
         print(f"RFC {e.number:<6} {e.lines:>5} lines  {e.title}{note_suffix}")
 
 
+def toc_lines(lines: list[str]) -> list[str] | None:
+    """The table of contents: every line between its heading and the first
+    heading of the body, blank lines and page headers and footers dropped.
+    None when the RFC has no "Table of Contents" heading."""
+    start = next((i for i, line in enumerate(lines) if line.rstrip() == _TOC_TITLE), None)
+    if start is None:
+        return None
+    end = next(
+        (i for i in range(start + 1, len(lines)) if _HEADING_RE.match(lines[i])),
+        len(lines),
+    )
+    return [
+        line.rstrip()
+        for line in lines[start + 1 : end]
+        if line.strip() and not is_boilerplate(line)
+    ]
+
+
 def cmd_toc(args: argparse.Namespace) -> None:
     path = require_cached(args.number)
-    for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
-        if _TOC_LINE_RE.match(line) and not is_boilerplate(line):
-            print(line.rstrip())
+    lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    entries = toc_lines(lines)
+    if entries is None:
+        sys.exit(f'RFC {args.number}: no "{_TOC_TITLE}" heading in the cached text.')
+    for line in entries:
+        print(line)
+    if not entries:
+        sys.exit(f'RFC {args.number}: "{_TOC_TITLE}" is followed by no entries.')
 
 
 def cmd_grep(args: argparse.Namespace) -> None:
