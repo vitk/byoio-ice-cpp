@@ -19,9 +19,9 @@
 namespace byoio::stun {
 namespace detail {
 // Unpadded base64url (RFC 4648 §5, '-_' alphabet). The 71-byte nonce body
-// hex-encodes to 149 characters -- over NONCE's "MUST be fewer than 128
-// characters" budget (RFC 8489 §14.10) -- but to 95 in base64url, so the
-// whole "byoio1:"-prefixed token stays at 102.
+// hex-encodes to 142 characters, 149 with the "byoio1:" prefix -- over NONCE's
+// "MUST be fewer than 128 characters" budget (RFC 8489 §14.10) -- but to 95
+// in base64url, so the whole prefixed token stays at 102.
 inline std::string base64url_encode(core::ByteSpan in) {
     static constexpr char alphabet[] =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";

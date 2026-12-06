@@ -59,7 +59,7 @@ inline constexpr std::uint16_t kAttrPriority = 0x0024;
 inline constexpr std::uint16_t kAttrUseCandidate = 0x0025;
 inline constexpr std::uint16_t kAttrIceControlled = 0x8029;
 inline constexpr std::uint16_t kAttrIceControlling = 0x802A;
-// RFC 8445 §19 / §16.2: new error-response code for role conflicts.
+// RFC 8445 §7.3.1.1 / §16.2: the error-response code for role conflicts.
 inline constexpr std::uint16_t kErrRoleConflict = 487;
 
 // Comprehension-required types are 0x0000-0x7FFF; 0x8000+ are optional.

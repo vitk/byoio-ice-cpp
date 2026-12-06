@@ -212,7 +212,7 @@ TEST_SUITE("StunClientTransaction: Binding flow") {
         const auto txn2 = txn_of(to_span(out2.bytes));
         CHECK(txn2 != txn);
 
-        // The re-issued request must carry bare USERNAME (RFC 5389 §15.4),
+        // The re-issued request must carry bare USERNAME (RFC 8489 §9.2.2),
         // not "alice:example.org" — the realm is carried separately in REALM.
         {
             auto r = decode(to_span(out2.bytes));

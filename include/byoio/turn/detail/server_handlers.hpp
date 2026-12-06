@@ -18,7 +18,7 @@ inline result<void, Error> TurnServerAgent<CP>::dispatch_request(const TurnMessa
                                                                  TransportAddress src,
                                                                  ByteSpan raw) {
     std::optional<Bytes> authenticated_key;
-    // Long-term authentication for request methods (RFC 8656 §2.2).
+    // Long-term authentication for request methods (RFC 8656 §5).
     if (creds_ != nullptr) {
         if (!req_had_integrity(req)) {
             return send_error(req, src, 401, "Unauthenticated");

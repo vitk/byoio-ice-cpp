@@ -17,9 +17,10 @@
 namespace byoio::crypto {
 
 // `random_bytes` is the randomness source for every security-relevant value
-// the protocol layers draw: STUN/TURN transaction IDs, ICE tiebreakers
-// (RFC 8445 §16.1 requires them to be unpredictable), mDNS obfuscation names
-// and server nonce secrets. It MUST fill every byte of `out`.
+// the protocol layers draw: STUN/TURN transaction IDs, ICE tiebreakers, mDNS
+// obfuscation names and server nonce secrets. RFC 8445 §16.1 says only that a
+// tiebreaker "contains a random number"; a peer that could predict it could
+// force the role (§7.3.1.1). It MUST fill every byte of `out`.
 //
 // Failure contract: a provider that cannot obtain secure randomness THROWS
 // (std::runtime_error, like the hashing methods). It must never return with

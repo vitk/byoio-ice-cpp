@@ -75,7 +75,7 @@ struct IceAgentConfig {
     // side is done -- or ICE has concluded -- a local candidate is refused
     // with an error (§13) and a remote one is ignored (§14).
     bool trickle = false;
-    // RFC 8445 §4.2: ICE-lite mode. Forces the Controlled role (unless
+    // RFC 8445 §2.5 and §6.2: ICE-lite mode. Forces the Controlled role (unless
     // peer_is_lite), restricts add_local_candidate() to Host candidates,
     // generates no connectivity checks (§2.5), and concludes per §7.3.2 on
     // an accepted USE-CANDIDATE. See README.md.
@@ -206,14 +206,14 @@ public:
 
     explicit IceAgent(IceAgentConfig cfg) : cfg_(std::move(cfg)) {
         cfg_.max_candidate_pairs = std::max(std::size_t{1}, cfg_.max_candidate_pairs);
-        // RFC 8445 §16.1: the tiebreaker is "a random number in [0, 2^63-1]"
-        // chosen when the agent starts. A default of exactly 0 makes two
+        // RFC 8445 §16.1: the tiebreaker is a 64-bit unsigned integer that
+        // "contains a random number". A default of exactly 0 makes two
         // default-configured agents tie deterministically in a role glare
         // (both-Controlled -> both switch -> both 487 -> oscillation), so an
         // unset tiebreaker is seeded randomly here; an explicit value wins
         // (tests rely on deterministic tiebreakers).
         if (cfg_.tiebreaker == 0) cfg_.tiebreaker = random_tiebreaker();
-        // RFC 8445 §4.2/§6.2: a lite agent controls only when the peer is
+        // RFC 8445 §6.2: a lite agent controls only when the peer is
         // also lite -- an explicit peer_is_lite assertion, never inferred
         // from the configured role (the default role is Controlling, so
         // inference broke the bare `lite = true` default).
@@ -225,8 +225,8 @@ public:
         if (closed_) return Error{ErrorCategory::Invalid, 0, "agent is closed"};
         switch (cmd.kind) {
             case IceAgentCmd::Kind::AddLocalCandidate: {
-                // RFC 8445 §4.2: a lite agent MUST NOT gather (or be given)
-                // anything but host candidates.
+                // RFC 8445 §2.5 ("Lite agents only use host candidates"): a lite
+                // agent must not be given anything but host candidates.
                 if (cfg_.lite && cmd.candidate.type != CandidateType::Host) {
                     return Error{ErrorCategory::Invalid, 0,
                                  "ICE-lite agents may only use host candidates"};
@@ -517,8 +517,9 @@ private:
 
     struct Retired;  // defined with the members; used in parameter lists below
 
-    // RFC 8445 §16.1: the tiebreaker is "a random number in [0, 2^63-1]",
-    // and §7.3.1.1 makes it security-relevant: in a role glare the larger
+    // RFC 8445 §16.1: the tiebreaker is a 64-bit unsigned integer that
+    // "contains a random number" (masked below 2^63 by this library, not by
+    // the RFC), and §7.3.1.1 makes it security-relevant: in a role glare the larger
     // tiebreaker decides who is Controlling, so a peer that can predict it
     // can force the role. Drawn from the provider's CSPRNG -- the previous
     // version read the standard library's non-cryptographic random device,
@@ -529,7 +530,7 @@ private:
         crypto_.random_bytes(byoio::core::MutByteSpan{raw.data(), raw.size()});
         std::uint64_t seed = 0;
         for (auto b : raw) seed = (seed << 8) | std::to_integer<std::uint8_t>(b);
-        return seed & 0x7FFF'FFFF'FFFF'FFFFull;  // [0, 2^63-1] per §16.1
+        return seed & 0x7FFF'FFFF'FFFF'FFFFull;  // this library's [0, 2^63-1] bound
     }
 
     static bool is_txn(const std::unordered_map<std::size_t, TxnId>& txns, std::size_t idx,

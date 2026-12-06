@@ -90,8 +90,9 @@ struct NatBoxConfig {
     // forwarded out (and almost certainly dropped as unroutable); see
     // SimNetwork::send()'s hairpin-exclusion logic for how this is applied.
     bool hairpinning = true;
-    // RFC 4787 §4.3 REQ-5 recommends >= 2 minutes; shortened freely here for
-    // fast tests that want to exercise expiry explicitly.
+    // RFC 4787 §4.3 REQ-5: a NAT's mapping timer "MUST NOT expire in less than
+    // two minutes" (unless REQ-5a applies). The simulator shortens it freely,
+    // for fast tests that want to exercise expiry explicitly.
     Duration binding_timeout{std::chrono::minutes(2)};
     std::uint64_t rng_seed = 1;
 };

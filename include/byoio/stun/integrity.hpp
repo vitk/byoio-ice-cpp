@@ -4,8 +4,9 @@
 // values depend on the final length field.  Each helper appends its attribute
 // to the buffer, patches the header length field to cover up to (and including)
 // the attribute, then computes the hash/CRC over [0, value_offset) and writes
-// the result into the value.  The length field seen by the hash is clamped to
-// 0xFFFF when the body exceeds 65535 bytes (RFC 8489 §9.2.3).
+// the result into the value.  RFC 8489 §14.5 has the hash cover the message
+// with the length field pointing past the attribute; as that field is 16 bits,
+// this library clamps it to 0xFFFF when the body exceeds 65535 bytes.
 //
 // verify_* recompute and compare against the value present in the buffer.
 #pragma once
@@ -154,7 +155,7 @@ inline result<void, Error> add_message_integrity(Bytes& msg, ByteSpan key,
         covered > 0xFFFFu ? 0xFFFFu : static_cast<std::uint16_t>(covered);
     detail::set_length(msg, len_field);
     // HMAC-SHA1 over [0, attr_start) = [0, value_off - 4): the MESSAGE-INTEGRITY
-    // attribute's own TLV header is not part of the hashed contents (RFC 5389 §15.4).
+    // attribute's own TLV header is not part of the hashed contents (RFC 8489 §14.5).
     const auto mac = crypto.hmac_sha1(key, ByteSpan{msg.data(), value_off - 4});
     std::copy(mac.begin(), mac.end(), msg.begin() + value_off);
     // Set final length to the real covered value (may be > 0xFFFF; stored truncated).

@@ -9,7 +9,7 @@
 
 namespace byoio::ice {
 
-// RFC 8445 §6.1.2.1 "Checklist State": per-pair state within a checklist.
+// RFC 8445 §6.1.2.6 "Computing Candidate Pair States": a pair's state.
 enum class CandidatePairState : std::uint8_t {
     Frozen,      // not yet eligible to be checked (§6.1.4 frozen algorithm)
     Waiting,     // eligible, not yet checked
@@ -49,7 +49,7 @@ struct CandidatePair {
 
     // RFC 8445 §6.1.2.6: the pair's foundation is the concatenation of its
     // local and remote candidates' foundations. Pairs sharing a
-    // pair-foundation are unfrozen together (§6.1.4.2) once one of them
+    // pair-foundation are unfrozen together (§7.2.5.3.3) once one of them
     // first succeeds.
     [[nodiscard]] std::string foundation() const { return local.foundation + remote.foundation; }
 

@@ -374,7 +374,7 @@ inline result<void, Error> TurnClient<CP>::reissue(Pending& p, std::string realm
     // no room left for MESSAGE-INTEGRITY. The transaction then ends, and the
     // client keeps the credentials it had -- ones that cannot be signed
     // with must not be adopted. (build_request() adds or replaces USERNAME,
-    // REALM and NONCE; per RFC 5389 §15.4 the USERNAME is the bare username
+    // REALM and NONCE; per RFC 8489 §9.2.2 the USERNAME is the bare username
     // (e.g. "alice"), not "alice:realm" -- the realm travels in REALM.)
     Credentials next = creds_;
     next.realm = std::move(realm);

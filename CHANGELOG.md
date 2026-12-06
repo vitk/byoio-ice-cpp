@@ -32,7 +32,22 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **Documentation only: citations name the section that holds the rule.**
+  The ICE module cited RFC 8445 with RFC 5245's section numbers: ICE-lite as
+  "§4.2" in eleven places (it is §2.5), the 65535 local preference as
+  §4.1.1.1, a relay candidate's base as §3, the initial pair state as
+  §6.1.4.1 (that is the triggered-check queue), PRIORITY and the role
+  attributes as §7.2.2. In `docs/conformance.md` the TURN table cited a §7.5
+  and a §6.2 that RFC 8656 does not have, and §9 "Permissions" for
+  authentication; its STUN table named RFC 5389's "15.4". Three comments put
+  words into an RFC: §16.1 asks only that a tiebreaker "contains a random
+  number" (the [0, 2^63-1] mask is this library's), §5.1.1.3 says when two
+  candidates "have the same foundation" and has no MUST, and RFC 8489 nowhere
+  states the 0xFFFF length clamp (that bound is this library's too). The
+  blank line that split the RFC 8445 conformance table is gone, and the
+  fuzz-target row lists all seven targets.
 
 ## [0.17.0] — 2026-12-06
 

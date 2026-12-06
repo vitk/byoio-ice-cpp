@@ -83,7 +83,7 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         const auto txn2 = txn_of(to_span(out2.bytes));
         CHECK(txn2 != txn);
 
-        // The re-issued Allocate must carry bare USERNAME (RFC 5389 §15.4),
+        // The re-issued Allocate must carry bare USERNAME (RFC 8489 §9.2.2),
         // REALM, NONCE, and MESSAGE-INTEGRITY.
         {
             auto r = byoio::turn::decode(to_span(out2.bytes));

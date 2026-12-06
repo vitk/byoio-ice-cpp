@@ -315,7 +315,7 @@ TEST_SUITE("IceAgent trickle ICE (RFC 8838)") {
     }
 }
 
-TEST_SUITE("IceAgent ICE-lite (RFC 8445 §4.2/§6.2/§7.3.2)") {
+TEST_SUITE("IceAgent ICE-lite (RFC 8445 §2.5/§6.2/§7.3.2)") {
     TEST_CASE("a lite agent is forced Controlled and still converges against a full peer") {
         const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 20040);
         const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 20041);
@@ -330,7 +330,7 @@ TEST_SUITE("IceAgent ICE-lite (RFC 8445 §4.2/§6.2/§7.3.2)") {
         IceAgentConfig bob_cfg;
         bob_cfg.local = {"bufrag", "bpwd"};
         bob_cfg.remote = {"aufrag", "apwd"};
-        bob_cfg.role = IceRole::Controlled;  // redundant: lite forces Controlled (§4.2);
+        bob_cfg.role = IceRole::Controlled;  // redundant: lite forces Controlled (RFC 8445 §6.2);
                                              // the bare-default case has its own test
         bob_cfg.tiebreaker = 50;
         bob_cfg.lite = true;

@@ -19,10 +19,11 @@ inline result<void, Error> IceAgent<CP>::handle_inbound_request(const IceInbound
     const InboundCheck& check = parsed.value();
 
     auto conflict = resolve_role_conflict(role_, cfg_.tiebreaker, check);
-    // RFC 8445 §4.2: a lite agent never controls, so it must not honor
-    // an instruction to switch to Controlling -- reply 487 instead (a
-    // well-behaved peer won't send ICE-CONTROLLED to a lite agent in
-    // the first place, since role is normally settled out of band).
+    // RFC 8445 §6.2: a lite agent takes the Controlling role only when
+    // its peer is lite too -- by configuration, never by a glare -- so it
+    // does not honor an instruction to switch to Controlling: reply 487
+    // instead (a well-behaved peer won't send ICE-CONTROLLED to a lite agent
+    // in the first place, since role is normally settled out of band).
     if (cfg_.lite && conflict == RoleConflictOutcome::SwitchToControlling) {
         conflict = RoleConflictOutcome::Reply487;
     }
@@ -50,7 +51,7 @@ inline result<void, Error> IceAgent<CP>::handle_inbound_request(const IceInbound
     // request". A request without one, from a source that is not a remote
     // candidate, would teach a candidate of priority 0: it is refused with
     // 400 and nothing is learned. From a known remote candidate there is
-    // nothing to learn, and the request is simply answered. (§7.2.2 has the
+    // nothing to learn, and the request is simply answered. (§7.1.1 has the
     // sender include PRIORITY, so a compliant peer never sends this;
     // libwebrtc answers 400 here too.)
     const bool known_source = std::any_of(remote_candidates_.begin(), remote_candidates_.end(),

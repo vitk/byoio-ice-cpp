@@ -12,8 +12,8 @@ unit/integration tests; gaps are noted explicitly.
 | Message-type encode/decode (method × class, App. A parity) | §5 | covered | M1 |
 | MAPPED-ADDRESS / XOR-MAPPED-ADDRESS (v4 + v6) | §14.1–14.2 | covered | M1 |
 | USERNAME, REALM, NONCE, SOFTWARE, ALTERNATE-SERVER, ALTERNATE-DOMAIN | §14 | covered | M1 |
-| ERROR-CODE (300/400/401/420/438/500/508), UNKNOWN-ATTRIBUTES; ERROR-CODE range-validated (class 3-6, number 0-99 on decode; 300-699 on encode) | §14.8–14.10 | covered | M1 |
-| MESSAGE-INTEGRITY (HMAC-SHA1), length-clamp subtlety | §9.2.3/15.4 | covered | M1 |
+| ERROR-CODE (300/400/401/420/438/500/508), UNKNOWN-ATTRIBUTES; ERROR-CODE range-validated (class 3-6, number 0-99 on decode; 300-699 on encode) | §14.8, §14.13 | covered | M1 |
+| MESSAGE-INTEGRITY (HMAC-SHA1), length-clamp subtlety | §9.2.3/§14.5 | covered | M1 |
 | MESSAGE-INTEGRITY-SHA256 (16..32 B, multiple of 4), FINGERPRINT (CRC-32 ⊕ 0x5354554E) | §14.5–14.7 | covered | M1 |
 | USERHASH, PASSWORD-ALGORITHMS, PASSWORD-ALGORITHM | §14.3–14.12 | covered | M1 |
 | Short-term credentials (key = password) | §9.1.1 | covered | M1 |
@@ -41,22 +41,22 @@ unit/integration tests; gaps are noted explicitly.
 | CHANNEL-NUMBER, LIFETIME, XOR-PEER-ADDRESS, DATA, XOR-RELAYED-ADDRESS | §18 | covered | M2.5 |
 | REQUESTED-TRANSPORT, REQUESTED-ADDRESS-FAMILY, EVEN-PORT, DONT-FRAGMENT, RESERVATION-TOKEN | §18 | covered | M2.5 |
 | CONNECTION-ID (RFC 6062), ADDITIONAL-ADDRESS-FAMILY, ADDRESS-ERROR-CODE, ICMP | §18 | covered | M2.5 |
-| ChannelData framing (0x4000–0x4FFF, 4-byte header, 4-byte padding); five-minute rebinding quarantine after a channel binding expires (same number→different peer and vice versa rejected; exact re-pair = refresh) | §12/§12.4 | covered | M2.5 |
+| ChannelData framing (0x4000–0x4FFF, 4-byte header, 4-byte padding); five-minute rebinding quarantine after a channel binding expires (same number→different peer and vice versa rejected; exact re-pair = refresh) | §12.2/§12.4 | covered | M2.5 |
 | TurnClient: Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data; method-aware terminal recovery (failed Allocate → Idle, failed/timed-out Delete → Allocated, reliable integrity failure → Idle) | §7–§12 | covered | M3 |
 | Client treats 437 as allocation-gone: delete answered by 437 succeeds (§8.3); other requests close the allocation; terminal Allocate errors return to Idle | §5/§8.2/§8.3 | covered | — |
-| Long-term auth retry on 401/438; 300 Try Alternate | §9 | partial: challenge retries bounded; 401 requires credential change, 438 preserves realm; 300 restores reusable Allocate state; automatic alternate-server retry remains absent | M3 |
+| Long-term auth retry on 401/438; 300 Try Alternate | §5/§7.4 | partial: challenge retries bounded; 401 requires credential change, 438 preserves realm; 300 restores reusable Allocate state; automatic alternate-server retry remains absent | M3 |
 | Permission (300s) / channel (600s) / allocation refresh+expiry timers | §8/§9/§12 | covered on client and server; client emits resource-expiry events and rejects expired ChannelData | M3 |
 | Send indications omit integrity; present zero-length DATA relays an empty UDP datagram | §11.1/§11.2 | covered | — |
 | Data indication vs ChannelData receive; prefer channels after bind | §11–§12 | covered | M3 |
-| TurnServerAgent: relay-action model (ServerAction/ServerEvent); per-instance injectable clock | §7.5 | covered | M4 |
+| TurnServerAgent: relay-action model (ServerAction/ServerEvent); per-instance injectable clock | §7.2/§8.2/§10.2/§11.2/§12.2/§12.6 | covered | M4 |
 | Allocate deferred until relay socket bound (RelaySocketBound — operation-token correlation is mandatory; untokenized callbacks rejected); deferred responses echo FINGERPRINT when the request used it; overlapping tuple requests rejected, pending binds count toward quota | §7 | covered | M4 |
 | Response cache and in-flight suppression isolated by source and transaction ID | RFC 8489 §6.3.1 | covered | M4 |
 | CreatePermission installs a permission for every XOR-PEER-ADDRESS in the request; any family mismatch rejects the whole request with 443 | §10.2 | covered | — |
-| Pending Allocate whose relay bind never reports back expires with 508 after one retransmission window instead of 437-locking the 5-tuple | §6.2 | covered | — |
+| Pending Allocate whose relay bind never reports back expires with 508 after one retransmission window instead of 437-locking the 5-tuple | §6/§7.2 | covered | — |
 | Error codes 401/437/440/441/442/443/486/508 | §19 | covered | M4 |
 | Allocate required transport/attribute combinations; ChannelBind conflicts; Refresh address-family validation | §7.2/§8.2/§12.2 | covered | — |
 | Allocate/Refresh lifetime floor and maximum; zero Refresh deletes allocation | §7.2/§8.2 | covered | — |
-| Allocation quota (per *authenticated* username per §7.2 step 10's SHOULD; anonymous mode — no credential policy — shares one bucket, since an unverified USERNAME must not mint buckets; plus a global capacity limit as defense in depth); 437 Allocation Mismatch (5-tuple reuse) | §3.2.3/§7.2 | covered | M4 |
+| Allocation quota (per *authenticated* username per §7.2 step 10's SHOULD; anonymous mode — no credential policy — shares one bucket, since an unverified USERNAME must not mint buckets; plus a global capacity limit as defense in depth); 437 Allocation Mismatch (5-tuple reuse) | §6/§7.2 | covered | M4 |
 | Allocation username continuity; another authenticated user receives 441 without modifying allocation state | §5 | covered | M4 |
 | Peer→client relay: permission-gated first (§11.3), then ChannelData when bound, else Data indication | §11/§12 | covered | M4 |
 | ICMP error relay (Data indication + ICMP attr) | §11/§18.13 | covered | M4 |
@@ -67,7 +67,7 @@ unit/integration tests; gaps are noted explicitly.
 | 403 Forbidden (access control / allocation rejection) | §19 | partial: client surfaces a received 403 (with REASON-PHRASE) as an Error event; server has no policy mechanism to generate it | — |
 | Source-bound nonce validation / one-hour expiry (438 generation and renewal) | RFC 8489 §9.2.4 / RFC 8656 §5 | covered for legacy opaque nonces; RFC 8489 password-algorithm negotiation is not advertised | — |
 | IPv4↔IPv6 packet translation | §13 | not covered | — |
-| Dual-address-family allocations (ADDITIONAL-ADDRESS-FAMILY) | §3.2.2 | not supported: invalid combinations rejected with 400; otherwise 508 | — |
+| Dual-address-family allocations (ADDITIONAL-ADDRESS-FAMILY) | §7.1/§18.11 | not supported: invalid combinations rejected with 400; otherwise 508 | — |
 | TURN client/server traffic over TCP/TLS with UDP allocations | §3.1/§12.6; RFC 8489 §6.2.2 | covered in netsim and optional Boost.Asio real-socket/coturn tests: reliable deadlines, incremental framing, TLS 1.2/1.3, UDP relay lifecycle; no production TCP driver or TCP NAT model | stream tests |
 | RFC 6062 TCP allocations (Connect/ConnectionBind/ConnectionAttempt) | — | codec parses; state machine not covered | — |
 
@@ -98,12 +98,12 @@ unit/integration tests; gaps are noted explicitly.
 | Pruning redundant pairs (per-component shared local base + remote candidate, via the shared form_pairs/prune_pairs/cap_pairs pipeline IceAgent also uses) | §6.1.2.4 | covered | M6 |
 | Redundant srflx candidates (mapping == base) eliminated at gather | §5.1.3 | covered | — |
 | PRIORITY, USE-CANDIDATE, ICE-CONTROLLED, ICE-CONTROLLING STUN attributes | §7.1.1–§7.1.3 | covered | M7 |
-| 487 Role Conflict error code | §19 | covered (via generic ERROR-CODE) | M7 |
-| Tiebreaker: random [0, 2^63-1] when left at the 0 default; explicit config wins | §16.1 | covered | — |
-| Connectivity-check request/response building + parsing, short-term credentials (`peer-ufrag:local-ufrag`), FINGERPRINT sent and **verified on receipt** in both directions (mandatory per §7.2.4/§7.3; absent/corrupt → drop) | §7.1.2/§7.2.2/§7.2.4/§7.3 | covered | M7/M11d |
+| 487 Role Conflict error code | §16.2 | covered (via generic ERROR-CODE) | M7 |
+| Tiebreaker: drawn at random when left at the 0 default (masked to [0, 2^63-1] by this library; the RFC asks only for "a random number"); explicit config wins | §16.1 | covered | — |
+| Connectivity-check request/response building + parsing, short-term credentials (`peer-ufrag:local-ufrag`), FINGERPRINT sent and **verified on receipt** in both directions (mandatory per §7.2.4/§7.3; absent/corrupt → drop) | §7.1/§7.2.2/§7.2.4/§7.3 | covered | M7/M11d |
 | Non-symmetric transport address discard (remote *and* local address, on active, consent and retired transactions) | §7.2.5.2.1 | covered | M7 |
 | `CheckClientTransaction`: per-pair check with retransmission (reuses `RetxPolicy`/`RetxState`) | §7.2 | covered | M7 |
-| Checklist initial state computation (frozen algorithm, foundation grouping) | §6.1.4.1 | covered | M8 |
+| Checklist initial state computation (frozen algorithm, foundation grouping) | §6.1.2.6 | covered | M8 |
 | Ordinary check selection (Waiting-first, then per-foundation unfreezing: a foundation's next Frozen pair only once no pair of that foundation is Waiting/In-Progress) + triggered-check queue | §6.1.4.2/§7.2.5.4 | covered | M8 |
 | Success-triggered unfreezing of same-foundation pairs | §7.2.5.3.3 | covered (within one checklist; cross-checklist propagation is the caller's job — see `unfreeze_foundation()`) | M8 |
 | `IceAgent`: Ta pacing, per-pair check dispatch | §6.1.4.2/§14.2 | covered | M8 |
@@ -114,11 +114,10 @@ unit/integration tests; gaps are noted explicitly.
 | Updating nominated flag on the controlled side | §7.3.1.5 | covered | M8 |
 | Concluding ICE / updating states (abandon non-nominated Waiting/Frozen pairs) | §8.1.2 | covered | M8 |
 | Checklist state (Running/Completed/Failed) | §6.1.2.1/§8 | covered | M8 |
-| Multi-stream sessions (multiple checklists, cross-checklist foundation coordination) | §6.1.4.1 | not covered: one `IceAgent` runs exactly one checklist; running multiple streams means running multiple `IceAgent`s and manually propagating `unfreeze_foundation()` | — |
-| ICE-lite mode: `lite` forces the Controlled role regardless of the configured default; host-only candidates, no generated checks (§2.5), accepted USE-CANDIDATE constructs the valid nominated pair directly (§7.3.2). Requires `IceAgentConfig::lite` | §4.2/§2.5/§6.2/§7.3.2 | covered | M10 |
-| ICE-lite: reply 487 instead of switching to Controlling on a role-conflict instruction | §4.2 (defensive) | covered | M10 |
+| Multi-stream sessions (multiple checklists, cross-checklist foundation coordination) | §6.1.2.6/§7.2.5.3.3 | not covered: one `IceAgent` runs exactly one checklist; running multiple streams means running multiple `IceAgent`s and manually propagating `unfreeze_foundation()` | — |
+| ICE-lite mode: `lite` forces the Controlled role regardless of the configured default; host-only candidates, no generated checks (§2.5), accepted USE-CANDIDATE constructs the valid nominated pair directly (§7.3.2). Requires `IceAgentConfig::lite` | §2.5/§6.2/§7.3.2 | covered | M10 |
+| ICE-lite: reply 487 instead of switching to Controlling on a role-conflict instruction | §6.2 (defensive) | covered | M10 |
 | Both-lite: each side selects from the candidate exchange at Start and concludes with no STUN exchanged. `peer_is_lite` must be set on BOTH peers. With one pair per component both roles complete (the selection is identical; nothing to reconcile). Trickle is rejected (candidates after Start would never re-select). Multi-pair completion is partial: only the Controlling side self-selects -- §8.2's updated candidate exchange to the Controlled side is not implemented | §6.2/§8.2 | partial | — |
-
 | ICE restart (fresh ufrag/pwd, full state reset) | §9 | covered via `restart_ice()`, opt-in call; simplified vs. the RFC's "run old and new checklists side by side" model -- the caller keeps using the last known selected pair until a new one is nominated | M10 |
 | mDNS-obfuscated host candidates | `draft-ietf-mmusic-mdns-ice-candidates-03` (an Internet-Draft that expired without becoming an RFC; RFC 8828 is often cited for this and defines no mechanism) | covered: `CandidateGatherer`'s `mdns` opt-in assigns a random `<uuid>.local` name (a version 4 UUID string, §3.1.1 step 3) per host candidate and emits a `RegisterMdnsName` request for the adapter; `parse_candidate_attribute()`'s `allow_mdns` parameter accepts an unresolved `.local` remote candidate (resolving it is the application's job, via an `MdnsResolver`) | M11c |
 | Candidate gathering: host (`InterfaceEnumerator`), server-reflexive (`StunClientTransaction`), relay (`TurnClient`) composed by a new `CandidateGatherer` | §5.1.1 (Full ICE) | covered: `CandidateGatherer` is decoupled from `IceAgent` -- the application drains `GatheredCandidate`s and feeds them into `add_local_candidate()`/`local_candidates_done()` itself, pairing naturally with a trickle-enabled agent | M11a/M11b |
@@ -151,7 +150,7 @@ unit/integration tests; gaps are noted explicitly.
 | Late response after expiry does not re-establish consent | §5.1 | covered: `ConsentLost` latches per component | M10 |
 | ICE-lite agents only answer, never generate consent checks | §1 | covered (consent is skipped whenever `lite` is set) | M10 |
 | DiffServ treatment for consent traffic | §6 | not covered: this library doesn't set DSCP/traffic-class bits on outbound datagrams | — |
-| ICE restart interaction | §15 | covered: `restart_ice()` resets all consent state (in-flight checks closed, timers, latched `ConsentLost`) along with the rest of the session | M10 |
+| ICE restart interaction | §5.1 | covered: `restart_ice()` resets all consent state (in-flight checks closed, timers, latched `ConsentLost`) along with the rest of the session | M10 |
 
 ## RFC 8839 §5.1 — SDP "candidate" attribute
 
@@ -228,7 +227,7 @@ test case for the full derivation and a machine-checked demonstration.
 **Relay candidate bases and adapter routing.**
 
 - A gathered Relay candidate now has `base == address`, as required by
-  RFC 8445 §3. Host and relay pairs therefore remain distinct during
+  RFC 8445 §4 ("Base"). Host and relay pairs therefore remain distinct during
   checklist pruning. A gatherer-to-agent regression verifies that both survive.
 - `IceOutboundDatagram::local` identifies the relay address for a relay pair.
   An adapter must map that address to the appropriate TURN allocation and send
@@ -279,7 +278,7 @@ test case for the full derivation and a machine-checked demonstration.
 
 | Feature | Status |
 | --- | --- |
-| libFuzzer targets: stun_decode, turn_decode, channel_data | covered |
+| libFuzzer targets: stun_decode, turn_decode, channel_data, turn_stream, stun_client_stateful, ice_agent_stateful, turn_server_stateful (7) | covered |
 | AddressSanitizer + UndefinedBehaviorSanitizer build (`-DBYOIO_SANITIZERS=ON`) | covered |
 | clang-tidy config + clean run | covered |
 | Code coverage instrumentation + report (`-DBYOIO_COVERAGE=ON`, `byoio-coverage` target) | covered |

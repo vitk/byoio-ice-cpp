@@ -99,7 +99,7 @@ enum class ChecklistState : std::uint8_t { Running, Completed, Failed };
 // together decide which pair IceAgent should check next.
 //
 // RFC 8445 groups pairs by foundation *across all of a session's
-// checklists* both when computing initial states (§6.1.4.1) and when
+// checklists* both when computing initial states (§6.1.2.6) and when
 // unfreezing after a success (§7.2.5.3.3). This class only coordinates
 // within its own pairs; a caller running more than one checklist (multiple
 // media streams) is responsible for calling unfreeze_foundation() on every
@@ -107,7 +107,7 @@ enum class ChecklistState : std::uint8_t { Running, Completed, Failed };
 class Checklist {
 public:
     // Take ownership of already formed+pruned pairs (see form_pairs() /
-    // prune_pairs()) and run the RFC 8445 §6.1.4.1 initial state
+    // prune_pairs()) and run the RFC 8445 §6.1.2.6 initial state
     // computation: pairs are sorted by priority (descending, for ordinary
     // check selection), all start Frozen, then for each group of pairs
     // sharing a foundation, the pair with the lowest component ID (highest
@@ -168,7 +168,7 @@ public:
         triggered_.push_back(index);
     }
 
-    // RFC 8445 §6.1.4.2 "Performing Ordinary Checks": the next pair to send
+    // RFC 8445 §6.1.4.2 "Performing Connectivity Checks": the next pair to send
     // a check on -- the front of the triggered-check queue if non-empty,
     // else the highest-priority Waiting pair, else the highest-priority
     // Frozen pair (unfrozen on the spot). Returns std::nullopt once nothing

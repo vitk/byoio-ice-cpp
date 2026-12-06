@@ -278,7 +278,7 @@ inline void IceAgent<CP>::on_nominated(std::uint16_t component, std::size_t idx,
         return;  // already selected: no re-emission, no consent reset
     }
     const CandidatePair& p = checklist_.pair(idx);
-    // RFC 8445 §8.1.2 "Updating States": pairs of the same component
+    // RFC 8445 §8.1.2 "Updating Checklist and ICE States": pairs of the same component
     // that never got a chance to run no longer matter once one is
     // selected. In-flight (InProgress) checks are left to finish on
     // their own; their outcome is simply ignored for scheduling.

@@ -269,8 +269,9 @@ private:
         m.method = kMethodBinding;
         m.txn_id = txn_id_ = random_txn_id(crypto_);
         if (cmd_.username && !probe) {
-            // RFC 5389 §15.4: USERNAME is the bare username; the realm is
-            // carried separately in REALM (learned from the 401 challenge).
+            // RFC 8489 §9.2.2 takes the key's username "as taken from the
+            // USERNAME attribute": USERNAME is the bare username, and the realm
+            // is carried separately in REALM (learned from the 401 challenge).
             AttrValue av{TextAttr{*cmd_.username}};
             m.attrs.push_back({kAttrUsername, std::move(av)});
         }

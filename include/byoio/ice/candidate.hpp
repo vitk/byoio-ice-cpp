@@ -33,7 +33,7 @@ enum class CandidateType : std::uint8_t {
     Relay,            // allocated on a TURN server
 };
 
-// RFC 8445 §5.1.2.1 RECOMMENDED type preferences (range 0-126; higher wins
+// RFC 8445 §5.1.2.2 RECOMMENDED type preferences (range 0-126; higher wins
 // when candidates of different types are compared).
 [[nodiscard]] constexpr std::uint32_t type_preference(CandidateType t) noexcept {
     switch (t) {
@@ -58,9 +58,9 @@ inline constexpr std::uint16_t kComponentRtcp = 2;
 //   priority = (2^24)*(type preference) + (2^8)*(local preference)
 //              + (2^0)*(256 - component ID)
 // `local_preference` (0-65535) breaks ties among same-type candidates (e.g.
-// multihomed interfaces, or IPv6-over-IPv4 ordering per RFC 8421 §4); the
-// RECOMMENDED default is 65535 when there is only one candidate of a given
-// type. `component_id` is expected to be in [1, 256].
+// multihomed interfaces, or IPv6-over-IPv4 ordering per RFC 8421 §4). RFC 8445
+// §5.1.2.2: "When there is only a single IP address, this value SHOULD be set
+// to 65535." `component_id` is expected to be in [1, 256].
 [[nodiscard]] constexpr std::uint32_t compute_priority(CandidateType type,
                                                        std::uint16_t local_preference,
                                                        std::uint16_t component_id) noexcept {
@@ -103,13 +103,13 @@ struct Candidate {
 
 // ---- Foundations (RFC 8445 §5.1.1.3) ----
 //
-// "Two candidates MUST have the same foundation ID when all of the following
-// are true: they are of the same type, their bases have the same IP address,
-// [for reflexive/relayed candidates] the STUN/TURN servers used to obtain
-// them have the same IP address, and they were obtained using the same
-// transport protocol." (This project only gathers UDP candidates, so
-// protocol is not part of the key below; add it if TCP candidates are ever
-// supported.)
+// "Two candidates have the same foundation when all of the following are
+// true: [...] They have the same type [...]. Their bases have the same IP
+// address (the ports can be different). For reflexive and relayed
+// candidates, the STUN or TURN servers used to obtain them have the same IP
+// address [...]. They were obtained using the same transport protocol (TCP,
+// UDP)." (This project only gathers UDP candidates, so protocol is not part
+// of the key below; add it if TCP candidates are ever supported.)
 //
 // FoundationTable hands out a stable foundation string for each unique
 // (type, base, server) key seen so far during gathering, so equivalent

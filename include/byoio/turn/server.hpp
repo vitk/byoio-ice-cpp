@@ -438,9 +438,10 @@ private:
     // reaches the application. Declared noexcept it terminated the process.
     TxnId new_txn() {
         // Transaction ids for server-originated Data indications: random per
-        // RFC 8489 §6.2.2 ("SHOULD be cryptographically secure... uniform"),
-        // not the old predictable 1,2,3... sequence (harmless functionally,
-        // but trivially distinguishable and never colliding-proof).
+        // RFC 8489 §5 ("MUST be uniformly and randomly chosen ... and MUST be
+        // cryptographically random"), not the old predictable 1,2,3... sequence
+        // (harmless functionally, but trivially distinguishable and never
+        // colliding-proof).
         return byoio::stun::random_txn_id(crypto_);
     }
 

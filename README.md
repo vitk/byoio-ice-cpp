@@ -50,7 +50,7 @@ duplicating it.
     peer-reflexive candidate learning, role-conflict detection/repair, and regular
     nomination + concluding ICE
   - Trickle ICE (RFC 8838) and SDP candidate-attribute strings (RFC 8839 §5.1)
-  - ICE-lite mode (RFC 8445 §4.2); consent freshness (RFC 7675); ICE restart (RFC 8445 §9)
+  - ICE-lite mode (RFC 8445 §2.5); consent freshness (RFC 7675); ICE restart (RFC 8445 §9)
   - `CandidateGatherer` -- host (adapter-supplied interface list), server-reflexive
     (`StunClientTransaction`), and relay (`TurnClient`) candidate gathering, decoupled
     from `IceAgent` and pairing naturally with a trickle-enabled agent
@@ -203,7 +203,7 @@ the sans-IO design principle this library follows). The namespaces mirror the de
 | 7064 | STUN URI | `stun:`/`stuns:` parsing (default ports 3478/5349, IPv4/bracketed IPv6) + sans-IO `StunDiscovery`/`DnsResolver` |
 | 5769 | STUN Test Vectors | conformance (RFC 5769 vectors decoded + verified byte-exact) |
 | 6062 | TURN TCP allocations | parsed by the codec; client/server flow not implemented |
-| 8445 | Interactive Connectivity Establishment (ICE) | core algorithms + orchestration + gathering (M6-M11):<br/>• candidate model/priority/foundation, pairing/pruning<br/>• `Checklist` frozen/triggered-check scheduling<br/>• connectivity checks (client+server), role conflict, peer-reflexive learning<br/>• regular nomination (§8.1.1, the only nomination procedure RFC 8445 defines), concluding ICE<br/>• ICE-lite (§4.2/§2.5/§6.2/§7.3.2), ICE restart (§9)<br/>• `CandidateGatherer` (host/srflx/relay, §5.1.1)<br/>Not yet: multi-stream sessions (one `IceAgent` per checklist today). "Aggressive nomination" is deliberately *not* a gap: RFC 8445 §8.1.1 deprecates it as legacy RFC 5245 behavior ("there is no longer a need" for it) and forbids nominating more than one pair per component outside an ICE restart |
+| 8445 | Interactive Connectivity Establishment (ICE) | core algorithms + orchestration + gathering (M6-M11):<br/>• candidate model/priority/foundation, pairing/pruning<br/>• `Checklist` frozen/triggered-check scheduling<br/>• connectivity checks (client+server), role conflict, peer-reflexive learning<br/>• regular nomination (§8.1.1, the only nomination procedure RFC 8445 defines), concluding ICE<br/>• ICE-lite (§2.5/§6.2/§7.3.2), ICE restart (§9)<br/>• `CandidateGatherer` (host/srflx/relay, §5.1.1)<br/>Not yet: multi-stream sessions (one `IceAgent` per checklist today). "Aggressive nomination" is deliberately *not* a gap: RFC 8445 §8.1.1 deprecates it as legacy RFC 5245 behavior ("there is no longer a need" for it) and forbids nominating more than one pair per component outside an ICE restart |
 | 8838 | Trickle ICE | `IceAgent` supports post-`Start()` incremental candidate addition + pairing/pruning and local/remote end-of-candidates signaling (M9b), opt-in via `IceAgentConfig::trickle`; `CandidateGatherer` is a natural trickle producer |
 | 8839 | SDP Offer/Answer for ICE | `parse_candidate_attribute()`/`format_candidate_attribute()` for the `a=candidate:...` line grammar (§5.1, M9a), with opt-in mDNS `.local` name support (mDNS candidates draft, M11c); no SDP document parsing |
 | 7675 | STUN Usage for Consent Freshness | `IceAgent` sends periodic post-completion Binding checks per component and reports `ConsentLost` after 30s (configurable) without a valid response, opt-in via `IceAgentConfig::consent` |
@@ -235,7 +235,7 @@ A per-feature checklist with covered/partial/gap status lives in
   `check.hpp` (connectivity-check message building/parsing + role-conflict resolution),
   `check_transaction.hpp` (`CheckClientTransaction`, per-pair check with
   retransmission), `agent.hpp` (`IceAgent`, the orchestration layer: trickle
-  (RFC 8838), ICE-lite (§4.2), consent freshness (RFC 7675), and ICE restart (§9);
+  (RFC 8838), ICE-lite (§2.5), consent freshness (RFC 7675), and ICE restart (§9);
   the definitions of its larger private members are in `ice/detail/agent_*.hpp`),
   `gather.hpp` (`CandidateGatherer`: host/srflx/relay candidate gathering,
   `InterfaceEnumerator` adapter concept, mDNS candidates draft opt-in), `mdns.hpp`
@@ -776,8 +776,8 @@ is the committed, curated list of RFCs this project cares about.
 
 - **MESSAGE-INTEGRITY** (HMAC-SHA1) and **FINGERPRINT** (CRC-32 ⊕ `0x5354554E`) are
   computed over `[0, attr_start)` excluding the attribute's own TLV header, with the
-  message length field patched to point to the end of the attribute and clamped to
-  `0xFFFF` (RFC 8489 §9.2.3).
+  message length field patched to point to the end of the attribute (RFC 8489
+  §14.5) and clamped to `0xFFFF`, this library's own bound on a 16-bit field.
 - **MESSAGE-INTEGRITY-SHA256** uses the body-length (excluding the 20-byte header)
   convention, confirmed against the erratum-corrected RFC 8489 B.1 vector.
 - **PASSWORD-ALGORITHM** value is 4 bytes (algorithm + reserved) per RFC 8489 §14.12 — a
@@ -813,7 +813,7 @@ is the committed, curated list of RFCs this project cares about.
   (not a smarter STUN-only trick) is the standard fix.
 - **Routing ICE checks through a TURN relay candidate needs adapter bridging —
   `byoio::ice::RelayBridge` ([relay_bridge.hpp](include/byoio/ice/relay_bridge.hpp))
-  ships it.** A gathered Relay candidate has `base == address` (RFC 8445 §3; see
+  ships it.** A gathered Relay candidate has `base == address` (RFC 8445 §4, "Base"; see
   [docs/conformance.md](docs/conformance.md)'s "Relay candidate bases and adapter
   routing"). `IceOutboundDatagram::local` carries the relay address for a relay pair,
   so a generic adapter that sends every datagram as a plain `sendto()` from the
@@ -846,7 +846,7 @@ is the committed, curated list of RFCs this project cares about.
 - **M7** ICE STUN attributes (PRIORITY/USE-CANDIDATE/ICE-CONTROL(LED|LING)) + connectivity-check messages + `CheckClientTransaction` + role-conflict resolution (RFC 8445 §7) — done
 - **M8** `IceAgent` orchestration — `Checklist` frozen/triggered-check scheduling, Ta pacing, peer-reflexive learning, role conflict, regular nomination + concluding ICE (RFC 8445 §6.1.4/§7/§8) — done
 - **M9** trickle ICE (RFC 8838) + SDP candidate-attribute string parse/format (RFC 8839 §5.1) — done
-- **M10** consent freshness (RFC 7675) + ICE restart (RFC 8445 §9) + ICE-lite mode (§4.2) — done
+- **M10** consent freshness (RFC 7675) + ICE restart (RFC 8445 §9) + ICE-lite mode (§2.5) — done
 - **M11a** `CandidateGatherer` host candidates from an adapter-supplied interface list (RFC 8445 §5.1.1) — done
 - **M11b** `CandidateGatherer` server-reflexive (`StunClientTransaction`) + relay (`TurnClient`) candidates + `ice_echo` loopback example — done
 - **M11c** mDNS-obfuscated host candidates (mDNS candidates draft; `MdnsRegistrar`/`MdnsResolver`, `CandidateGatherer::mdns`, SDP `.local` support) — done

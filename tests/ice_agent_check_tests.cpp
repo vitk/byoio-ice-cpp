@@ -861,7 +861,7 @@ std::optional<std::uint16_t> error_code_of(const StunMessage& m) {
 // "from the value of the PRIORITY attribute in the Binding request". A
 // request without one, from a source that is not a remote candidate, used to
 // teach a candidate of priority 0. It is now refused with 400 and nothing is
-// learned. (libwebrtc answers 400 here too. §7.2.2 binds the sender to
+// learned. (libwebrtc answers 400 here too. §7.1.1 binds the sender to
 // include PRIORITY, so a compliant peer never sends this.)
 TEST_CASE(
     "a check without PRIORITY from an unknown source is answered with 400 and teaches nothing") {
@@ -916,7 +916,7 @@ TEST_CASE("a check without PRIORITY from a known remote candidate is still answe
 }
 
 // RFC 8445 §7.3.1.1 has the agent "examine the Binding request for either
-// the ICE-CONTROLLING or ICE-CONTROLLED attribute", and §7.2.2 has the
+// the ICE-CONTROLLING or ICE-CONTROLLED attribute", and §7.1.3 has the
 // sender include one. What a receiver does when neither is there is not
 // specified. This agent keeps answering the request: only a role conflict
 // can be acted on, and none is signalled. Pinned so that a change is a

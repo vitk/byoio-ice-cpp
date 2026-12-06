@@ -144,7 +144,7 @@ the application can hand over whatever signaling delivers without having to
 filter. Peer-reflexive candidates learned from connectivity checks do not
 arrive this way and are unaffected. `restart_ice()` reopens both sides.
 
-### ICE-lite (RFC 8445 §4.2/§2.5/§6.2/§7.3.2)
+### ICE-lite (RFC 8445 §2.5/§6.2/§7.3.2)
 
 When `lite = true`, the agent is forced to the `Controlled` role (a lite
 agent controls only when the peer is also lite) and generates no
@@ -300,7 +300,7 @@ PRIORITY from such a source is answered with 400 and teaches nothing;
 from a known remote candidate it is answered normally, since there is
 nothing to learn. `InboundCheck::has_priority` says whether there was
 one. The role attribute is treated more leniently: §7.3.1.1 has the agent
-examine the request for ICE-CONTROLLING or ICE-CONTROLLED and §7.2.2 has
+examine the request for ICE-CONTROLLING or ICE-CONTROLLED and §7.1.3 has
 the sender include one, but a receiver's reaction to neither is not
 specified, so the request is still answered.
 Succeeded checklist slots serve as this implementation's integrated valid list;

@@ -43,7 +43,7 @@ public:
     RelayBridge() = default;
 
     // `relay` is the relay candidate's address *and* base (gathered relay
-    // candidates have base == address per RFC 8445 §3; see gather.hpp).
+    // candidates have base == address, per RFC 8445 §4; see gather.hpp).
     explicit RelayBridge(TransportAddress relay) : relay_(relay) {}
 
     // Classify one agent outbound datagram. Direct datagrams (host/srflx

@@ -42,7 +42,7 @@ CandidatePair make_test_pair(std::string local_foundation, std::string remote_fo
 
 }  // namespace
 
-TEST_SUITE("Checklist initial state computation (RFC 8445 §6.1.4.1)") {
+TEST_SUITE("Checklist initial state computation (RFC 8445 §6.1.2.6)") {
     TEST_CASE("exactly one pair per foundation starts Waiting, the rest Frozen") {
         Checklist cl;
         std::vector<CandidatePair> pairs;

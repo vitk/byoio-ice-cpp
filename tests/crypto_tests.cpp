@@ -445,7 +445,7 @@ TEST_SUITE("protocol randomness is routed through the provider") {
         }
         REQUIRE(seen.has_value());
         CHECK(*seen == kExpected);
-        CHECK(*seen <= 0x7FFF'FFFF'FFFF'FFFFull);  // the §16.1 range
+        CHECK(*seen <= 0x7FFF'FFFF'FFFF'FFFFull);  // IceAgent's own bound, not an RFC one
     }
 
     TEST_CASE("the server nonce secret is ONE 32-byte draw from the provider") {

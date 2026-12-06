@@ -89,8 +89,9 @@ concept InterfaceEnumerator = requires(R& r) {
     return ip != nullptr && ip->octets[0] == 0xfe && (ip->octets[1] & 0xc0) == 0x80;  // fe80::/10
 }
 
-// RFC 8445 §4.1.1.1: 65535 is the RECOMMENDED local preference when there is
-// only one interface/candidate of a given type -- the common gathering case.
+// RFC 8445 §5.1.2.2: "When there is only a single IP address, this value
+// SHOULD be set to 65535" -- the local preference for the common case of one
+// candidate of a given type.
 inline constexpr std::uint16_t kDefaultLocalPreference = 65535;
 
 // ---- Gatherer configuration ----
@@ -480,7 +481,7 @@ private:
                 Candidate c;
                 c.type = CandidateType::Relay;
                 c.address = ev->relayed;
-                // RFC 8445 §3: a relay candidate is its own base. Keep the
+                // RFC 8445 §4 ("Base"): a relay candidate is its own base. Keep the
                 // physical TURN transport in the gatherer's interface key.
                 c.base = c.address;
                 c.related_address = ev->srflx;
