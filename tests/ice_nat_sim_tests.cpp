@@ -2,8 +2,8 @@
 // completely unmodified, driven end to end over byoio::netsim's simulated
 // NAT topologies. Where M12c proved the STUN/TURN *building blocks* produce
 // correct results under NAT, this file proves the full ICE state machine
-// converges (or correctly fails to converge) across the RFC 8445 scenario
-// matrix the M12 plan calls for.
+// converges (or correctly fails to converge) across a matrix of NAT-traversal
+// scenarios.
 //
 // ---- Harness shape ----
 // `Peer` bundles one SimSocket + CandidateGatherer + IceAgent, mirroring
@@ -15,27 +15,20 @@
 // demux a real multiplexing adapter would need once gathering keeps a TURN
 // allocation alive in the background while ICE checks run.
 //
-// ---- The one thing CandidateGatherer's relay candidate can't do here ----
-// gather.hpp deliberately keeps CandidateGatherer and IceAgent decoupled
-// (see its file comment) and sets a gathered Relay candidate's `base` to
-// the *physical gathering interface*, not the relayed address itself. That
-// matches RFC 8445 for the gathering/signaling side of things, but it means
-// an adapter that just does `sock.sendto(out.to, ...)` for every
-// IceOutboundDatagram -- as this file's `Peer` does, and as any adapter
-// driven purely by `local == physical socket` would -- cannot tell "this
-// check's local candidate is a Relay, route it through the TURN
-// allocation's Send/ChannelData instead of a raw UDP send" from the
-// IceOutboundDatagram alone. Routing it as a raw send would silently
-// degrade to a plain (and, under symmetric NAT, broken) direct send,
-// defeating the entire point of a relay candidate. Rather than paper over
-// that with a netsim-side hack, the relay scenarios below use a dedicated
-// `RelayPeer` that drives its own standalone TurnClient alongside IceAgent
-// and manually bridges IceAgent's outbound/inbound datagrams through
-// TurnClient::SendTo()/DataFromPeer -- i.e. does, by hand, exactly what a
-// real relay-aware adapter must do, with the relay candidate's `base` set
-// to the relayed address itself (the RFC 8445-correct choice for a relay
-// candidate's base). This is a test-harness-only workaround; no protocol
-// header needed to change (see the M12 plan's validation criteria).
+// ---- Relayed candidates ----
+// A relay candidate's base is the relayed address itself (RFC 8445 §4,
+// "Base"), for a gathered candidate as for the ones a test builds by hand.
+// Only the TURN allocation can send from that address, so an adapter has to
+// take every agent datagram whose `local` is the relay address to the
+// `TurnClient` that owns the allocation. `byoio::ice::RelayBridge`
+// (relay_bridge.hpp) is that translation, and a `CandidateGatherer` hands
+// its allocation to the application through `release_turn_client()`; the
+// last case in this file drives gathered candidate, handoff and bridge end
+// to end. The TURN-rescue scenario predates both and does the same by
+// hand: its `RelayPeer` owns a standalone `TurnClient` next to its
+// `IceAgent` and moves the datagrams between them itself. The routing
+// contract is in docs/conformance.md, "Relay candidate bases and adapter
+// routing".
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <algorithm>
 #include <chrono>
@@ -401,9 +394,9 @@ IceAgentConfig controlled_cfg() {
     return cfg;
 }
 
-// ---- A relay-only peer: standalone TurnClient manually bridged into
-// IceAgent (see the file comment for why CandidateGatherer's relay
-// candidate can't be used for the actual connectivity check here). ----
+// ---- A peer that owns a standalone TurnClient next to its IceAgent and
+// moves datagrams between them by hand (the file comment says how this
+// relates to RelayBridge). ----
 struct RelayPeer {
     SimSocket sock;
     TransportAddress server_addr;
@@ -454,10 +447,9 @@ struct RelayPeer {
                 case TurnClientEvent::Kind::Allocated: {
                     relay_candidate.type = CandidateType::Relay;
                     relay_candidate.address = ev->relayed;
-                    // RFC 8445: a relay candidate's base is the candidate
-                    // itself (the application sends via the relay, not a
-                    // local socket) -- see the file comment for why this
-                    // must differ from gather.hpp's own relay candidates.
+                    // RFC 8445 §4 ("Base"): a relay candidate is its own
+                    // base -- the application sends via the relay, not via
+                    // a local socket. Same as for a gathered one.
                     relay_candidate.base = ev->relayed;
                     relay_candidate.related_address = ev->srflx;
                     relay_candidate.component = kComponentRtp;
@@ -636,6 +628,47 @@ TEST_SUITE("ICE over SimNetwork: full NAT-traversal scenario matrix (M12d)") {
 
         REQUIRE(alice.completed);
         REQUIRE(bob.completed);
+    }
+
+    // One Symmetric NAT on its own is no obstacle: the client's own check to
+    // the public peer opens a mapping the peer's answer comes back through.
+    // (What the peer cannot use is the srflx address the client's STUN
+    // server saw: a Symmetric NAT gives every destination a mapped port of
+    // its own, so checks to that address are filtered.)
+    TEST_CASE(
+        "a Symmetric NAT client still reaches a public peer: its own check opens the mapping") {
+        SimNetwork net;
+        const SegmentId pub = make_public(net);
+        const SegmentId lan = net.add_segment("alice-lan", Ipv4{{192, 168, 1, 0}});
+        net.attach_nat(lan, pub, NatPresets::symmetric());
+
+        StunServer stun{net, pub};
+        GatherConfig gcfg;
+        gcfg.stun_servers.push_back({stun.addr});
+
+        Peer alice{net, lan, gcfg, controlling_cfg()};
+        Peer bob{net, pub, GatherConfig{}, controlled_cfg()};
+        run_gathering(net, {&alice, &bob}, {&stun}, {}, net.now() + std::chrono::seconds(5));
+        REQUIRE(alice.find(CandidateType::ServerReflexive) != nullptr);
+
+        start_ice(alice, bob);
+        run_ice(net, {&alice, &bob}, {&stun}, {}, net.now() + std::chrono::seconds(10));
+
+        REQUIRE(alice.completed);
+        REQUIRE(bob.completed);
+        // The address Bob nominated is neither Alice's private host address
+        // nor the srflx one her STUN server saw: it is the port the NAT gave
+        // to Alice's own check to Bob, which Bob learned as peer reflexive.
+        const auto* srflx = alice.find(CandidateType::ServerReflexive);
+        REQUIRE(srflx != nullptr);
+        const auto* host = alice.find(CandidateType::Host);
+        REQUIRE(host != nullptr);
+        auto bob_nominated = std::find_if(
+            bob.events.begin(), bob.events.end(),
+            [](const IceAgentEvent& e) { return e.kind == IceAgentEvent::Kind::Nominated; });
+        REQUIRE(bob_nominated != bob.events.end());
+        CHECK(bob_nominated->remote != srflx->address);
+        CHECK(bob_nominated->remote != host->address);
     }
 
     TEST_CASE(
@@ -824,10 +857,13 @@ TEST_SUITE("ICE over SimNetwork: full NAT-traversal scenario matrix (M12d)") {
         REQUIRE(bob.completed);
     }
 
-    TEST_CASE(
-        "double-NAT chain with a Symmetric hop, no TURN: ICE fails (both sides must be NAT'd for "
-        "this "
-        "to manifest -- see the file comment on single-sided symmetric NATs)") {
+    // Both sides are NAT'd on purpose: with a Symmetric NAT on one side
+    // only, the client's own check to the public peer opens the mapping the
+    // peer answers through ("a Symmetric NAT client still reaches a public
+    // peer", above). With one on each side, each check arrives at the
+    // receiver's NAT from an address its filtering has never seen -- the
+    // mechanism tests/netsim_nat_tests.cpp pins down.
+    TEST_CASE("double-NAT chain with a Symmetric hop, no TURN: ICE fails (both sides NAT'd)") {
         SimNetwork net;
         const SegmentId pub = make_public(net);
         const SegmentId mid_a = net.add_segment("alice-mid", Ipv4{{10, 0, 1, 0}});
@@ -1007,9 +1043,10 @@ TEST_SUITE("ICE over SimNetwork: full NAT-traversal scenario matrix (M12d)") {
     }
 }
 
-// P3-3: the full gathered-relay pipeline -- CandidateGatherer allocates the
-// relay over netsim, the application takes the TurnClient via the handoff,
-// and RelayBridge routes agent traffic through it in both directions.
+// The full gathered-relay pipeline: CandidateGatherer allocates the relay
+// over netsim, the application takes the TurnClient through
+// release_turn_client(), and RelayBridge routes agent traffic through it in
+// both directions.
 TEST_CASE(
     "gathered relay handoff: RelayBridge routes agent traffic through the gatherer's allocation") {
     SimNetwork net;

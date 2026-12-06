@@ -122,6 +122,24 @@ people reading the history -- not a compatibility promise.
   command lacked the `--pidfile` line the top-level README has. Two comments
   sent the reader to "the ICE plan" for a decision; no plan is in the
   repository, so they now point at the README's "Conformance notes".
+- **Tests: names and comments that said something else.** No product code
+  changes. A TURN server test was named "unsigned Allocate with unknown
+  attributes is challenged (401), not 420" while asserting 420, and no test
+  with credentials covered the 401. It is renamed to what it asserts and the
+  missing case is added (RFC 8489 §6.3 runs the 420 scan "once the
+  authentication checks are done"); proven red by moving the scan first.
+  Two tests claimed to "stop on response" without ever delivering one. Two
+  ChannelBind tests in one executable shared a name for different inputs,
+  and a third was a verbatim copy of one in a sibling file (removed). A
+  comment said 500 s where the assertion pins the next refresh at 440 s. The
+  ICE-lite "no wake-up" comment sat above a test that asserts a wake-up. A
+  comment described the relayed address while the assertion checked only the
+  client's own socket; both are asserted now. `ice_nat_sim_tests.cpp`'s file
+  comment said a gathered relay candidate's base is the physical interface
+  and referred to a plan that is not in the repository, and one of its test
+  names pointed at a file comment that did not exist: the missing scenario,
+  a Symmetric NAT client reaching a public peer, is a test now. Bare `§`
+  references in two test files name their RFC.
 
 ## [0.17.0] — 2026-12-06
 

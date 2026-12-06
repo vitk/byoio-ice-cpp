@@ -212,7 +212,7 @@ TEST_SUITE("TurnClient sans-IO: data send and receive") {
 }
 
 TEST_SUITE("TurnClient sans-IO: retransmission and timers") {
-    TEST_CASE("Allocate retransmits at RTO then stops on response") {
+    TEST_CASE("Allocate retransmits the same bytes at RTO") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;
         h.send(make_cmd(TurnClientCmd::Kind::Allocate));

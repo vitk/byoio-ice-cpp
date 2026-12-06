@@ -257,10 +257,6 @@ TEST_CASE("an empty checklist at Start stays learnable and later completes") {
     CHECK(bob.state() == ChecklistState::Completed);
 }
 
-// P3-2 (v0.11.0 review, self-audit): the empty-checklist carve-out's
-// contract for LITE sessions: no premature Failed, no events, no wake-up
-// (event-driven idle, not a spin) -- inbound traffic remains the only
-// way forward.
 // P2 (v0.12.0 review): the empty-checklist responder must not depend on
 // event ordering. Consuming the receiver's OWN advertised timeout before
 // the peer's first check arrives used to latch terminal Failed (the
@@ -347,6 +343,10 @@ TEST_CASE("an empty-checklist receiver survives its own timer before the peer pa
     CHECK(alice_nominated_bob);
 }
 
+// P3-2 (v0.11.0 review, self-audit): the empty-checklist carve-out's
+// contract for LITE sessions: no premature Failed, no events, no wake-up
+// (event-driven idle, not a spin) -- inbound traffic remains the only
+// way forward.
 TEST_CASE("an empty lite checklist at Start stays Running without a wake-up") {
     const auto lite_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26246);
     IceAgentConfig cfg;

@@ -332,7 +332,7 @@ TEST_SUITE("TurnServerAgent: ChannelBind") {
         CHECK(resp.cls == MsgClass::Success);
     }
 
-    TEST_CASE("ChannelBind 400 on out-of-range channel number") {
+    TEST_CASE("ChannelBind 400 on a channel number below 0x4000") {
         TestAccess::set_now(TimePoint{});
         Harness h;
         complete_allocate(h, client, relayed);

@@ -249,7 +249,9 @@ TEST_CASE("TURN permission refresh on another port extends the same IP-wide expi
     h.advance(std::chrono::seconds(100));
     while (auto event = h.poll_event())
         CHECK(event->kind != TurnClientEvent::Kind::PermissionExpired);
-    // The refreshed IP permission's deadline is 500s, rather than the old 300s.
+    // The bind on the other port refreshed the IP-wide permission: it now
+    // expires at 500s, not 300s, so the first deadline poll_timeout() reports
+    // is its next refresh, 60s before that.
     CHECK(*h.tc.poll_timeout() == TimePoint{} + std::chrono::seconds(440));
 }
 

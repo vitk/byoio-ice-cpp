@@ -387,7 +387,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         }
     }
 
-    // P3-1 (v0.12.0 review): a SECOND Delete revokes resume    // P3-1 (v0.12.0 review): a SECOND
+    // P3-1 (v0.12.0 review): a SECOND Delete revokes resume
     // Delete revokes resume authorizations issued after the first. A request resumed after Delete 1
     // but still pending when Delete 2 begins must not re-enable maintenance after Delete 2 fails.
     // One representative kind here (allocation); the per-kind cycles below cover the others.

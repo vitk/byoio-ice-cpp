@@ -64,6 +64,42 @@ TEST_SUITE("TurnServerAgent: authentication") {
         CHECK(has_nonce);
     }
 
+    TEST_CASE(
+        "with credentials, an unsigned Allocate with unknown attributes is challenged (401), not "
+        "420") {
+        // RFC 8489 §6.3: "Once the authentication checks are done, the STUN
+        // agent checks for unknown attributes", and §9.2.4 answers a request
+        // without MESSAGE-INTEGRITY with 401. The challenge comes first, so
+        // an unsigned request never reaches the 420 scan.
+        TestAccess::set_now(TimePoint{});
+        StubCreds creds;
+        Harness h;
+        h.agent = Server{&creds};
+
+        TxnId txn{};
+        txn[0] = std::byte{0xA3};
+        auto message = byoio::turn::decode(to_span(make_allocate(txn)));
+        REQUIRE(message);
+        // 0x001F: comprehension-required, and not an attribute the server knows.
+        message.value().attrs.push_back(
+            shared_attr(0x001F, AttrValue{byoio::stun::RawAttr{Bytes{std::byte{0}}}}));
+        h.deliver(client, unwrap(byoio::turn::encode(message.value())));
+        const auto out = h.drain_one();
+        const auto resp = decode_resp(to_span(out.bytes));
+        CHECK(resp.cls == MsgClass::Error);
+        CHECK(error_code_of(resp) == 401);
+        // A challenge, not a bare refusal: REALM and NONCE are there.
+        bool has_realm = false;
+        bool has_nonce = false;
+        for (const auto& a : resp.attrs) {
+            if (a.type == kAttrRealm) has_realm = true;
+            if (a.type == kAttrNonce) has_nonce = true;
+        }
+        CHECK(has_realm);
+        CHECK(has_nonce);
+        CHECK(h.actions.empty());  // and no allocation was started
+    }
+
     TEST_CASE("Authenticated Allocate with an unknown user is challenged with 401") {
         TestAccess::set_now(TimePoint{});
         StubCreds creds;
@@ -340,18 +376,7 @@ TEST_SUITE("TurnServerAgent: SHA1/SHA256 sibling consistency") {
 }
 
 TEST_SUITE("TurnServerAgent: request dispatch and validation edges") {
-    TEST_CASE("ChannelBind 437 without an allocation") {
-        TestAccess::set_now(TimePoint{});
-        Harness h;
-        TxnId txn{};
-        txn[0] = std::byte{0xB2};
-        h.deliver(client, make_channel_bind(txn, 0x4100, peer));
-        const auto out = h.drain_one();
-        const auto resp = decode_resp(to_span(out.bytes));
-        CHECK(error_code_of(resp) == 437);
-    }
-
-    TEST_CASE("ChannelBind 400 on out-of-range channel number") {
+    TEST_CASE("ChannelBind 400 on a channel number above 0x4FFF") {
         TestAccess::set_now(TimePoint{});
         Harness h;
         complete_allocate(h, client, relayed);

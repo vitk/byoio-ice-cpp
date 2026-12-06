@@ -111,6 +111,12 @@ public:
         }
     }
 
+    // The segment a relay socket was bound on: the one the adapter was
+    // constructed with, for every allocation it owns.
+    [[nodiscard]] SegmentId segment_of(const TransportAddress& relayed) const {
+        return net_.segment_of(relays_.at(relayed).id());
+    }
+
     // Feeds any datagrams that arrived on relay sockets back to the agent as
     // PeerDatagram events. Call once per tick from the driving loop.
     void drain_peers(TurnServerAgent<>& agent) {
@@ -243,8 +249,11 @@ TEST_SUITE("SimNetwork + TURN: relay candidate bypasses the client's NAT (M12c)"
         REQUIRE(client.allocated());
         const TransportAddress relayed = ev->relayed;
 
-        // The relayed address is a real public-segment endpoint, unrelated
-        // to anything the client's own (symmetric) NAT ever assigned it.
+        // The relayed address is a public-segment endpoint: the adapter bound
+        // its relay socket on `pub`, so a peer reaches it without any mapping
+        // of the client's own (symmetric) NAT. The client itself stays on its
+        // LAN segment.
+        CHECK(relay.segment_of(relayed) == pub);
         CHECK(net.segment_of(client_sock.id()) == client_lan);
 
         // 2. CreatePermission for the echo peer.

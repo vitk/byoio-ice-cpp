@@ -424,7 +424,7 @@ TEST_SUITE("StunClientTransaction: SHA256 HMAC uses the MD5-derived key (no nego
 }
 
 TEST_SUITE("StunClientTransaction: retransmission") {
-    TEST_CASE("Retransmits at RTO then stops on response") {
+    TEST_CASE("Retransmits the same request at RTO") {
         TestAccess::set_now(TimePoint{});
         Harness h{make_cmd()};
         const auto out1 = h.drain_one();

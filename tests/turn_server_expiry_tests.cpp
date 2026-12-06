@@ -28,7 +28,7 @@ using namespace byoio::turn;
 
 using namespace byoio::test;
 
-TEST_CASE("DONT-FRAGMENT: 420 when DF is unsupported, honored when enabled (§7.2/§11.2)") {
+TEST_CASE("DONT-FRAGMENT: 420 when DF is unsupported, honored when enabled (RFC 8656 §7.2/§11.2)") {
     auto allocate_df = [](Harness<>& h, TxnId txn) {
         TurnMessage m;
         m.method = kMethodAllocate;
@@ -54,7 +54,7 @@ TEST_CASE("DONT-FRAGMENT: 420 when DF is unsupported, honored when enabled (§7.
 
     // Enabled: the allocation proceeds, and a DF Send indication relays a
     // SendToPeer carrying the flag; a DF Send on a DF-incapable server
-    // (default) is silently discarded per §11.2.
+    // (default) is silently discarded per RFC 8656 §11.2.
     {
         TestAccess::set_now(TimePoint{});
         Harness h;
@@ -100,11 +100,14 @@ TEST_CASE("DONT-FRAGMENT: 420 when DF is unsupported, honored when enabled (§7.
         send.attrs.push_back({kAttrData, TurnAttrValue{Data{from_hex("AABB")}}});
         send.attrs.push_back({kAttrDontFragment, TurnAttrValue{byoio::stun::RawAttr{Bytes{}}}});
         h.deliver(client, unwrap(byoio::turn::encode(send)));
-        CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);  // §11.2 discard
+        // RFC 8656 §11.2: discarded
+        CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);
     }
 }
 
-TEST_CASE("peer->client relaying stops at permission expiry even with a bound channel (§11.3)") {
+TEST_CASE(
+    "peer->client relaying stops at permission expiry even with a bound channel (RFC 8656 "
+    "§11.3)") {
     TestAccess::set_now(TimePoint{});
     Harness h;
     complete_allocate(h, client, relayed);
@@ -476,19 +479,20 @@ TEST_CASE("an expired permission alone drops Send but keeps channel forwarding")
     h.deliver(client, make_send_indication(random_txn_id(test_id_crypto), peer, from_hex("01")));
     CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);
 
-    // Client->peer ChannelData follows §12's own direction rules (a channel
+    // Client->peer ChannelData follows RFC 8656 §12's own direction rules (a channel
     // outlives its permission): still forwarded.
     h.deliver(client, make_channel_data_msg(0x4100, from_hex("02")));
     CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) != nullptr);
 
-    // Peer reply is gated by the permission (§11.3 gates peer->client
+    // Peer reply is gated by the permission (RFC 8656 §11.3 gates peer->client
     // relaying; a live channel alone does not bypass it): dropped.
     h.peer_datagram(relayed, peer, from_hex("03"));
     CHECK(!h.try_write().has_value());
 }
 
 // P3-5 (v0.9.0 review): the channel-isolation test covers the peer-side
-// Data-indication fallback; the client-originated direction follows §12's
+// Data-indication fallback; the client-originated direction follows RFC 8656
+// §12's
 // own rules (a channel binding alone authorizes client->peer ChannelData)
 // and is exercised separately here.
 TEST_CASE("an expired channel binding drops client-originated ChannelData") {
