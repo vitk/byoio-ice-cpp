@@ -305,8 +305,11 @@ inline result<AttrValue, Error> decode_attr_value(std::uint16_t type, ByteSpan v
             return out;
         }
         case kAttrPasswordAlgorithm: {
-            // RFC 8489 §14.12: value is 4 bytes = algorithm(2) + reserved(2).
-            if (val.size() < 2) {
+            // RFC 8489 §14.12: Algorithm (2 bytes) + Algorithm Parameters
+            // Length (2 bytes) + the parameters, padded. MD5 and SHA-256 take
+            // no parameters, so 4 bytes is the shortest well-formed value. The
+            // parameters of an algorithm that has any are not interpreted.
+            if (val.size() < 4) {
                 return Error{ErrorCategory::Parse, 0, "PASSWORD-ALGORITHM too short"};
             }
             return PwdAlgorithm{byoio::core::load_be16(byoio::core::as_u8(val.data()))};

@@ -1050,6 +1050,35 @@ TEST_SUITE("ERROR-CODE range validation (RFC 8489 §14.8)") {
     }
 }
 
+TEST_SUITE("PASSWORD-ALGORITHM length (RFC 8489 §14.12)") {
+    // The value is Algorithm (2 bytes) + Algorithm Parameters Length (2
+    // bytes) + the parameters. MD5 and SHA-256 take no parameters, so the
+    // shortest well-formed value is 4 bytes.
+    TEST_CASE("a value too short to hold the parameters length is rejected") {
+        // 2 and 3 bytes used to decode as an algorithm.
+        for (const std::size_t n :
+             {std::size_t{0}, std::size_t{1}, std::size_t{2}, std::size_t{3}}) {
+            const Bytes value(n, std::byte{0x02});
+            CHECK(!decode_attr_value(kAttrPasswordAlgorithm, to_span(value), TxnId{}).has_value());
+            CHECK(!decode(to_span(stun_msg_with_attr(kAttrPasswordAlgorithm, to_span(value))))
+                       .has_value());
+        }
+    }
+
+    TEST_CASE("4 bytes decode, with or without parameters") {
+        const Bytes none{std::byte{0x00}, std::byte{0x02}, std::byte{0x00}, std::byte{0x00}};
+        auto r = decode_attr_value(kAttrPasswordAlgorithm, to_span(none), TxnId{});
+        REQUIRE(r);
+        CHECK(std::get<PwdAlgorithm>(r.value()).algorithm == kPwdAlgSha256);
+        // Algorithm 0x0042 with a parameters length of 2 and two parameter bytes.
+        const Bytes with{std::byte{0x00}, std::byte{0x42}, std::byte{0x00},
+                         std::byte{0x02}, std::byte{0xAA}, std::byte{0xBB}};
+        auto r2 = decode_attr_value(kAttrPasswordAlgorithm, to_span(with), TxnId{});
+        REQUIRE(r2);
+        CHECK(std::get<PwdAlgorithm>(r2.value()).algorithm == 0x0042);
+    }
+}
+
 TEST_CASE("security attribute appends refuse to wrap the 16-bit message length") {
     OpenSSLCrypto crypto;
     // A body of 65,520 bytes leaves room for exactly 15 more: appending

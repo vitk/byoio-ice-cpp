@@ -481,6 +481,44 @@ TEST_SUITE("TURN attribute decode size guards") {
         CHECK(!byoio::turn::decode(to_span(turn_msg_with_attr(kAttrAddressErrorCode, tz(2))))
                    .has_value());
     }
+    TEST_CASE("ADDRESS-ERROR-CODE class outside 3-6 or number above 99 -> error") {
+        // RFC 8656 §18.12 defines Class and Number as RFC 8489 §14.8 does --
+        // the rule stun::decode applies to ERROR-CODE. Family 0x01, class 7,
+        // number 90 used to decode as code 790.
+        const Bytes bad_cls{std::byte{0x01}, std::byte{0x00}, std::byte{0x07}, std::byte{0x5A}};
+        CHECK(!byoio::turn::decode(
+                   to_span(turn_msg_with_attr(kAttrAddressErrorCode, to_span(bad_cls))))
+                   .has_value());
+        // Class 4, number 150: used to decode as code 550.
+        const Bytes bad_num{std::byte{0x01}, std::byte{0x00}, std::byte{0x04}, std::byte{0x96}};
+        CHECK(!byoio::turn::decode(
+                   to_span(turn_msg_with_attr(kAttrAddressErrorCode, to_span(bad_num))))
+                   .has_value());
+        // Class 2, number 0.
+        const Bytes bad_low{std::byte{0x01}, std::byte{0x00}, std::byte{0x02}, std::byte{0x00}};
+        CHECK(!byoio::turn::decode(
+                   to_span(turn_msg_with_attr(kAttrAddressErrorCode, to_span(bad_low))))
+                   .has_value());
+    }
+    TEST_CASE("ADDRESS-ERROR-CODE 440 and 508, the codes RFC 8656 defines, decode") {
+        for (const std::uint16_t code : {std::uint16_t{440}, std::uint16_t{508}}) {
+            const Bytes value{std::byte{0x01}, std::byte{0x00}, static_cast<std::byte>(code / 100),
+                              static_cast<std::byte>(code % 100)};
+            const auto r = byoio::turn::decode(
+                to_span(turn_msg_with_attr(kAttrAddressErrorCode, to_span(value))));
+            REQUIRE(r);
+            CHECK(std::get<AddressErrorCode>(r.value().attrs[0].value).code == code);
+        }
+    }
+    TEST_CASE("ADDRESS-ERROR-CODE cannot be encoded outside 300-699") {
+        TurnMessage m;
+        m.method = kMethodAllocate;
+        m.cls = MsgClass::Error;
+        m.txn_id = kTxn;
+        m.attrs.push_back(
+            turn_attr(kAttrAddressErrorCode, AddressErrorCode{kFamilyIpv4, 790, "no"}));
+        CHECK(!byoio::turn::encode(m).has_value());
+    }
     TEST_CASE("ICMP too short -> error") {
         CHECK(!byoio::turn::decode(to_span(turn_msg_with_attr(kAttrIcmp, tz(2)))).has_value());
     }

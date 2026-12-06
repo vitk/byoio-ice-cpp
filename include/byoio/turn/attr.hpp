@@ -263,6 +263,11 @@ inline result<TurnAttrValue, Error> decode_turn_attr_value(std::uint16_t type, B
             a.family = p[0];
             const std::uint8_t cls = static_cast<std::uint8_t>(p[2] & 0x07u);
             const std::uint8_t num = p[3];
+            // RFC 8656 §18.12 defines Class and Number as RFC 8489 §14.8
+            // does: class 3-6, number 0-99, the rule ERROR-CODE is held to.
+            if (cls < 3 || cls > 6 || num > 99) {
+                return Error{ErrorCategory::Parse, 0, "ADDRESS-ERROR-CODE out of range"};
+            }
             a.code = static_cast<std::uint16_t>(cls) * 100 + num;
             a.reason.resize(val.size() - 4);
             for (std::size_t i = 0; i < a.reason.size(); ++i) {
@@ -362,6 +367,10 @@ inline result<void, Error> encode_turn_attr_value(Writer& w, std::uint16_t type,
         }
         case kAttrAddressErrorCode: {
             const auto& a = std::get<AddressErrorCode>(v);
+            // The same bound as ERROR-CODE's encoder.
+            if (a.code < 300 || a.code > 699) {
+                return Error{ErrorCategory::Invalid, 0, "ADDRESS-ERROR-CODE outside 300-699"};
+            }
             const std::uint8_t cls = static_cast<std::uint8_t>((a.code / 100) & 0x07);
             const std::uint8_t num = static_cast<std::uint8_t>(a.code % 100);
             w.write_u8(a.family);

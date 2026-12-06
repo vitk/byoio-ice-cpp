@@ -49,6 +49,14 @@ people reading the history -- not a compatibility promise.
   reading is fixed and has a test of its own; a fixture covers the layout.
   Test-only, and visible only where the RFC cache exists (CI skips that
   check).
+- **Two attributes were accepted in forms the RFCs do not define.** Behavior
+  change: the messages carrying them are now rejected as malformed.
+  `PASSWORD-ALGORITHM` is Algorithm (2 bytes) + Algorithm Parameters Length
+  (2 bytes) + the parameters (RFC 8489 §14.12), so 4 bytes is its shortest
+  well-formed value; 2- and 3-byte values used to decode. TURN's
+  `ADDRESS-ERROR-CODE` defines Class and Number as STUN's `ERROR-CODE` does
+  (RFC 8656 §18.12, RFC 8489 §14.8: class 3-6, number 0-99); a class-7 code
+  used to decode as 790, and the encoder accepted such a code.
 
 ## [0.16.1] — 2026-12-06
 
