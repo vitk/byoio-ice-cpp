@@ -150,6 +150,15 @@ people reading the history -- not a compatibility promise.
   now public (`build_role_conflict_response()` calls it). The RFC binds
   the sender here (§7.2.2), so this is leniency on the receiver's side
   being removed, not a MUST.
+- **A remote mDNS candidate lost its port when parsed.** A `.local`
+  candidate carries its real port beside the obfuscated name (mDNS
+  candidates draft §3.1.2.4). The parser kept the name but left the port
+  at 0, so formatting the candidate back wrote port 0. The port is now
+  kept in `address` and `base`; their IP part stays the all-zero sentinel
+  until the application resolves the name, as before. One existing test
+  asserted the whole address was a default-constructed sentinel; its
+  assertions now say the IP part is all-zero and the port is the real
+  one.
 
 ## [0.16.1] — 2026-12-06
 

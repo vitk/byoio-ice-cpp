@@ -91,10 +91,11 @@ struct Candidate {
     // hold the real address for local use (pairing, sending checks from);
     // only the wire representation is obfuscated. For a *remote* candidate
     // parsed from an unresolved ".local" name (parse_candidate_attribute()
-    // with mDNS parsing enabled), `address`/`base` are left as a
-    // default-constructed sentinel until the application resolves this name
-    // via an MdnsResolver (mdns.hpp) and fills in the real address itself --
-    // IceAgent never sees an unresolved candidate.
+    // with mDNS parsing enabled), the IP part of `address`/`base` is left
+    // as an all-zero sentinel, with the advertised port, until the
+    // application resolves this name via an MdnsResolver (mdns.hpp) and
+    // fills in the real address itself -- IceAgent never sees an unresolved
+    // candidate.
     std::optional<std::string> mdns_name;
 
     bool operator==(const Candidate&) const = default;

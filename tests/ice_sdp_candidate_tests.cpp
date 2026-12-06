@@ -199,9 +199,26 @@ TEST_SUITE("SDP candidate-attribute mDNS parsing (mDNS candidates draft)") {
         const auto& c = r.value();
         REQUIRE(c.mdns_name.has_value());
         CHECK(*c.mdns_name == "abc123.local");
-        // address/base are left as an unresolved sentinel.
-        CHECK(c.address == TransportAddress{});
-        CHECK(c.base == TransportAddress{});
+        // No address is invented for the name: the IP part of address/base
+        // stays the all-zero sentinel. (The port is kept; see the next test.)
+        CHECK(c.address == TransportAddress::ipv4({0, 0, 0, 0}, 1000));
+        CHECK(c.base == c.address);
+    }
+
+    // mDNS candidates draft §3.1.2.4: a published candidate carries the
+    // real port with the obfuscated name. A parsed one used to drop it (the
+    // port stayed 0), so formatting the candidate back lost it.
+    TEST_CASE("an unresolved mDNS candidate keeps its port and formats back unchanged") {
+        const std::string line = "candidate:1 1 UDP 2130706431 abc123.local 8432 typ host";
+        const auto c = parse_candidate_attribute(line, true);
+        REQUIRE(c);
+        REQUIRE(c.value().mdns_name.has_value());
+        CHECK(c.value().address.port == 8432);
+        CHECK(c.value().base.port == 8432);
+        // No address was invented for the name.
+        REQUIRE(std::holds_alternative<Ipv4>(c.value().address.ip));
+        CHECK(std::get<Ipv4>(c.value().address.ip) == Ipv4{});
+        CHECK(format_candidate_attribute(c.value()) == line);
     }
 
     TEST_CASE("a non-'.local' FQDN is still rejected even when allow_mdns is set") {

@@ -24,9 +24,11 @@
 //   * `connection-address` must be an IPv4 or IPv6 literal, or (opt-in via
 //     parse_candidate_attribute's `allow_mdns` parameter) a ".local" mDNS
 //     name, as defined by the mDNS candidates draft's §3.2.1 -- returned
-//     unresolved in Candidate::mdns_name, with `address`/`base` left as a
-//     sentinel until the application resolves it (see mdns.hpp). Any other
-//     FQDN is rejected as unsupported.
+//     unresolved in Candidate::mdns_name, with the IP part of `address`/
+//     `base` left as an all-zero sentinel until the application resolves it
+//     (see mdns.hpp). The port is real and is kept, so the candidate
+//     formats back with the port it arrived with. Any other FQDN is
+//     rejected as unsupported.
 //   * The IPv6 literal parser supports "::" compression but not an embedded
 //     IPv4 tail (e.g. "::ffff:192.0.2.1") -- rare in practice for candidates.
 //   * Unknown extension attributes (anything after `raddr`/`rport`) are
@@ -203,10 +205,12 @@ template <class T>
 // The result of parsing a connection-address when mDNS names are allowed:
 // either a literal address, or an unresolved ".local" name (mDNS candidates
 // draft §3.2.1).
-// Exactly one of the two is set.
+// Exactly one of the two is set. `mdns_name` carries no address, so `port`
+// is reported beside it.
 struct ParsedConnectionAddress {
     std::optional<TransportAddress> address;
     std::optional<std::string> mdns_name;
+    std::uint16_t port = 0;  // with mdns_name: the port the candidate was advertised on
 };
 
 // Like parse_connection_address(), but when `allow_mdns` is set, a
@@ -215,11 +219,11 @@ struct ParsedConnectionAddress {
 [[nodiscard]] inline result<ParsedConnectionAddress, Error> parse_connection_address_mdns(
     std::string_view host, std::uint16_t port, bool allow_mdns) {
     if (allow_mdns && host.find(':') == std::string_view::npos && has_mdns_suffix(host)) {
-        return ParsedConnectionAddress{std::nullopt, std::string(host)};
+        return ParsedConnectionAddress{std::nullopt, std::string(host), port};
     }
     auto r = parse_connection_address(host, port);
     if (!r) return r.error();
-    return ParsedConnectionAddress{r.value(), std::nullopt};
+    return ParsedConnectionAddress{r.value(), std::nullopt, port};
 }
 
 [[nodiscard]] inline std::string format_connection_address(const TransportAddress& a) {
@@ -314,8 +318,8 @@ struct ParsedConnectionAddress {
     if (!priority) return priority.error();
     auto port = detail::parse_uint<std::uint32_t>(tok[5], 65535);
     if (!port) return port.error();
-    auto addr = detail::parse_connection_address_mdns(
-        tok[4], static_cast<std::uint16_t>(port.value()), allow_mdns);
+    const auto port_value = static_cast<std::uint16_t>(port.value());
+    auto addr = detail::parse_connection_address_mdns(tok[4], port_value, allow_mdns);
     if (!addr) return addr.error();
     if (tok[6] != "typ") return Error{ErrorCategory::Parse, 0, "expected 'typ'"};
     auto type = detail::type_from_token(tok[7]);
@@ -346,10 +350,14 @@ struct ParsedConnectionAddress {
         c.base =
             *addr.value().address;  // wire format carries no base; harmless for remote candidates
     } else {
-        // mDNS candidates draft §3.2.1: unresolved mDNS name; address/base
-        // stay a sentinel until the application resolves it (see mdns.hpp /
-        // the file comment).
+        // mDNS candidates draft §3.2.1: unresolved mDNS name. The IP part of
+        // address/base stays an all-zero sentinel until the application
+        // resolves it (see mdns.hpp / the file comment). The port is real:
+        // a published candidate carries it beside the name (§3.1.2.4), and
+        // dropping it here made the candidate format back with port 0.
         c.mdns_name = addr.value().mdns_name;
+        c.address.port = port_value;
+        c.base.port = port_value;
     }
     c.component = static_cast<std::uint16_t>(component.value());
     c.foundation = std::string(foundation);
