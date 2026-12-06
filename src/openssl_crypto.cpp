@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -144,6 +145,12 @@ void OpenSSLCrypto::random_bytes(byoio::core::MutByteSpan out) const {
     // span is a no-op -- RAND_bytes(., 0) returns 1, but not every provider
     // treats it that way and callers rely on the uniform contract.
     if (out.empty()) return;
+    // RAND_bytes takes an int. A longer span has to be refused, not narrowed:
+    // 4 GiB + 64 KiB used to arrive as 64 KiB, and RAND_bytes filled those and
+    // reported success while the rest of `out` went back unwritten.
+    if (out.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::length_error("OpenSSLCrypto::random_bytes: span longer than INT_MAX bytes");
+    }
     // std::byte is guaranteed to have the same size, alignment and
     // representation as unsigned char, so this is the one cast that is
     // always valid.

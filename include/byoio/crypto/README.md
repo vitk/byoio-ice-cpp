@@ -95,7 +95,11 @@ A provider's `random_bytes` **must fill every byte or throw**. It must never
 return a partly filled buffer or fall back to a weaker source: a predictable
 transaction ID lets an off-path attacker spoof a response, and a predictable
 tiebreaker lets a peer force the ICE role. `OpenSSLCrypto` throws
-`std::runtime_error` if `RAND_bytes` fails.
+`std::runtime_error` if `RAND_bytes` fails, and `std::length_error` without
+touching `out` when the span is longer than `INT_MAX` bytes: `RAND_bytes`
+takes an `int`, and narrowing a longer span to it used to fill only the
+low 32 bits' worth (4 GiB + 64 KiB came out as 64 KiB) and report success.
+A provider that fronts a C API with an `int` length needs the same guard.
 
 `NullCrypto::random_bytes` is the one deliberate exception to "all zeros":
 it returns a strictly increasing sequence from a counter **shared across all
@@ -109,7 +113,8 @@ It is deterministic and not secure -- it exists so test runs reproduce.
 `tests/crypto_tests.cpp` verifies `OpenSSLCrypto` against known-answer
 vectors: HMAC-SHA1 (RFC 2202), HMAC-SHA256 (RFC 4231), SHA-256, MD5, and
 CRC-32 (`0xCBF43926`). It also checks `random_bytes` (fills every byte, does
-not repeat, passes a bit-uniformity smoke test) and, with a provider that
+not repeat, passes a bit-uniformity smoke test, and refuses a span longer
+than `INT_MAX` without writing to it) and, with a provider that
 records what it was asked for, that the transaction-ID, tiebreaker and mDNS
 generators draw their bytes from the provider. See [`tests/README.md`](../../../tests/README.md)
 for the full test-suite map.

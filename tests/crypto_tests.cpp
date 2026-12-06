@@ -1,9 +1,11 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <set>
 #include <string>
@@ -57,6 +59,62 @@ template <std::size_t N>
 std::string to_hex(const std::array<std::byte, N>& a) {
     return to_hex(a.data(), N);
 }
+}  // namespace
+
+// A span longer than an int can say, as address space rather than memory: the
+// range is reserved up front and only its first page is ever committed, so a
+// 4 GiB span costs one page. Test-only; the library has no platform includes.
+// The system header is included here, after the library and doctest headers,
+// because the Windows SDK defines macros (ERROR, DELETE, ...) that nothing
+// else in this file should see.
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
+
+namespace {
+
+class HugeRange {
+public:
+    explicit HugeRange(std::size_t size) : size_(size) {
+#if defined(_WIN32)
+        base_ = static_cast<std::byte*>(VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_READWRITE));
+        if (base_ && !VirtualAlloc(base_, kPage, MEM_COMMIT, PAGE_READWRITE)) {
+            VirtualFree(base_, 0, MEM_RELEASE);
+            base_ = nullptr;
+        }
+#else
+        void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        base_ = p == MAP_FAILED ? nullptr : static_cast<std::byte*>(p);
+#endif
+    }
+    ~HugeRange() {
+        if (!base_) return;
+#if defined(_WIN32)
+        VirtualFree(base_, 0, MEM_RELEASE);
+#else
+        munmap(base_, size_);
+#endif
+    }
+    HugeRange(const HugeRange&) = delete;
+    HugeRange& operator=(const HugeRange&) = delete;
+    bool ok() const { return base_ != nullptr; }
+    byoio::core::MutByteSpan first_page() const { return {base_, kPage}; }
+    byoio::core::MutByteSpan whole() const { return {base_, size_}; }
+
+private:
+    static constexpr std::size_t kPage = 4096;
+    std::size_t size_;
+    std::byte* base_ = nullptr;
+};
 }  // namespace
 
 // ---- The CryptoProvider concept is const-correct (option A).  These are
@@ -243,6 +301,28 @@ TEST_SUITE("random_bytes") {
     TEST_CASE("OpenSSLCrypto::random_bytes on an empty span is a no-op") {
         OpenSSLCrypto c;
         c.random_bytes(byoio::core::MutByteSpan{});  // must not throw or read
+    }
+
+    // RAND_bytes takes an int. A longer span used to be narrowed to that int
+    // before the call: 4 GiB + 64 KiB arrived as 64 KiB, RAND_bytes filled
+    // those and returned success, and the caller got the rest back unwritten
+    // from a function whose contract is "fill every byte or throw". The first
+    // size is the smallest one past the bound (it used to throw a generic
+    // std::runtime_error); the second wraps to a positive int.
+    TEST_CASE("OpenSSLCrypto::random_bytes refuses a span longer than INT_MAX") {
+        OpenSSLCrypto c;
+        const std::size_t past_int_max = std::size_t{std::numeric_limits<int>::max()} + 1;
+        for (const std::size_t size : {past_int_max, (std::size_t{1} << 32) + 65536}) {
+            HugeRange range(size);
+            REQUIRE(range.ok());  // any 64-bit target has this much address space
+            std::fill(range.first_page().begin(), range.first_page().end(), std::byte{0xA5});
+            CHECK_THROWS_AS(c.random_bytes(range.whole()), std::length_error);
+            // Refused before RAND_bytes was called: not even the part that
+            // would have fit in an int was written.
+            bool untouched = true;
+            for (auto b : range.first_page()) untouched &= b == std::byte{0xA5};
+            CHECK(untouched);
+        }
     }
 
     TEST_CASE("NullCrypto::random_bytes is a strictly advancing shared counter") {

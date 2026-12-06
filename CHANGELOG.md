@@ -64,6 +64,13 @@ people reading the history -- not a compatibility promise.
   letting `std::bad_alloc` out like every other allocation in it. They are no
   longer `noexcept`. Reachable only under memory exhaustion; the only
   observable change is that `noexcept(...)` now answers false for them.
+- **`OpenSSLCrypto::random_bytes` reported success after filling part of a
+  very long span.** `RAND_bytes` takes an `int`, and the span's length was
+  narrowed to one before the call: a request of 4 GiB + 64 KiB arrived as
+  64 KiB, was filled, and returned normally, leaving the rest unwritten. It
+  now throws `std::length_error` without touching the span when it is
+  longer than `INT_MAX` bytes. No protocol code draws anywhere near that
+  much; this matters to a consumer that calls `random_bytes` directly.
 
 ## [0.16.1] — 2026-12-06
 
