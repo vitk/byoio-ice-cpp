@@ -692,3 +692,148 @@ TEST_SUITE("IceAgent robustness to malformed/unexpected datagrams") {
         CHECK(has_kind(drain_events(alice), IceAgentEvent::Kind::Failed));
     }
 }
+
+// RFC 8838 on candidates around end-of-candidates. Section 13: once an agent
+// has conveyed the indication it "MUST NOT convey any more candidates", and
+// new ones are possible "only through an ICE restart". Section 14: an agent
+// that has received one "MUST ignore any newly received candidates". Neither
+// rule was enforced: a candidate added after the matching done signal was
+// paired and checked like any other.
+TEST_SUITE("IceAgent: candidates after end-of-candidates (RFC 8838 §13/§14)") {
+    const auto local = TransportAddress::ipv4({127, 0, 0, 1}, 21000);
+    const auto late_local = TransportAddress::ipv4({127, 0, 0, 1}, 21001);
+    const auto remote = TransportAddress::ipv4({127, 0, 0, 1}, 21100);
+    const auto late_remote = TransportAddress::ipv4({127, 0, 0, 1}, 21101);
+
+    IceAgentConfig trickle_config() {
+        IceAgentConfig cfg;
+        cfg.local = {"aufrag", "apwd"};
+        cfg.remote = {"bufrag", "bpwd"};
+        cfg.trickle = true;
+        return cfg;
+    }
+
+    TEST_CASE("in trickle mode each side takes candidates until it signals done") {
+        Agent agent{trickle_config()};
+        REQUIRE(agent.handle_write(add_local_candidate(host_candidate(local, kComponentRtp))));
+        REQUIRE(agent.handle_write(add_remote_candidate(host_candidate(remote, kComponentRtp))));
+        REQUIRE(agent.handle_write(start_ice_checks()));
+
+        REQUIRE(
+            agent.handle_write(add_remote_candidate(host_candidate(late_remote, kComponentRtp))));
+        REQUIRE(agent.handle_write(add_local_candidate(host_candidate(late_local, kComponentRtp))));
+        // Each newcomer was paired against both candidates of the other side.
+        CHECK(agent.checklist().pairs().size() == 4);
+    }
+
+    TEST_CASE("a remote candidate added after remote_candidates_done() is ignored") {
+        Agent agent{trickle_config()};
+        REQUIRE(agent.handle_write(add_local_candidate(host_candidate(local, kComponentRtp))));
+        REQUIRE(agent.handle_write(add_remote_candidate(host_candidate(remote, kComponentRtp))));
+        REQUIRE(agent.handle_write(start_ice_checks()));
+        REQUIRE(agent.handle_write(local_candidates_done()));
+        REQUIRE(agent.handle_write(remote_candidates_done()));
+
+        // Ignored, not an error: it is the peer's late message, and the
+        // application should be able to hand over whatever signaling delivers.
+        REQUIRE(
+            agent.handle_write(add_remote_candidate(host_candidate(late_remote, kComponentRtp))));
+        REQUIRE(agent.checklist().pairs().size() == 1);
+        CHECK(agent.checklist().pair(0).remote.address == remote);
+        // Nor is it ever checked.
+        for (int tick = 1; tick <= 6; ++tick) {
+            (void)agent.handle_timeout(Agent::time_type{} + std::chrono::milliseconds(50 * tick));
+            while (auto out = agent.poll_write()) CHECK(out->to != late_remote);
+        }
+    }
+
+    TEST_CASE("a local candidate added after local_candidates_done() is rejected") {
+        Agent agent{trickle_config()};
+        REQUIRE(agent.handle_write(add_local_candidate(host_candidate(local, kComponentRtp))));
+        REQUIRE(agent.handle_write(add_remote_candidate(host_candidate(remote, kComponentRtp))));
+        REQUIRE(agent.handle_write(start_ice_checks()));
+        REQUIRE(agent.handle_write(local_candidates_done()));
+
+        // The application's own mistake: it has said it will convey no more.
+        const auto r =
+            agent.handle_write(add_local_candidate(host_candidate(late_local, kComponentRtp)));
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().message ==
+              std::optional<std::string>{"local candidates were signaled complete (RFC 8838 §13)"});
+        CHECK(agent.checklist().pairs().size() == 1);
+    }
+
+    // The default configuration: Start() marks both sides done, so nothing
+    // can be added after it unless trickle was asked for.
+    TEST_CASE("without trickle nothing can be added after Start()") {
+        IceAgentConfig cfg;
+        cfg.local = {"aufrag", "apwd"};
+        cfg.remote = {"bufrag", "bpwd"};
+        Agent agent{cfg};
+        REQUIRE(agent.handle_write(add_local_candidate(host_candidate(local, kComponentRtp))));
+        REQUIRE(agent.handle_write(add_remote_candidate(host_candidate(remote, kComponentRtp))));
+        REQUIRE(agent.handle_write(start_ice_checks()));
+
+        const auto r =
+            agent.handle_write(add_local_candidate(host_candidate(late_local, kComponentRtp)));
+        REQUIRE_FALSE(r.has_value());
+        REQUIRE(
+            agent.handle_write(add_remote_candidate(host_candidate(late_remote, kComponentRtp))));
+        REQUIRE(agent.checklist().pairs().size() == 1);
+        CHECK(agent.checklist().pair(0).local.address == local);
+        CHECK(agent.checklist().pair(0).remote.address == remote);
+    }
+
+    // RFC 8838 §13, last paragraph: "in all cases, an agent MUST NOT trickle
+    // any new candidates within an ICE session after nomination of a
+    // candidate pair". A trickle session can complete without either side
+    // having signaled done; the conclusion itself then closes both sides.
+    TEST_CASE("no candidate can be added after ICE has concluded, done signals or not") {
+        const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 21200);
+        const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 21201);
+        Agent alice{trickle_config()};
+        IceAgentConfig bob_cfg = trickle_config();
+        bob_cfg.local = {"bufrag", "bpwd"};
+        bob_cfg.remote = {"aufrag", "apwd"};
+        bob_cfg.role = IceRole::Controlled;
+        bob_cfg.tiebreaker = 50;
+        Agent bob{bob_cfg};
+        REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+        REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+        REQUIRE(bob.handle_write(add_local_candidate(host_candidate(bob_addr, kComponentRtp))));
+        REQUIRE(bob.handle_write(add_remote_candidate(host_candidate(alice_addr, kComponentRtp))));
+        REQUIRE(alice.handle_write(start_ice_checks()));
+        REQUIRE(bob.handle_write(start_ice_checks()));
+        pump(alice, bob);
+        REQUIRE(alice.state() == ChecklistState::Completed);
+        CHECK(has_kind(drain_events(alice), IceAgentEvent::Kind::Completed));
+
+        const auto r =
+            alice.handle_write(add_local_candidate(host_candidate(late_local, kComponentRtp)));
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().message ==
+              std::optional<std::string>{
+                  "ICE has concluded; new candidates need a restart (RFC 8838 §13)"});
+        REQUIRE(
+            alice.handle_write(add_remote_candidate(host_candidate(late_remote, kComponentRtp))));
+        CHECK(alice.checklist().pairs().size() == 1);
+    }
+
+    TEST_CASE("an ICE restart reopens both sides") {
+        Agent agent{trickle_config()};
+        REQUIRE(agent.handle_write(add_local_candidate(host_candidate(local, kComponentRtp))));
+        REQUIRE(agent.handle_write(add_remote_candidate(host_candidate(remote, kComponentRtp))));
+        REQUIRE(agent.handle_write(start_ice_checks()));
+        REQUIRE(agent.handle_write(local_candidates_done()));
+        REQUIRE(agent.handle_write(remote_candidates_done()));
+        REQUIRE_FALSE(
+            agent.handle_write(add_local_candidate(host_candidate(late_local, kComponentRtp)))
+                .has_value());
+
+        REQUIRE(agent.handle_write(restart_ice({"aufrag2", "apwd2"}, {"bufrag2", "bpwd2"})));
+        REQUIRE(agent.handle_write(add_local_candidate(host_candidate(late_local, kComponentRtp))));
+        REQUIRE(
+            agent.handle_write(add_remote_candidate(host_candidate(late_remote, kComponentRtp))));
+        CHECK(agent.checklist().pairs().empty());  // a fresh generation, not started yet
+    }
+}

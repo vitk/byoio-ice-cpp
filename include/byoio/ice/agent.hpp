@@ -68,10 +68,12 @@ struct IceAgentConfig {
     Duration ta{std::chrono::milliseconds(50)};
     // RFC 8838 Trickle ICE: when true, add_local_candidate()/
     // add_remote_candidate() keep working after Start() (incremental
-    // pairing), and Failed is only declared once both
-    // local_candidates_done()/remote_candidates_done() have been sent. When
-    // false (default), Start() behaves exactly as in M8: one-shot pairing,
-    // both sides implicitly "done" immediately.
+    // pairing) until that side signals done, and Failed is only declared
+    // once both local_candidates_done()/remote_candidates_done() have been
+    // sent. When false (default), Start() behaves exactly as in M8:
+    // one-shot pairing, both sides implicitly "done" immediately. After a
+    // side is done -- or ICE has concluded -- a local candidate is refused
+    // with an error (§13) and a remote one is ignored (§14).
     bool trickle = false;
     // RFC 8445 §4.2: ICE-lite mode. Forces the Controlled role (unless
     // peer_is_lite), restricts add_local_candidate() to Host candidates,
@@ -229,6 +231,19 @@ public:
                     return Error{ErrorCategory::Invalid, 0,
                                  "ICE-lite agents may only use host candidates"};
                 }
+                // RFC 8838 §13: once an agent has conveyed end-of-candidates
+                // it "MUST NOT convey any more candidates", and "MUST NOT
+                // trickle any new candidates ... after nomination"; new ones
+                // are possible "only through an ICE restart". Both are the
+                // application's own doing, so both are errors.
+                if (concluded_) {
+                    return Error{ErrorCategory::Invalid, 0,
+                                 "ICE has concluded; new candidates need a restart (RFC 8838 §13)"};
+                }
+                if (local_done_) {
+                    return Error{ErrorCategory::Invalid, 0,
+                                 "local candidates were signaled complete (RFC 8838 §13)"};
+                }
                 if (started_) {
                     insert_trickled_pairs(bounded_pairs({cmd.candidate}, remote_candidates_));
                 }
@@ -236,6 +251,14 @@ public:
                 return {};
             }
             case IceAgentCmd::Kind::AddRemoteCandidate: {
+                // RFC 8838 §14: after receiving end-of-candidates the agent
+                // "MUST ignore any newly received candidates", and none can
+                // follow a nomination either (§13). Ignored rather than
+                // refused: the message is the peer's, and the application
+                // must be able to hand over whatever signaling delivers.
+                // Peer-reflexive candidates learned from checks do not come
+                // through here and are unaffected.
+                if (concluded_ || remote_done_) return {};
                 if (started_) {
                     insert_trickled_pairs(bounded_pairs(local_candidates_, {cmd.candidate}));
                 }

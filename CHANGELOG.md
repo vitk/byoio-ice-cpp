@@ -127,6 +127,19 @@ people reading the history -- not a compatibility promise.
   such a response now ends the transaction with an `Error` event. The
   STUN client part was not in the review; it is the sibling of the ICE
   one.
+- **`IceAgent` accepted candidates after end-of-candidates.** RFC 8838
+  §14 has an agent "MUST ignore any newly received candidates" once it
+  has received an end-of-candidates indication, and §13 has it convey no
+  more of its own. Both were accepted, paired and checked. Behavior
+  change: after `local_candidates_done()`, or after ICE has concluded,
+  `add_local_candidate()` now returns an error, since that is the
+  application's own doing. After `remote_candidates_done()`, or after
+  ICE has concluded, `add_remote_candidate()` is ignored rather than
+  refused, so an application can pass on whatever signaling delivers.
+  In the default configuration `Start()` marks both sides done, so
+  nothing can be added after `Start()` without `trickle`; the README
+  already described it that way. Peer-reflexive candidates learned from
+  checks are unaffected, and `restart_ice()` reopens both sides.
 
 ## [0.16.1] — 2026-12-06
 
