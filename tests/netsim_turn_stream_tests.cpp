@@ -346,6 +346,9 @@ TEST_CASE("TLS verifies trust and hostname, distinguishes close_notify from abru
     constexpr auto certificate_rejected = ERR_PACK(ERR_LIB_SSL, 0, SSL_R_CERTIFICATE_VERIFY_FAILED);
     constexpr auto unexpected_eof = ERR_PACK(ERR_LIB_SSL, 0, SSL_R_UNEXPECTED_EOF_WHILE_READING);
     constexpr auto bad_record = ERR_PACK(ERR_LIB_SSL, 0, SSL_R_DECRYPTION_FAILED_OR_BAD_RECORD_MAC);
+    // What OpenSSL 3.2 and later report for one instead. The reason is
+    // SSL_R_RECORD_LAYER_FAILURE, which OpenSSL 3.0's headers do not name.
+    constexpr auto record_layer_failure = ERR_PACK(ERR_LIB_SSL, 0, 313);
     // 0: a clean close. 1: a certificate that is not trusted. 2: a name that
     // does not match the certificate. 3: EOF while open. 4: a corrupt record.
     // 5: EOF after close_notify. 6: an expired certificate. 7: a certificate
@@ -364,13 +367,10 @@ TEST_CASE("TLS verifies trust and hostname, distinguishes close_notify from abru
             // the failing call finds the error there. Only then -- the queue
             // is the thread's, and the server's handshake below empties it.
             if (client.state() == TlsStream::State::Failed) {
-                // The reason is still at the end of the queue it was taken
-                // from. A failed signature check queues a lower layer's errors
-                // first, under the reason, so there the reason is the last;
-                // every other failure here queues the reason alone.
-                CHECK((scenario == 7 ? ERR_peek_last_error() : ERR_peek_error()) ==
-                      certificate_rejected);
-                if (scenario == 7) CHECK(ERR_GET_LIB(ERR_peek_error()) != ERR_LIB_SSL);
+                // Both ends of the queue are left in place, where failure()
+                // read them.
+                CHECK(client.failure().error_code == ERR_peek_last_error());
+                CHECK(client.failure().cause_code == ERR_peek_error());
             }
             auto a = client.drain_ciphertext();
             if (!a.empty()) REQUIRE(server.feed(to_span(a)));
@@ -383,18 +383,27 @@ TEST_CASE("TLS verifies trust and hostname, distinguishes close_notify from abru
         }
         if (scenario == 1 || scenario == 2 || scenario == 6 || scenario == 7) {
             CHECK(client.state() == TlsStream::State::Failed);
-            // Every rejected certificate gives the same two codes, whatever
-            // errors the check queued under them; the verification result is
-            // what tells them apart. In the first the certificate is its own
-            // issuer and not trusted: a self-signed certificate at depth zero,
-            // not one found in a chain. In the last it is issued by a root the
-            // client trusts, with a signature another key made.
-            CHECK(client.failure() ==
-                  TlsStream::Failure{SSL_ERROR_SSL, certificate_rejected,
-                                     scenario == 1   ? X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT
-                                     : scenario == 2 ? X509_V_ERR_HOSTNAME_MISMATCH
-                                     : scenario == 6 ? X509_V_ERR_CERT_HAS_EXPIRED
-                                                     : X509_V_ERR_CERT_SIGNATURE_FAILURE});
+            // Every rejected certificate gives the same ssl_error and
+            // error_code, and the verification result is what tells them
+            // apart. In the first the certificate is its own issuer and not
+            // trusted: a self-signed certificate at depth zero, not one found
+            // in a chain. In the last it is issued by a root the client
+            // trusts, with a signature another key made: the check queues its
+            // own errors first, and which layer they come from is the OpenSSL
+            // build's. That is the failure that tells the two codes apart
+            // wherever only one error is queued for a corrupt record.
+            const auto failure = client.failure();
+            CHECK(failure.ssl_error == SSL_ERROR_SSL);
+            CHECK(failure.error_code == certificate_rejected);
+            CHECK(failure.verify_result == (scenario == 1   ? X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT
+                                            : scenario == 2 ? X509_V_ERR_HOSTNAME_MISMATCH
+                                            : scenario == 6 ? X509_V_ERR_CERT_HAS_EXPIRED
+                                                            : X509_V_ERR_CERT_SIGNATURE_FAILURE));
+            if (scenario == 7) {
+                CHECK(ERR_GET_LIB(failure.cause_code) != ERR_LIB_SSL);
+            } else {
+                CHECK(failure.cause_code == certificate_rejected);
+            }
             continue;
         }
         REQUIRE(client.state() == TlsStream::State::Open);
@@ -410,21 +419,35 @@ TEST_CASE("TLS verifies trust and hostname, distinguishes close_notify from abru
             if (scenario == 4) {
                 CHECK(client.read().empty());
                 CHECK(client.state() == TlsStream::State::Failed);
-                // The cause, not the "record layer failure" that OpenSSL 3.2
-                // and later queue behind it. OpenSSL 3.0 and 3.1 queue the one
-                // error, so there this cannot tell the first from the last.
-                CHECK(client.failure() == TlsStream::Failure{SSL_ERROR_SSL, bad_record, 0});
-                CHECK(ERR_peek_error() == bad_record);
+                // error_code is the SSL library's reason, and is the last
+                // error: the corrupt record's own on OpenSSL 3.0 and 3.1, and
+                // on 3.2 and later the "record layer failure" it is summed up
+                // as. cause_code is the first: the corrupt record's own reason
+                // where the SSL library's is the only error, otherwise a lower
+                // layer's, as the provider's "bad decrypt" of OpenSSL 4.1 is.
+                const auto failure = client.failure();
+                CHECK(failure.ssl_error == SSL_ERROR_SSL);
+                CHECK(failure.verify_result == 0);
+                CHECK((failure.error_code == bad_record ||
+                       failure.error_code == record_layer_failure));
+                CHECK((failure.cause_code == bad_record ||
+                       ERR_GET_LIB(failure.cause_code) != ERR_LIB_SSL));
+                // Both ends of the queue, left in place.
+                CHECK(failure.error_code == ERR_peek_last_error());
+                CHECK(failure.cause_code == ERR_peek_error());
             } else {
                 CHECK(client.transport_eof() == plaintext);
                 CHECK(client.read().empty());
                 CHECK(client.state() == TlsStream::State::Failed);
-                CHECK(client.failure() == TlsStream::Failure{SSL_ERROR_SSL, unexpected_eof, 0});
+                // EOF queues the one error on every OpenSSL version.
+                CHECK(client.failure() ==
+                      TlsStream::Failure{SSL_ERROR_SSL, unexpected_eof, unexpected_eof, 0});
             }
         } else if (scenario == 3) {
             client.transport_eof();
             CHECK(client.state() == TlsStream::State::Failed);
-            CHECK(client.failure() == TlsStream::Failure{SSL_ERROR_SSL, unexpected_eof, 0});
+            CHECK(client.failure() ==
+                  TlsStream::Failure{SSL_ERROR_SSL, unexpected_eof, unexpected_eof, 0});
         } else {
             server.shutdown();
             auto bytes = server.drain_ciphertext();
@@ -455,7 +478,6 @@ TEST_CASE("TLS input bounds, context validation and EOF during handshake") {
     CHECK_FALSE(client.feed(to_span(Bytes(256 * 1024 + 1))));
     (void)client.transport_eof();
     CHECK(client.state() == TlsStream::State::Failed);
-    CHECK(client.failure() ==
-          TlsStream::Failure{SSL_ERROR_SSL,
-                             ERR_PACK(ERR_LIB_SSL, 0, SSL_R_UNEXPECTED_EOF_WHILE_READING), 0});
+    constexpr auto unexpected_eof = ERR_PACK(ERR_LIB_SSL, 0, SSL_R_UNEXPECTED_EOF_WHILE_READING);
+    CHECK(client.failure() == TlsStream::Failure{SSL_ERROR_SSL, unexpected_eof, unexpected_eof, 0});
 }

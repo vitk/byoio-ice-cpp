@@ -18,21 +18,23 @@ public:
     // Why the stream is Failed, as OpenSSL reported it when it turned so. All
     // zero until then, and meaningful only in State::Failed, which a stream
     // never leaves. Raw OpenSSL values, for the application to decode with
-    // ERR_error_string() and X509_verify_cert_error_string(). It takes all
-    // three: every rejected certificate gives the same ssl_error and
-    // error_code, and verify_result is what tells an untrusted one from a
-    // name that does not match it.
+    // ERR_error_string() and X509_verify_cert_error_string(). Every rejected
+    // certificate gives the same ssl_error and error_code, and verify_result
+    // is what tells an untrusted one from a name that does not match it.
     struct Failure {
         int ssl_error = 0;  // SSL_get_error(): SSL_ERROR_SSL, ...
-        // The SSL library's own reason, of the errors the failing call
-        // queued; 0 if it queued none. The queue is cleared before each call,
-        // and a failing call can queue several errors. The first is the
-        // reason when the SSL library queued it; what follows only summarizes
-        // it, as OpenSSL 3.2 and later follow a corrupt record's "decryption
-        // failed or bad record mac" with "record layer failure". Otherwise the
-        // first errors are a lower layer's, as a failed signature check's are,
-        // and the SSL library's reason is the last.
+        // The SSL library's own reason: the newest error the failing call
+        // queued, 0 if it queued none. The layers below queue theirs first,
+        // and OpenSSL 3.2 and later sum a corrupt record up as "record layer
+        // failure" rather than naming its cause.
         unsigned long error_code = 0;
+        // The deepest cause: the oldest error the call queued. The same as
+        // error_code when the SSL library's was the only one. Otherwise a
+        // lower layer's, as a failed signature check's own errors are, and
+        // which layer is the OpenSSL version's: a corrupt record's own
+        // reason is the cause up to 3.5, and 4.1 queues a provider's "bad
+        // decrypt" before it.
+        unsigned long cause_code = 0;
         long verify_result = 0;  // SSL_get_verify_result(): of the last certificate check
         bool operator==(const Failure&) const = default;
     };
@@ -143,23 +145,18 @@ public:
 
 private:
     // Called on every result but success. WANT_READ and WANT_WRITE leave the
-    // state as it is. A failure keeps its reason. The error queue is peeked
-    // at, not drained, so code that reads it right after the failing call
-    // still finds the error there.
+    // state as it is. A failure keeps its reason: the two ends of the error
+    // queue, peeked at and not drained, so code that reads them right after
+    // the failing call still finds them there.
     void check(int r) {
         const int e = SSL_get_error(ssl_, r);
         if (e == SSL_ERROR_ZERO_RETURN) {
             state_ = State::Closed;
         } else if (e != SSL_ERROR_WANT_READ && e != SSL_ERROR_WANT_WRITE) {
-            failure_ = Failure{e, ssl_reason(), SSL_get_verify_result(ssl_)};
+            failure_ =
+                Failure{e, ERR_peek_last_error(), ERR_peek_error(), SSL_get_verify_result(ssl_)};
             state_ = State::Failed;
         }
-    }
-    // Failure::error_code. Only the two ends of the queue are read: draining
-    // it would take the errors from the application.
-    static unsigned long ssl_reason() {
-        const unsigned long first = ERR_peek_error();
-        return ERR_GET_LIB(first) == ERR_LIB_SSL ? first : ERR_peek_last_error();
     }
     static constexpr std::size_t capacity = std::size_t{256} * 1024;
     SSL* ssl_ = nullptr;

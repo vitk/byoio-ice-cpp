@@ -103,18 +103,18 @@ sends close_notify; keep pumping to complete the reciprocal shutdown. At socket
 EOF, `transport_eof()` returns any remaining plaintext; process it and keep
 calling `read()` until empty. Absence of close_notify produces `Failed`.
 
-`failure()` says why a stream is `Failed`: OpenSSL's own three values, as it
+`failure()` says why a stream is `Failed`: OpenSSL's own values, as it
 reported them when the stream turned so -- `ssl_error` from `SSL_get_error()`,
-`error_code`, and `verify_result` from `SSL_get_verify_result()` -- all zero
-before any failure. Decode them with `ERR_error_string()` and
-`X509_verify_cert_error_string()`. `error_code` is the SSL library's reason,
-which a failing call can queue among other errors: the first of them when the
-SSL library queued it (a corrupt record's `decryption failed or bad record
-mac`), otherwise the last (a failed signature check's errors come under
-`certificate verify failed`). It takes all three to tell an untrusted
-certificate from a hostname that does not match it: every rejected
-certificate is `certificate verify failed`, and differs only in
-`verify_result`.
+`error_code`, `cause_code`, and `verify_result` from `SSL_get_verify_result()`
+-- all zero before any failure. Decode the codes with `ERR_error_string()`
+and `verify_result` with `X509_verify_cert_error_string()`. A failing call
+can queue several errors. `error_code` is the newest, the SSL library's own
+reason, and `cause_code` the oldest, the deepest cause; the same when only
+one was queued. For a corrupt record the reason is `record layer failure` on
+OpenSSL 3.2 and later, and on 4.1 the cause is a provider's `bad decrypt`,
+queued ahead of the library's own reason. It takes `verify_result` to tell an
+untrusted certificate from a hostname that does not match it: every rejected
+certificate is `certificate verify failed`.
 
 `tests/netsim_turn_stream_tests.cpp` contains the complete adapter/pump, including
 UDP relay sockets. Use one `TurnServerAgent` per stream connection; do not share
