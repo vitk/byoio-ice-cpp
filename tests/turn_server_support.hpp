@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -62,6 +63,19 @@ inline Bytes from_hex(std::string_view h) {
 // integrity-protected requests with a known key and have the server verify them
 // (zeros == zeros) without depending on real OpenSSL in the state-machine tests.
 static_assert(byoio::crypto::CryptoProvider<byoio::crypto::NullCrypto>);
+// A provider whose generator fails once `random_fails` is set. CryptoProvider
+// lets random_bytes throw, and OpenSSLCrypto does when RAND_bytes fails;
+// everything else about this one is NullCrypto's. It has to work at first:
+// the agent's nonce validator seeds its secret from the provider at
+// construction.
+inline bool random_fails = false;
+struct RandomFailsCrypto : byoio::crypto::NullCrypto {
+    void random_bytes(byoio::core::MutByteSpan out) const {
+        if (random_fails) throw std::runtime_error("random generator failed");
+        byoio::crypto::NullCrypto::random_bytes(out);
+    }
+};
+static_assert(byoio::crypto::CryptoProvider<RandomFailsCrypto>);
 
 inline TimePoint test_now{};
 
@@ -341,8 +355,9 @@ inline const ServerAction* find_action(const std::vector<ServerAction>& v, Serve
 
 // ---- harness ----
 
+template <class CP = byoio::crypto::NullCrypto>
 struct Harness {
-    Server agent;
+    TurnServerAgent<CP> agent;
     std::vector<ServerAction> actions;
 
     Harness() { agent.set_now(test_now); }
@@ -427,7 +442,8 @@ struct Harness {
 };
 
 // Complete an allocation for `c` on `r`, draining the AllocateRelaySocket action.
-inline void complete_allocate(Harness& h, TransportAddress c, TransportAddress r) {
+template <class H>
+void complete_allocate(H& h, TransportAddress c, TransportAddress r) {
     TxnId txn{};
     txn[0] = std::byte{0x01};
     h.deliver(c, make_allocate(txn));

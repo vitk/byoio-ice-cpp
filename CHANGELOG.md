@@ -32,7 +32,18 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **A crypto provider that failed while the TURN server relayed terminated
+  the process.** The transaction id of a server-originated Data indication
+  comes from the provider's `random_bytes`, which may throw
+  (`OpenSSLCrypto` does when OpenSSL's random generator fails).
+  `TurnServerAgent::new_txn()` was declared `noexcept`, so on the relay
+  path that exception ended the process instead of reaching the
+  application. It is no longer `noexcept`. It takes a failure of the
+  random generator, which is rare. Same class as the `core::Cursor`
+  readers fixed in 0.16.2, reached through a call instead of a built
+  message.
 
 ## [0.16.2] — 2026-12-06
 

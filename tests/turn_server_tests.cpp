@@ -461,6 +461,45 @@ TEST_SUITE("TurnServerAgent: peer -> client data") {
         CHECK(cd.value().data == from_hex("cafebabe"));
     }
 
+    // The transaction id of a server-originated Data indication comes from
+    // the crypto provider, and a provider may throw there (OpenSSLCrypto
+    // does when its generator fails). new_txn() was noexcept, so on this
+    // path that exception terminated the process. It must reach the caller.
+    TEST_CASE("A provider that fails while the server relays throws to the caller, not terminate") {
+        TestAccess::set_now(TimePoint{});
+        Harness<RandomFailsCrypto> h;
+        complete_allocate(h, client, relayed);
+
+        TxnId cp{};
+        cp[0] = std::byte{0xC1};
+        h.deliver(client, make_create_permission(cp, peer));
+        (void)h.drain_one();
+
+        struct Arm {  // the generator fails from here on, and only in this test
+            bool was = random_fails;
+            Arm() { random_fails = true; }
+            ~Arm() { random_fails = was; }
+        } arm;
+
+        TurnServerEvent dg{};
+        dg.kind = TurnServerEvent::Kind::PeerDatagram;
+        dg.relayed = relayed;
+        dg.peer = peer;
+        dg.data = from_hex("5254504f52545f");
+        CHECK_THROWS_AS(h.agent.handle_event(dg), std::runtime_error);
+
+        // The ICMP path takes its transaction id from the same helper.
+        TurnServerEvent ic{};
+        ic.kind = TurnServerEvent::Kind::PeerIcmp;
+        ic.relayed = relayed;
+        ic.peer = peer;
+        ic.icmp = Icmp{0x0B, 0x00, from_hex("001122334455")};
+        CHECK_THROWS_AS(h.agent.handle_event(ic), std::runtime_error);
+
+        // Neither reached the client.
+        CHECK_FALSE(h.try_write().has_value());
+    }
+
     TEST_CASE("Peer datagram without a permission/channel is silently dropped") {
         TestAccess::set_now(TimePoint{});
         Harness h;

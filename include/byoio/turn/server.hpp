@@ -433,7 +433,10 @@ private:
     TimePoint now_{seed_now()};  // last-seen time (handle_timeout advances)
 
     // ---- helpers ----
-    TxnId new_txn() noexcept {
+    // Not noexcept: the provider may throw from random_bytes, and the relay
+    // paths that call this are not noexcept either, so that exception
+    // reaches the application. Declared noexcept it terminated the process.
+    TxnId new_txn() {
         // Transaction ids for server-originated Data indications: random per
         // RFC 8489 §6.2.2 ("SHOULD be cryptographically secure... uniform"),
         // not the old predictable 1,2,3... sequence (harmless functionally,

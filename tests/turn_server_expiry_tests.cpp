@@ -29,7 +29,7 @@ using namespace byoio::turn;
 using namespace byoio::test;
 
 TEST_CASE("DONT-FRAGMENT: 420 when DF is unsupported, honored when enabled (§7.2/§11.2)") {
-    auto allocate_df = [](Harness& h, TxnId txn) {
+    auto allocate_df = [](Harness<>& h, TxnId txn) {
         TurnMessage m;
         m.method = kMethodAllocate;
         m.cls = MsgClass::Request;
