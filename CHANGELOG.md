@@ -32,6 +32,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.17.0] — 2026-12-06
+
 ### Added
 
 - **A release check, `tools/release_check/release-check.sh`, which CI runs
@@ -46,14 +50,15 @@ people reading the history -- not a compatibility promise.
   `State::Failed` kept no reason, and its next call began by clearing
   OpenSSL's error queue, so an application could only report "TLS failed".
   It now keeps what OpenSSL reported when the stream turned `Failed`:
-  `ssl_error`, `error_code` and the certificate `verify_result`, three
-  integers for `ERR_error_string()` and `X509_verify_cert_error_string()` to
-  decode, and `cause_code`. A failing call can queue several errors:
-  `error_code` is the newest, the SSL library's own reason -- `record layer
-  failure` for a corrupt record, on OpenSSL 3.2 and later -- and `cause_code`
-  the oldest, the deepest cause, where a lower layer queued one first. It
-  takes all of them: every rejected certificate gives the same `ssl_error`
-  and `error_code`, and differs only in `verify_result`. Additive; no
+  `ssl_error`, from `SSL_get_error()`; `error_code` and `cause_code`, for
+  `ERR_error_string()` to decode; and the certificate `verify_result`, for
+  `X509_verify_cert_error_string()`. A failing call can queue several
+  errors. `error_code` is the newest, the SSL library's own reason --
+  `record layer failure` for a corrupt record, on OpenSSL 3.2 and later --
+  and `cause_code` the oldest, the deepest cause, where a lower layer
+  queued one first. Every rejected certificate gives the same `ssl_error`
+  and `error_code`, and differs only in `verify_result`: that is what tells
+  an untrusted one from a name that does not match it. Additive; no
   allocation.
 
 ### Fixed
@@ -67,7 +72,9 @@ people reading the history -- not a compatibility promise.
   application. It is no longer `noexcept`. It takes a failure of the
   random generator, which is rare. Same class as the `core::Cursor`
   readers fixed in 0.16.2, reached through a call instead of a built
-  message.
+  message. With it the rule is written down: no function on a path to
+  `random_bytes` is `noexcept`, directly or through a call (the crypto
+  README and `CONTRIBUTING.md`).
 
 ## [0.16.2] — 2026-12-06
 
