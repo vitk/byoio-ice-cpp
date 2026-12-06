@@ -36,12 +36,12 @@ the gitignored, re-fetchable download cache plus an auto-generated
 `toc` prints the table of contents as the RFC lays it out. Three layouts
 are in use: RFC 7675, 7983 and 8445 follow each title with `. . . . 40`
 leaders, RFC 8489 runs the dots together against the page number, and RFC
-8656 prints bare entries. The table is taken as the block between its
-heading and the first section of the body, so all three read the same; an
-RFC with no table, or an empty one, is reported with exit 1 rather than
-printed as nothing. `tools/test_rfc_tool.py` has a fixture per layout and,
-where the cache exists, checks every cached RFC's table against the
-headings of its body:
+8656 prints bare entries (RFC 8838 does too, and wraps one title over two
+lines). The table is taken as the block between its heading and the first
+section of the body, so all three read the same; an RFC with no table, or an
+empty one, is reported with exit 1 rather than printed as nothing.
+`tools/test_rfc_tool.py` has a fixture per layout and, where the cache
+exists, checks every cached RFC's table against the headings of its body:
 
 ```sh
 python3 tools/test_rfc_tool.py

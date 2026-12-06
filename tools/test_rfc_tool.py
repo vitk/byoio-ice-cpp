@@ -3,13 +3,16 @@
 
 The table of contents of a plaintext RFC comes in three layouts: dot
 leaders with a page number (RFC 7675, 7983, 8445), the dots run together
-against the page number (RFC 8489), and bare entries (RFC 8656). The
-command used to recognize only the first, and printed nothing for the other
-two. Each layout is a short fixture here, written as the RFC renders it,
-with the page header and footer that fall inside a table that runs over a
-page. The last test reads every RFC in the local cache -- skipped where
-there is none, as in CI -- and requires each printed entry to be a heading
-of the body, and each heading of the body to be an entry.
+against the page number (RFC 8489), and bare entries (RFC 8656; RFC 8838
+too, with one title wrapped over two lines). The command used to recognize
+only the first, and printed nothing for the other two. Each layout is a
+short fixture here, written as the RFC renders it, with the page header and
+footer that fall inside a table that runs over a page. The last test reads
+every RFC in the local cache -- skipped where there is none, as in CI -- and
+requires each printed entry to be a heading of the body, and each heading of
+the body to be an entry. That check reads the table with entries_of(), which
+has a test of its own: a mismatch can be blamed on `toc` only if the reading
+is right first.
 
 Run: python3 tools/test_rfc_tool.py [-v]
 """
@@ -107,6 +110,21 @@ Table of Contents
    Body text.
 """
 
+# RFC 8838 prints bare entries too, and one of its titles is too long for a
+# line: the rest of the title follows on the next line, indented further.
+BARE_WRAPPED_TOC = [
+    "   1.  Introduction",
+    "   5.  Handling the Initial ICE Description and Generating the Initial",
+    "           ICE Response",
+    "   6.  Handling the Initial ICE Response",
+    "      6.1.  Some Subsection",
+    "   Acknowledgements",
+    "   Authors' Addresses",
+]
+
+BARE_WRAPPED = ("Table of Contents\n\n" + "\n".join(BARE_WRAPPED_TOC) +
+                "\n\n1.  Introduction\n\n   Body text.\n")
+
 NO_TABLE = """\
 Example
 
@@ -187,15 +205,24 @@ def entries_of(toc):
     page numbers, a title too long for one line has them only on its second
     line, so a line that ends without one is followed by the rest of that
     entry; a line with no section number and no entry waiting above it is an
-    unnumbered entry. Without page numbers every line is an entry."""
+    unnumbered entry. Without page numbers, a line that opens no entry and is
+    indented further than the line above it is the rest of that entry's title
+    (RFC 8838's section 5)."""
     paginated = any(_LEADER.search(line) for line in toc)
     entries, waiting = [], False
+    previous_indent = None
     for line in toc:
+        text = line.strip()
+        indent = len(line) - len(line.lstrip())
         if waiting:
-            entries[-1] = join(entries[-1], line.strip())
+            entries[-1] = join(entries[-1], text)
             waiting = False
+        elif (not paginated and not _ENTRY.match(text) and previous_indent is not None
+              and indent > previous_indent):
+            entries[-1] = join(entries[-1], text)
         else:
-            entries.append(line.strip())
+            entries.append(text)
+            previous_indent = indent
             waiting = paginated and not re.search(r"\d+\s*$", line)
     out = []
     for text in entries:
@@ -297,6 +324,10 @@ class Toc(unittest.TestCase):
             "   Authors' Addresses",
         ]))
 
+    def test_a_title_wrapped_in_a_bare_table_keeps_both_lines(self):
+        code, out, _ = self.toc(BARE_WRAPPED)
+        self.assertEqual((code, out.splitlines()), (0, BARE_WRAPPED_TOC))
+
     def test_body_text_is_not_read_as_entries(self):
         body_line = "   Body text, with dots that look like leaders . . . . . . . . . . . .  7"
         _, out, _ = self.toc(SPACED.replace("   Body text.\n", body_line + "\n"))
@@ -331,6 +362,23 @@ class Toc(unittest.TestCase):
     def test_any_indentation_makes_a_numbered_line_an_entry(self):
         text = BARE.replace("     3.1.  Transports\n", "  3.1.  Transports\n")
         self.assertIn("  3.1.  Transports", self.toc(text)[1].splitlines())
+
+
+class EntriesOf(unittest.TestCase):
+    """entries_of() is how the cached-RFC check reads what `toc` prints. A
+    mismatch with an RFC's body can be blamed on `toc` only if this reading
+    is right first: on RFC 8838 it read the second line of a wrapped title as
+    an entry of its own and reported the tool wrong."""
+
+    def test_a_wrapped_title_in_a_bare_table_is_one_entry(self):
+        self.assertEqual(entries_of(BARE_WRAPPED_TOC), [
+            ("1.", "Introduction"),
+            ("5.", "Handling the Initial ICE Description and Generating the Initial ICE Response"),
+            ("6.", "Handling the Initial ICE Response"),
+            ("6.1.", "Some Subsection"),
+            (None, "Acknowledgements"),
+            (None, "Authors' Addresses"),
+        ])
 
 
 @unittest.skipUnless(any(pathlib.Path(rfc_tool.CACHE_DIR).glob("rfc*.txt")),

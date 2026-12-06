@@ -42,6 +42,13 @@ people reading the history -- not a compatibility promise.
   RFC 8828 for it (README, `docs/conformance.md`, the module READMEs, the
   `byoio/ice` headers, the tests and `tools/rfcs/manifest.json`) now name the
   draft. Documentation only.
+- **The check of `rfc_tool toc` against every cached RFC misread RFC 8838.**
+  Its table of contents prints bare entries like RFC 8656's, but wraps one
+  title over two lines; the test read the second line as an entry of its own
+  and reported the tool wrong for a table the tool prints correctly. The
+  reading is fixed and has a test of its own; a fixture covers the layout.
+  Test-only, and visible only where the RFC cache exists (CI skips that
+  check).
 
 ## [0.16.1] — 2026-12-06
 
