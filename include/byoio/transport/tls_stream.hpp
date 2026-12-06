@@ -15,6 +15,19 @@ namespace byoio::transport {
 class TlsStream {
 public:
     enum class State { Handshaking, Open, Closing, Closed, Failed };
+    // Why the stream is Failed, as OpenSSL reported it when it turned so. All
+    // zero until then, and meaningful only in State::Failed, which a stream
+    // never leaves. Raw OpenSSL values, for the application to decode with
+    // ERR_error_string() and X509_verify_cert_error_string(). It takes all
+    // three: every rejected certificate gives the same ssl_error and
+    // error_code, and verify_result is what tells an untrusted one from a
+    // name that does not match it.
+    struct Failure {
+        int ssl_error = 0;             // SSL_get_error(): SSL_ERROR_SSL, ...
+        unsigned long error_code = 0;  // ERR_peek_last_error(): 0 if nothing was queued
+        long verify_result = 0;        // SSL_get_verify_result(): of the last certificate check
+        bool operator==(const Failure&) const = default;
+    };
     TlsStream(SSL_CTX* context, bool server, const std::string& hostname = {}) {
         if (!context) throw std::invalid_argument("null TLS context");
         ssl_ = SSL_new(context);
@@ -47,6 +60,7 @@ public:
     TlsStream(const TlsStream&) = delete;
     TlsStream& operator=(const TlsStream&) = delete;
     State state() const noexcept { return state_; }
+    Failure failure() const noexcept { return failure_; }
     // Bound ciphertext retained by the engine; pump between feeds.
     bool feed(core::ByteSpan bytes) {
         if (state_ == State::Failed ||
@@ -120,15 +134,22 @@ public:
     }
 
 private:
+    // Called on every result but success. WANT_READ and WANT_WRITE leave the
+    // state as it is. A failure keeps its reason. The error queue is peeked
+    // at, not drained, so code that reads it right after the failing call
+    // still finds the error there.
     void check(int r) {
         const int e = SSL_get_error(ssl_, r);
-        if (e == SSL_ERROR_ZERO_RETURN)
+        if (e == SSL_ERROR_ZERO_RETURN) {
             state_ = State::Closed;
-        else if (e != SSL_ERROR_WANT_READ && e != SSL_ERROR_WANT_WRITE)
+        } else if (e != SSL_ERROR_WANT_READ && e != SSL_ERROR_WANT_WRITE) {
+            failure_ = Failure{e, ERR_peek_last_error(), SSL_get_verify_result(ssl_)};
             state_ = State::Failed;
+        }
     }
     static constexpr std::size_t capacity = std::size_t{256} * 1024;
     SSL* ssl_ = nullptr;
     State state_ = State::Handshaking;
+    Failure failure_{};
 };
 }  // namespace byoio::transport

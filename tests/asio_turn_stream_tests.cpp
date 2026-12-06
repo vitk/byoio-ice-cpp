@@ -393,6 +393,13 @@ TEST_CASE("real TLS rejects certificates and hostname; socket disconnect fails T
             }
             if (scenario < 2) {
                 CHECK(c.tls->state() == TlsStream::State::Failed);
+                // Why: the same two codes for both, told apart by the result
+                // of the certificate verification.
+                CHECK(c.tls->failure() ==
+                      TlsStream::Failure{SSL_ERROR_SSL,
+                                         ERR_PACK(ERR_LIB_SSL, 0, SSL_R_CERTIFICATE_VERIFY_FAILED),
+                                         scenario == 0 ? X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT
+                                                       : X509_V_ERR_HOSTNAME_MISMATCH});
                 continue;
             }
             REQUIRE(c.tls->state() == TlsStream::State::Open);
@@ -419,6 +426,14 @@ TEST_CASE("real TLS rejects certificates and hostname; socket disconnect fails T
         }
         REQUIRE(c.ended);
         if (c.tls) CHECK(c.tls->state() == TlsStream::State::Failed);
+        // A FIN without close_notify and an aborted connection are one thing
+        // to TLS: the stream ended before it said so.
+        if (c.tls) {
+            CHECK(c.tls->failure() ==
+                  TlsStream::Failure{SSL_ERROR_SSL,
+                                     ERR_PACK(ERR_LIB_SSL, 0, SSL_R_UNEXPECTED_EOF_WHILE_READING),
+                                     0});
+        }
         must(client.handle_event({TurnClientSignal::Kind::ConnectionFailed}));
         auto event = client.poll_read();
         REQUIRE(event);
@@ -445,6 +460,9 @@ TEST_CASE("real socket EOF during TLS handshake fails the pending request") {
     }
     REQUIRE(stream.ended);
     CHECK(stream.tls->state() == TlsStream::State::Failed);
+    CHECK(stream.tls->failure() ==
+          TlsStream::Failure{SSL_ERROR_SSL,
+                             ERR_PACK(ERR_LIB_SSL, 0, SSL_R_UNEXPECTED_EOF_WHILE_READING), 0});
     must(client.handle_event({TurnClientSignal::Kind::ConnectionFailed}));
     REQUIRE(client.poll_read());
     CHECK(client.closed());

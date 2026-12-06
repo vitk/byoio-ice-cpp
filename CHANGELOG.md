@@ -42,6 +42,15 @@ people reading the history -- not a compatibility promise.
   tag by hand). Until now nothing in CI installed the library or built
   against the installed package. Development tooling only; no library code
   changes.
+- **`TlsStream::failure()`: why a TLS stream failed.** A `TlsStream` in
+  `State::Failed` kept no reason, and its next call began by clearing
+  OpenSSL's error queue, so an application could only report "TLS failed".
+  It now keeps what OpenSSL reported when the stream turned `Failed`:
+  `ssl_error`, `error_code` and the certificate `verify_result`, three
+  integers for `ERR_error_string()` and `X509_verify_cert_error_string()` to
+  decode. It takes all three: every rejected certificate gives the same
+  first two and differs only in `verify_result`. Additive; no allocation.
+
 ### Fixed
 
 - **A crypto provider that failed while the TURN server relayed terminated

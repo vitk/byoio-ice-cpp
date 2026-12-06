@@ -304,21 +304,42 @@ TEST_CASE("TURN over simulated TCP and TLS uses actual UDP relay sockets") {
     }
 }
 TEST_CASE("TLS verifies trust and hostname, distinguishes close_notify from abrupt EOF") {
+    // OpenSSL's codes for the failures below, as TlsStream::failure() reports them.
+    constexpr auto certificate_rejected = ERR_PACK(ERR_LIB_SSL, 0, SSL_R_CERTIFICATE_VERIFY_FAILED);
+    constexpr auto unexpected_eof = ERR_PACK(ERR_LIB_SSL, 0, SSL_R_UNEXPECTED_EOF_WHILE_READING);
+    constexpr auto bad_record = ERR_PACK(ERR_LIB_SSL, 0, SSL_R_DECRYPTION_FAILED_OR_BAD_RECORD_MAC);
     for (int scenario = 0; scenario < 6; ++scenario) {
         Contexts ctx(scenario != 1);
         TlsStream client(ctx.client, false, scenario == 2 ? "wrong.test" : "turn.test"),
             server(ctx.server, true);
+        // Nothing has failed yet.
+        CHECK(client.failure() == TlsStream::Failure{});
         for (int i = 0; i < 100; ++i) {
             client.handshake();
+            // The error queue is left in place: code that reads it right after
+            // the failing call finds the error there. Only then -- the queue
+            // is the thread's, and the server's handshake below empties it.
+            if (client.state() == TlsStream::State::Failed)
+                CHECK(ERR_peek_last_error() == certificate_rejected);
             auto a = client.drain_ciphertext();
             if (!a.empty()) REQUIRE(server.feed(to_span(a)));
             server.handshake();
             auto b = server.drain_ciphertext();
             if (!b.empty()) REQUIRE(client.feed(to_span(b)));
             if (client.state() != TlsStream::State::Handshaking) break;
+            // Waiting for the peer is not a failure either.
+            CHECK(client.failure() == TlsStream::Failure{});
         }
         if (scenario == 1 || scenario == 2) {
             CHECK(client.state() == TlsStream::State::Failed);
+            // Every rejected certificate gives the same two codes; the
+            // verification result is what tells these two apart. The
+            // certificate is its own issuer and is not trusted: a self-signed
+            // certificate at depth zero, not one found in a chain.
+            CHECK(client.failure() ==
+                  TlsStream::Failure{SSL_ERROR_SSL, certificate_rejected,
+                                     scenario == 1 ? X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT
+                                                   : X509_V_ERR_HOSTNAME_MISMATCH});
             continue;
         }
         REQUIRE(client.state() == TlsStream::State::Open);
@@ -334,14 +355,18 @@ TEST_CASE("TLS verifies trust and hostname, distinguishes close_notify from abru
             if (scenario == 4) {
                 CHECK(client.read().empty());
                 CHECK(client.state() == TlsStream::State::Failed);
+                CHECK(client.failure() == TlsStream::Failure{SSL_ERROR_SSL, bad_record, 0});
+                CHECK(ERR_peek_last_error() == bad_record);
             } else {
                 CHECK(client.transport_eof() == plaintext);
                 CHECK(client.read().empty());
                 CHECK(client.state() == TlsStream::State::Failed);
+                CHECK(client.failure() == TlsStream::Failure{SSL_ERROR_SSL, unexpected_eof, 0});
             }
         } else if (scenario == 3) {
             client.transport_eof();
             CHECK(client.state() == TlsStream::State::Failed);
+            CHECK(client.failure() == TlsStream::Failure{SSL_ERROR_SSL, unexpected_eof, 0});
         } else {
             server.shutdown();
             auto bytes = server.drain_ciphertext();
@@ -353,6 +378,9 @@ TEST_CASE("TLS verifies trust and hostname, distinguishes close_notify from abru
             REQUIRE(server.feed(to_span(reply)));
             server.shutdown();
             CHECK(server.state() == TlsStream::State::Closed);
+            // A clean close is not a failure.
+            CHECK(client.failure() == TlsStream::Failure{});
+            CHECK(server.failure() == TlsStream::Failure{});
         }
     }
 }
@@ -369,4 +397,7 @@ TEST_CASE("TLS input bounds, context validation and EOF during handshake") {
     CHECK_FALSE(client.feed(to_span(Bytes(256 * 1024 + 1))));
     (void)client.transport_eof();
     CHECK(client.state() == TlsStream::State::Failed);
+    CHECK(client.failure() ==
+          TlsStream::Failure{SSL_ERROR_SSL,
+                             ERR_PACK(ERR_LIB_SSL, 0, SSL_R_UNEXPECTED_EOF_WHILE_READING), 0});
 }

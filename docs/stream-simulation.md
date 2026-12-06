@@ -103,6 +103,14 @@ sends close_notify; keep pumping to complete the reciprocal shutdown. At socket
 EOF, `transport_eof()` returns any remaining plaintext; process it and keep
 calling `read()` until empty. Absence of close_notify produces `Failed`.
 
+`failure()` says why a stream is `Failed`: OpenSSL's own three values, as it
+reported them when the stream turned so -- `ssl_error` from `SSL_get_error()`,
+`error_code` from `ERR_peek_last_error()`, `verify_result` from
+`SSL_get_verify_result()` -- all zero before any failure. Decode them with
+`ERR_error_string()` and `X509_verify_cert_error_string()`. It takes all three
+to tell an untrusted certificate from a hostname that does not match it: both
+are `certificate verify failed`, and differ only in `verify_result`.
+
 `tests/netsim_turn_stream_tests.cpp` contains the complete adapter/pump, including
 UDP relay sockets. Use one `TurnServerAgent` per stream connection; do not share
 an address-keyed agent across UDP/TCP connections. The adapter owns relay sockets
