@@ -38,7 +38,8 @@ inline unsigned short port(const char* text) {
 }
 
 // Example adapter, not installed library API. All calls and completions must run
-// with the v0.6 value-clock model, each machine tracks its own time.
+// on one thread. Under the value-clock model each machine tracks its own time,
+// so this adapter resyncs it before every input.
 template <class Machine>
 class AsyncUdp : public std::enable_shared_from_this<AsyncUdp<Machine>> {
 public:

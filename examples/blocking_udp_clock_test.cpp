@@ -1,9 +1,9 @@
 // blocking-udp-clock-test — regression test for run_blocking_client's clock
-// resync ordering: the injectable static clock must be resynced *before*
+// resync ordering: the machine's own clock must be resynced *before*
 // handle_write(cmd) arms the retransmission deadline, not after -- otherwise
-// a long-idle static clock baseline produces an already-due initial
-// retransmit timer (see include/byoio/transport/blocking_udp.hpp). Exits 0
-// on success, 1 on failure; registered with ctest.
+// a long-idle clock value produces an already-due initial retransmit timer
+// (see include/byoio/transport/blocking_udp.hpp). Exits 0 on success, 1 on
+// failure; registered with ctest.
 #include <chrono>
 #include <cstdio>
 #include <utility>

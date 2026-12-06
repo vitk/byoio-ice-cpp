@@ -3,8 +3,9 @@
 Real-socket demo binaries and integration tests built on
 [`byoio::transport`](../include/byoio/transport/README.md)'s blocking-UDP
 adapter. Gated behind `-DBYOIO_BUILD_EXAMPLES=ON` (off by default) since
-they need real sockets, unlike every suite under
-[`tests/`](../tests/README.md).
+they need real sockets, unlike the suites under
+[`tests/`](../tests/README.md). The asynchronous counterparts on Boost.Asio
+live in [`asio/`](asio/README.md), behind `-DBYOIO_BUILD_ASIO_EXAMPLES=ON`.
 
 ```sh
 cmake -S . -B build -DBYOIO_BUILD_EXAMPLES=ON
@@ -24,7 +25,7 @@ ctest --test-dir build --output-on-failure
 | `turn_echo` | Runs the full `TurnServerAgent` (with a real relay adapter) + `TurnClient` over real loopback UDP: Allocate/401-reauth, CreatePermission, ChannelBind, client→peer→client ChannelData echo, Refresh, Delete | Yes |
 | `turn_coturn_test` | The same TURN lifecycle against a real external coturn server | No -- needs coturn (see below) |
 | `ice_echo` | Two `IceAgent`s each gather a host candidate via `CandidateGatherer` from a real loopback socket, exchange candidates/credentials in-process, and converge to `Completed` over real loopback UDP | Yes |
-| `ice_nice_interop_test` | Spawns libnice's `sdp-example` binary as an external interop partner and converges with our `IceAgent` over loopback UDP via an SDP exchange | No -- needs libnice (see below) |
+| `ice_nice_interop_test` | Spawns libnice's `sdp-example` binary as an external interop partner and converges with our `IceAgent` via an SDP exchange, on the host's first non-loopback IPv4 address (libnice skips loopback when gathering; loopback only if there is none) | No -- needs libnice (see below) |
 
 ## Interop tests: environment and skip behavior
 
@@ -40,7 +41,10 @@ and loopback peers enabled:
 turnserver --no-cli --no-tls --no-dtls \
   --listening-port=13478 --listening-ip=127.0.0.1 --relay-ip=127.0.0.1 \
   --external-ip=127.0.0.1 --realm=example.org --user=alice:secret \
-  --lt-cred-mech --min-port=49160 --max-port=49200 --allow-loopback-peers
+  --lt-cred-mech --min-port=49160 --max-port=49200 --allow-loopback-peers \
+  --pidfile=/tmp/turnserver-test.pid
+# (--pidfile keeps a userland run from warning about /var/run permissions;
+#  stop the server again afterwards.)
 
 ctest -R turn_coturn_test --output-on-failure
 # or directly:

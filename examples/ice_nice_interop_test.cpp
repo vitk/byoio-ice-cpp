@@ -1,8 +1,8 @@
 // ice-nice-interop-test — external interop test against a real libnice agent.
 //
-// libnice is used purely as an external interop test partner (not a build
-// dependency, per the ICE plan's "build natively vs. wrap a dependency"
-// decision): this test spawns libnice's own `sdp-example` example binary
+// libnice is used purely as an external interop test partner, not a build
+// dependency (why: the top-level README's "Conformance notes"): this test
+// spawns libnice's own `sdp-example` example binary
 // (ships with libnice >= 0.1.14; build it from libnice's `examples/`
 // directory with `gcc -o sdp-example sdp-example.c $(pkg-config --cflags
 // --libs nice)`) as a subprocess, exchanges RFC 8839 SDP fragments with it

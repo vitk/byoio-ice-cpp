@@ -3,7 +3,8 @@
 These examples use actual `async_receive_from`, `async_send_to`,
 `async_resolve`, and `steady_timer::async_wait` operations. There is no polling
 loop or thread wrapping the blocking adapter. The protocol remains sans-IO;
-Boost.Asio is an optional dependency of these examples only.
+Boost.Asio is an optional dependency, needed only here and by the test suite
+built with `-DBYOIO_BUILD_ASIO_TESTS=ON`.
 
 Requires C++20, Boost headers (tested with 1.90), and OpenSSL 3.0 or newer.
 Build independently of the POSIX blocking examples and the unit-test suite:
@@ -60,13 +61,16 @@ already queued when a deadline changed. Stop is idempotent; canceled handlers
 check the stopped flag before accessing queues or invoking callbacks.
 
 Run `io_context::run()` on **one thread**, and make all adapter calls on that
-thread (initial setup before `run()` is also allowed). The protocol classes'
-static injectable clocks are shared across instances. A strand per connection
-alone would not make those clocks safe across multiple event-loop threads.
+thread (initial setup before `run()` is also allowed). That is this adapter's
+simplification: neither it nor a protocol machine synchronises its state. The
+protocol clocks stopped being shared statics in v0.6 -- each machine owns its
+own -- so the reason is the adapter, not the clocks.
 This is a readable adapter example, not an installed production asynchronous
 API: it does not provide completion tokens, coroutine interfaces, cross-thread
 entry points, or TURN/TCP/TLS stream adaptation. A stream adapter additionally
-needs framing, partial writes, connection state, and TLS handshake/shutdown.
+needs framing, partial writes, connection state, and TLS handshake/shutdown;
+one exists as a test, `tests/asio_turn_stream_tests.cpp`, built with
+`-DBYOIO_BUILD_ASIO_TESTS=ON`.
 
 `stun_async_loopback_test` exercises real IPv4 and IPv6 sockets, retransmission
 after a dropped first request, protocol and application deadlines, cancellation

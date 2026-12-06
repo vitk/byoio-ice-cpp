@@ -118,9 +118,10 @@ void drain_write(TurnClient<>& tc, UdpSocket& sock, TransportAddress server) {
 }
 
 // One I/O cycle: fire timeouts, drain writes, poll both sockets, feed reads,
-// drain events.  Returns the last matching event if any; fills `peer_rx` with
-// data received on the peer socket.  Returns false if the deadline passed with
-// no match.
+// drain events.  Returns true with `out` set to the first event of the
+// expected kind, or to the first Error/PermissionError, so that a rejection
+// does not wait for the deadline; fills `peer_rx` with data received on the
+// peer socket.  Returns false if the deadline passed with no match.
 bool pump(TurnClient<>& tc, UdpSocket& csock, UdpSocket& psock, TransportAddress server,
           TimePoint deadline, TurnClientEvent::Kind expected, Bytes& peer_rx,
           std::optional<TurnClientEvent>& out) {

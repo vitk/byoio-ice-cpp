@@ -29,11 +29,14 @@ function(byoio_add_fuzz name link_lib)
     target_compile_features(${name} PRIVATE cxx_std_20)
     # Run the fuzzer for a few seconds in CI as a regression test.  -max_total_time
     # bounds the run; -max_len keeps inputs small (STUN/TURN messages are tiny).
-    # Stateful targets also carry committed seeds (fuzz/seeds/<name>/) that
-    # walk one full authenticated session; without them a clean checkout's
-    # first run reaches only the unauthenticated paths until coverage
-    # feedback rediscovers the dance. The writable corpus dir comes first
-    # so new units accumulate there, never in the source tree.
+    # The stateful targets with a committed session (ice_agent_stateful_fuzz
+    # and turn_server_stateful_fuzz) also carry seeds (fuzz/seeds/<name>/)
+    # that walk one full authenticated session; a target without that
+    # directory, stun_client_stateful_fuzz, runs on the writable corpus
+    # alone. Without seeds a clean checkout's first run reaches only the
+    # unauthenticated paths until coverage feedback rediscovers the dance.
+    # The writable corpus dir comes first so new units accumulate there,
+    # never in the source tree.
     if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/seeds/${name})
         set(BYOIO_FUZZ_CORPUS_ARGS ${BYOIO_FUZZ_CORPUS_DIR}
                                    ${CMAKE_CURRENT_SOURCE_DIR}/seeds/${name})

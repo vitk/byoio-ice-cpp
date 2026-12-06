@@ -242,9 +242,9 @@ how this fits into the project's overall RFC-conformance tracking.
 ## See also
 
 - [`docs/conformance.md`](../../../docs/conformance.md) -- the project-wide
-  RFC conformance matrix, including RFC 4787 coverage status and two
-  additional findings from driving `IceAgent` over this fabric (a
-  `CandidateGatherer` relay-candidate wiring gap, and an RTO-vs-round-trip
-  livelock in RFC 8445 §7.3.1.4's re-trigger).
+  RFC conformance matrix, including RFC 4787 coverage status, the
+  relay-candidate routing contract, and the finding from driving `IceAgent`
+  over this fabric that repeated RFC 8445 §7.3.1.4 re-triggers used to
+  livelock slow paths (fixed in 0.5.0).
 - Root [`README.md`](../../../README.md) -- capabilities summary, namespace
   table, and the M12a-d milestone list.

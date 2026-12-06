@@ -63,11 +63,12 @@ target_compile_features(ice_echo PRIVATE cxx_std_20)
 add_test(NAME ice_echo COMMAND ice_echo)
 
 # libnice interop test (M11d): spawns libnice's sdp-example binary as an
-# external interop partner (not a build dependency -- see the ICE plan's
-# "build natively vs. wrap a dependency" decision) and converges with our
-# IceAgent over loopback UDP via an SDP exchange. Skips (ctest exit 77) if
-# libnice's sdp-example isn't found; set BYOIO_NICE_AGENT to its path to
-# run it for real.
+# external interop partner, not a build dependency (why: the top-level
+# README's "Conformance notes"), and converges with our IceAgent via an
+# SDP exchange on the first non-loopback IPv4 address (libnice skips
+# loopback when gathering). Skips (ctest exit 77) if libnice's
+# sdp-example isn't found; set BYOIO_NICE_AGENT to its path to run it for
+# real.
 add_executable(ice_nice_interop_test ice_nice_interop_test.cpp)
 target_link_libraries(ice_nice_interop_test PRIVATE byoio::ice byoio::crypto::openssl)
 target_compile_features(ice_nice_interop_test PRIVATE cxx_std_20)

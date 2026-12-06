@@ -103,6 +103,25 @@ people reading the history -- not a compatibility promise.
   retry instead). "Later milestone" notes in five headers now point at
   what exists, and `best_valid_pair()`'s comment no longer names an
   `exclude` parameter it does not have.
+- **Documentation only: the top-level README, the netsim README, the fuzz
+  notes and the examples caught up with the tree.** The README's layout now
+  lists `relay_bridge.hpp`, `tls_stream.hpp`, the netsim stream simulator
+  and its ICE interface adapter, `examples/asio/` and
+  `docs/stream-simulation.md`; it said ICE ended at M10, that netsim is
+  "tests-only" (it is installed like every other target), and called
+  `next_triggered_check()` "ICE-lite-only" (lite agents generate no checks,
+  and `IceAgent` does not call it). The netsim README pointed at two
+  findings that `docs/conformance.md` no longer describes that way. The
+  fuzz build said every stateful target carries seeds (two of three do),
+  and `seed_reachability_ice.cpp` was titled as the TURN one. In the
+  examples: the asio README said the protocol clocks are "static"
+  (per-object values since v0.6) and that Boost is needed by the examples
+  only (the asio test suite needs it too); the libnice interop test binds
+  the first non-loopback address, not loopback; a comment said `pump()`
+  returns the *last* matching event (it returns the first); and the coturn
+  command lacked the `--pidfile` line the top-level README has. Two comments
+  sent the reader to "the ICE plan" for a decision; no plan is in the
+  repository, so they now point at the README's "Conformance notes".
 
 ## [0.17.0] — 2026-12-06
 

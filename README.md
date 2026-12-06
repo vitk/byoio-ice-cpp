@@ -156,7 +156,7 @@ flowchart LR
   subgraph "protocol layers"
     STUN["byoio::stun<br/>RFC 8489<br/>codec + auth + demux + URI/discovery"]
     TURN["byoio::turn<br/>RFC 8656<br/>codec + TurnClient + TurnServer"]
-    ICE["byoio::ice<br/>RFC 8445 (M6-M10)<br/>Checklist + CheckClientTransaction + IceAgent"]
+    ICE["byoio::ice<br/>RFC 8445 (M6-M11)<br/>Checklist + CheckClientTransaction + IceAgent"]
   end
   CORE --> CRYPTO
   CRYPTO --> STUN
@@ -175,8 +175,8 @@ flowchart LR
 Dependencies flow `core` ← `crypto` ← `stun` ← `turn`, with `ice` depending on both `stun`
 (connectivity checks) and `turn` (relay candidates, via `CandidateGatherer`); nothing in
 core or the protocol layers includes OS socket headers — all I/O is an adapter concern.
-`byoio::transport` is a header-only blocking-UDP adapter that depends on the protocol
-layers but nothing depends on it.
+`byoio::transport` (the blocking-UDP adapter and `TlsStream`) is header-only too; it
+depends on the protocol layers, and nothing depends on it.
 
 ## Namespaces
 
@@ -191,7 +191,7 @@ the sans-IO design principle this library follows). The namespaces mirror the de
 | `byoio::turn` | TURN (RFC 8656):<br/>• message + attribute codec, ChannelData framing<br/>• sans-IO `TurnClient`/`TurnServer` state machines (Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data)<br/>• server enforces 401/437/440/441/442/443/486/508 + allocation/permission/channel expiry |
 | `byoio::ice` | ICE (RFC 8445, M6-M11):<br/>• candidate model + priority/foundation (§5.1), pairing/pruning (§6.1.2)<br/>• `Checklist` scheduler (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks)<br/>• new STUN attributes (PRIORITY/USE-CANDIDATE/ICE-CONTROL(LED\|LING)) added to `byoio::stun::attr`<br/>• `CheckClientTransaction` (per-pair check with retransmission)<br/>• `IceAgent` (Ta pacing, inbound checks, peer-reflexive learning, role conflict, nomination, trickle, ICE-lite, consent freshness, ICE restart)<br/>• `CandidateGatherer` (host/srflx/relay gathering, mDNS candidates draft opt-in)<br/>• SDP candidate-attribute parse/format (RFC 8839 §5.1, with opt-in mDNS `.local` support) |
 | `byoio::transport` | Optional `TlsStream` memory-BIO engine (`byoio::transport::tls` CMake target); Blocking-UDP I/O adapter (examples/integration only): `UdpSocket`, `TransportAddress`↔`sockaddr`, `getaddrinfo` resolve, and `run_blocking_client`/`run_blocking_server` loop drivers that run a sans-IO machine over a real socket with retransmission timers via `poll_timeout` + `poll(2)` |
-| `byoio::netsim` | `SimStreamNetwork`/`SimStreamSocket` ordered byte streams; Simulated-network NAT-traversal test fabric (M12, tests-only adapter layer): `SimNetwork` (segments, address pools, virtual clock, link impairment, NAT-aware routing), `NatBox` (RFC 4787 mapping/filtering/port-assignment/refresh/hairpinning + RFC 3489 presets), `SimSocket`/`SimInterfaceEnumerator` adapters mirroring `byoio::transport`'s shape so every protocol layer above runs over it unmodified |
+| `byoio::netsim` | `SimStreamNetwork`/`SimStreamSocket` ordered byte streams; Simulated-network NAT-traversal test fabric (M12: an adapter for tests, installed like every other target): `SimNetwork` (segments, address pools, virtual clock, link impairment, NAT-aware routing), `NatBox` (RFC 4787 mapping/filtering/port-assignment/refresh/hairpinning + RFC 3489 presets), `SimSocket`/`SimInterfaceEnumerator` adapters mirroring `byoio::transport`'s shape so every protocol layer above runs over it unmodified |
 
 ## Supported RFCs
 
@@ -231,7 +231,7 @@ A per-feature checklist with covered/partial/gap status lives in
 - `include/byoio/ice/` — ICE (RFC 8445, M6-M11): `candidate.hpp` (`Candidate`,
   priority/foundation, optional `mdns_name`), `candidate_pair.hpp` (`CandidatePair`,
   pair priority, `IceRole`), `checklist.hpp` (`form_pairs`/`prune_pairs` + the stateful
-  `Checklist` scheduler, including the ICE-lite-only `next_triggered_check()`),
+  `Checklist` scheduler; `IceAgent` selects every check through its `next_check()`),
   `check.hpp` (connectivity-check message building/parsing + role-conflict resolution),
   `check_transaction.hpp` (`CheckClientTransaction`, per-pair check with
   retransmission), `agent.hpp` (`IceAgent`, the orchestration layer: trickle
@@ -241,27 +241,38 @@ A per-feature checklist with covered/partial/gap status lives in
   `InterfaceEnumerator` adapter concept, mDNS candidates draft opt-in), `mdns.hpp`
   (`MdnsRegistrar`/`MdnsResolver` adapter concepts + `generate_mdns_name(crypto)`),
   `sdp_candidate.hpp` (RFC 8839 §5.1 `a=candidate:...` string parse/format, with
-  opt-in mDNS `.local` name support). New PRIORITY/USE-CANDIDATE/
+  opt-in mDNS `.local` name support), `relay_bridge.hpp` (`RelayBridge`: an
+  `IceAgent`'s relay-local outbound datagrams to `TurnClient` commands, and
+  `DataFromPeer` events back to agent inbound datagrams). New PRIORITY/USE-CANDIDATE/
   ICE-CONTROL(LED|LING) attributes live in `byoio/stun/attr.hpp` alongside the existing
   STUN attributes, since ICE checks are plain STUN Binding messages.
 - `include/byoio/transport/` — `blocking_udp.hpp`: the blocking-UDP adapter (`UdpSocket`,
-  address conversions, `run_blocking_client`/`run_blocking_server`).
-- `include/byoio/netsim/` — simulated-network NAT-traversal test fabric (M12,
-  tests-only): `network.hpp` (`SimNetwork`: segments, address pools, virtual clock,
-  link impairment, NAT-aware two-phase ascend/search-downward routing), `nat.hpp`
+  address conversions, `run_blocking_client`/`run_blocking_server`), and
+  `tls_stream.hpp`: `TlsStream`, TLS over OpenSSL memory BIOs
+  (`byoio::transport::tls`, when `BYOIO_CRYPTO=openssl`).
+- `include/byoio/netsim/` — simulated-network NAT-traversal test fabric (M12;
+  installed like every other target): `network.hpp` (`SimNetwork`: segments,
+  address pools, virtual clock, link impairment, NAT-aware two-phase
+  ascend/search-downward routing), `nat.hpp`
   (`NatBox`: RFC 4787 mapping/filtering/port-assignment/mapping-refresh/hairpinning,
   `NatPresets::{full_cone,restricted_cone,port_restricted_cone,symmetric}`),
   `socket.hpp` (`SimSocket`/`SimInterfaceEnumerator`, mirroring `byoio::transport`'s
-  shape and `byoio::ice::InterfaceEnumerator` respectively), `time.hpp`/
-  `detail/xorshift64.hpp` (shared virtual-clock aliases + deterministic PRNG). Links
-  only `byoio::core` -- deliberately protocol-agnostic, like `byoio::transport`.
+  shape and `byoio::ice::InterfaceEnumerator` respectively), `stream.hpp`
+  (`SimStreamNetwork`/`SimStreamSocket`: ordered byte streams, for TURN over TCP/TLS;
+  see `docs/stream-simulation.md`), `ice_interface_adapter.hpp`
+  (`IceInterfaceEnumeratorAdapter`, the one file here that includes `byoio::ice`),
+  `time.hpp`/`detail/xorshift64.hpp` (shared virtual-clock aliases + deterministic
+  PRNG). The target links only `byoio::core` -- deliberately protocol-agnostic, like
+  `byoio::transport`; a user of `ice_interface_adapter.hpp` adds `byoio::ice`.
 - `src/openssl_crypto.cpp` — OpenSSL 3.0 backend: HMAC-SHA1/SHA256 and SHA-256/MD5 via
   libcrypto, plus in-house CRC-32 (poly 0xEDB88320).
 - `tests/` — doctest unit + integration tests (doctest is vendored under `third_party/`),
   including the M12 `byoio::netsim` fabric/NAT-box tests (`netsim_network_tests`,
   `netsim_nat_tests`), protocol-over-NAT tests (`netsim_stun_tests`,
-  `netsim_turn_tests`), and the full ICE NAT-traversal scenario matrix
-  (`ice_nat_sim_tests`).
+  `netsim_turn_tests`), the full ICE NAT-traversal scenario matrix
+  (`ice_nat_sim_tests`), and TURN over simulated and real TCP/TLS streams
+  (`netsim_stream_tests`, `netsim_turn_stream_tests`, and
+  `asio_turn_stream_tests` with `-DBYOIO_BUILD_ASIO_TESTS=ON`).
 - `fuzz/` — libFuzzer targets: decoders (`stun_decode_fuzz`,
   `turn_decode_fuzz`, `channel_data_fuzz`, `turn_stream_fuzz`) and stateful
   drivers (`stun_client_stateful_fuzz`, `ice_agent_stateful_fuzz`,
@@ -273,8 +284,10 @@ A per-feature checklist with covered/partial/gap status lives in
   integration test (`turn_coturn_test`), a self-contained ICE echo loopback test
   (`ice_echo`: `CandidateGatherer` + two `IceAgent`s over real loopback UDP), and a
   libnice interop test (`ice_nice_interop_test`, skips if libnice isn't available),
-  all driven by `byoio::transport`.
-- `docs/` — `conformance.md`: the RFC conformance matrix checklist.
+  all driven by `byoio::transport`; `examples/asio/` holds asynchronous STUN
+  counterparts on Boost.Asio (`-DBYOIO_BUILD_ASIO_EXAMPLES=ON`).
+- `docs/` — `conformance.md`: the RFC conformance matrix checklist;
+  `stream-simulation.md`: the simulated TCP/TLS streams TURN is tested over.
 
 ## Build
 
@@ -598,7 +611,7 @@ with no sockets under a fake clock:
 - **ICE**: covers the full stack from pure data structures to full-agent convergence:
   - Candidate priority/foundation worked examples, pair-priority formula checks, checklist forming/pruning
   - `Checklist` scheduler: frozen-algorithm initial states, ordinary/triggered check
-    selection (including the ICE-lite-only `next_triggered_check()` never falling back
+    selection (including `next_triggered_check()` never falling back
     to Waiting/Frozen), success-triggered unfreezing, state transitions
   - `CheckClientTransaction` driven with canned peer responses and a fake clock:
     success, role conflict vs. generic error, retransmission, timeout

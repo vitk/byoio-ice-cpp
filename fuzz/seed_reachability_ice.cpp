@@ -1,4 +1,4 @@
-// Deterministic reachability regression for turn_server_stateful_fuzz:
+// Deterministic reachability regression for ice_agent_stateful_fuzz:
 // replays the committed seeds in sorted (stable) order and asserts the
 // observable-effect counters. The crash-smoke CTest gate only proves the
 // target exits cleanly -- a do-nothing target passes it -- so the claimed
