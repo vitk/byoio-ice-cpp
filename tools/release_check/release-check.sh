@@ -125,12 +125,14 @@ installed_problems() {
 
 # Prints what is wrong with a ctest log, and answers 1, unless every suite
 # passed and there were EXPECT_SUITES of them: "0 tests failed out of 0" is a
-# run that registered nothing, not a pass.
+# run that registered nothing, not a pass. CTest 4.5 and later name the
+# failures only when there are some; either wording is taken, and no other.
 ctest_problem() {  # <log>
-    local line
+    local line re
     line=$(grep -E 'tests passed|tests failed' "$1" 2>/dev/null | tail -1)
-    if [[ $line == "100% tests passed, 0 tests failed out of $EXPECT_SUITES" ]]; then return 0; fi
-    echo "ctest: '${line:-no summary line}', expected '100% tests passed, 0 tests failed out of $EXPECT_SUITES'"
+    re="^100% tests passed(, 0 tests failed)? out of $EXPECT_SUITES$"
+    if [[ $line =~ $re ]]; then return 0; fi
+    echo "ctest: '${line:-no summary line}', expected '100% tests passed out of $EXPECT_SUITES' and none failed"
     return 1
 }
 
@@ -382,10 +384,19 @@ cmd_selftest() {
 
     step "a ctest summary"
     accepts "$EXPECT_SUITES suites passed" ctest_problem "$(log ok '100% tests passed, 0 tests failed out of 25')"
+    # CTest 4.5 and later name no failure when there is none.
+    accepts "$EXPECT_SUITES suites passed, as CTest 4.5 words it" ctest_problem \
+        "$(log ok45 '100% tests passed out of 25')"
     rejects "nothing registered" "out of 0" ctest_problem "$(log none '100% tests passed, 0 tests failed out of 0')"
+    rejects "nothing registered, as CTest 4.5 words it" "out of 0" ctest_problem \
+        "$(log none45 '100% tests passed out of 0')"
     rejects "one suite fewer" "out of 24" ctest_problem "$(log fewer '100% tests passed, 0 tests failed out of 24')"
+    rejects "one suite fewer, as CTest 4.5 words it" "out of 24" ctest_problem \
+        "$(log fewer45 '100% tests passed out of 24')"
     rejects "one suite failed" "1 tests failed" ctest_problem \
         "$(log one '99% tests passed, 1 tests failed out of 25\n\nThe following tests FAILED:\n\t12 - byoio_stun_tests (Failed)')"
+    rejects "a failed test under a full percentage" "1 tests failed" ctest_problem \
+        "$(log contra '100% tests passed, 1 tests failed out of 25')"
     rejects "no summary line" "no summary line" ctest_problem "$t/absent.log"
 
     step "how a rejection is reported"
