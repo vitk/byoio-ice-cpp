@@ -49,6 +49,20 @@ people reading the history -- not a compatibility promise.
   reading is fixed and has a test of its own; a fixture covers the layout.
   Test-only, and visible only where the RFC cache exists (CI skips that
   check).
+- **The check of `rfc_tool toc` against the cached RFCs could not take RFC
+  4122.** That RFC was added to the manifest and the local cache for the
+  UUID bit layout of mDNS names (next item), and the check failed on it
+  twice over, both times by the RFC's doing: its table of contents leaves
+  out four headings of its section 4.2.1, and it labels its appendices by
+  letter ("A. Appendix A - Sample Implementation", where the heading is
+  "Appendix A.  Appendix A - Sample Implementation"). The tool prints both
+  correctly. The check's reader now reads the letter label, and the four
+  unlisted headings are named in the test as the RFC's own omission, where
+  the set of unlisted headings must be exactly those: any other missing
+  entry still fails, and so does an exception that no longer applies. The
+  comparison has tests of its own on a small table, which run in CI; the
+  check against the cached RFCs still only runs where the cache exists.
+  Test-only.
 - **Two attributes were accepted in forms the RFCs do not define.** Behavior
   change: the messages carrying them are now rejected as malformed.
   `PASSWORD-ALGORITHM` is Algorithm (2 bytes) + Algorithm Parameters Length

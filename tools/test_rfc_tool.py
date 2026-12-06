@@ -10,9 +10,12 @@ short fixture here, written as the RFC renders it, with the page header and
 footer that fall inside a table that runs over a page. The last test reads
 every RFC in the local cache -- skipped where there is none, as in CI -- and
 requires each printed entry to be a heading of the body, and each heading of
-the body to be an entry. That check reads the table with entries_of(), which
-has a test of its own: a mismatch can be blamed on `toc` only if the reading
-is right first.
+the body to be an entry, except headings the RFC's own table is known to
+leave out (RFC 4122's does; UNLISTED_HEADINGS names them). That check reads
+the table with entries_of(), which has a test of its own: a mismatch can be
+blamed on `toc` only if the reading is right first. What it compares is
+disagreements(), which is tested on a small table, so that part is covered
+where there is no cache too.
 
 Run: python3 tools/test_rfc_tool.py [-v]
 """
@@ -160,6 +163,10 @@ Table of Contents
 # "Appendix A.1." or "B.7.".
 _TOKEN = r"(?:\d+(?:\.\d+)*|Appendix [A-Z](?:\.\d+)*|[A-Z]\.\d+(?:\.\d+)*)\."
 _ENTRY = re.compile(r"^(" + _TOKEN + r")\s+(\S.*)$")
+# An appendix labelled by its letter alone. RFC 4122's table lists
+# "A. Appendix A - Sample Implementation"; the heading is
+# "Appendix A.  Appendix A - Sample Implementation".
+_LABEL = re.compile(r"^([A-Z])\. (\S.*)$")
 _PAGE_NUMBER = re.compile(r"[\s.]*\d+\s*$")
 # A page number written after a dot: ".....11", ". . . . 40", ".   5".
 _LEADER = re.compile(r"\.[\s.]*\d+\s*$")
@@ -200,6 +207,18 @@ def join(left, right):
     return left + right if left.endswith("-") else left + " " + right
 
 
+def split_entry(text):
+    """(token or None, title) of an entry or a heading, the title not yet
+    normalized; the token is None when there is no section number. A lone
+    appendix letter is read as the heading it names: "A." is "Appendix A."
+    (RFC 4122 labels its appendices that way in the table)."""
+    m = _ENTRY.match(text)
+    if m:
+        return m.group(1), m.group(2)
+    m = _LABEL.match(text)
+    return (f"Appendix {m.group(1)}.", m.group(2)) if m else (None, text)
+
+
 def entries_of(toc):
     """[(token or None, title)] for the lines `toc` prints. In a layout with
     page numbers, a title too long for one line has them only on its second
@@ -207,7 +226,8 @@ def entries_of(toc):
     entry; a line with no section number and no entry waiting above it is an
     unnumbered entry. Without page numbers, a line that opens no entry and is
     indented further than the line above it is the rest of that entry's title
-    (RFC 8838's section 5)."""
+    (RFC 8838's section 5). A lone appendix letter is that appendix
+    (split_entry)."""
     paginated = any(_LEADER.search(line) for line in toc)
     entries, waiting = [], False
     previous_indent = None
@@ -226,16 +246,15 @@ def entries_of(toc):
             waiting = paginated and not re.search(r"\d+\s*$", line)
     out = []
     for text in entries:
-        m = _ENTRY.match(text)
-        out.append((m.group(1), normalize(m.group(2), paginated)) if m
-                   else (None, normalize(text, paginated)))
+        token, title = split_entry(text)
+        out.append((token, normalize(title, paginated)))
     return out
 
 
 def headings_of(lines):
     """({token: title}, [unnumbered column-0 lines]) of the body that follows
     the table of contents. A heading too long for one line continues on the
-    next, indented."""
+    next, indented. A lone appendix letter is that appendix (split_entry)."""
     start = next(i for i, line in enumerate(lines) if line.rstrip() == "Table of Contents")
     first = next(i for i in range(start + 1, len(lines)) if rfc_tool._HEADING_RE.match(lines[i]))
     paginated = any(_LEADER.search(line) for line in lines[start:first])
@@ -247,13 +266,45 @@ def headings_of(lines):
             while i + 1 < len(lines) and lines[i + 1].startswith(" "):
                 i += 1
                 text = join(text, lines[i].strip())
-            m = _ENTRY.match(text)
-            if m:
-                tokens[m.group(1)] = normalize(m.group(2), False)
+            token, title = split_entry(text)
+            if token:
+                tokens[token] = normalize(title, False)
             else:
                 bare.append(normalize(text, False))
         i += 1
     return tokens, bare
+
+
+# Headings of the body that an RFC's own table of contents does not list.
+# RFC 4122 sets the four sub-subsections of 4.2.1 as headings, in column 0
+# like every other, and its table stops at 4.2.1 and 4.2.2. `toc` prints the
+# table as the RFC lays it out, so these four are missing there by the RFC's
+# doing, not the tool's. The check below requires the set of unlisted
+# headings to be exactly this: one more means the tool dropped an entry, and
+# one listed here that the table does print means the exception is stale.
+UNLISTED_HEADINGS = {
+    "rfc4122.txt": {"4.2.1.1.", "4.2.1.2.", "4.2.1.3.", "4.2.1.4."},
+}
+
+
+def disagreements(entries, tokens, bare, unlisted=frozenset()):
+    """What is wrong with a table of contents that prints `entries` (from
+    entries_of) for a body whose headings are `tokens` and whose unnumbered
+    headings are `bare` (from headings_of), given that the RFC is known not
+    to list the tokens in `unlisted`. Empty when there is nothing."""
+    printed = {token: title for token, title in entries if token}
+    wrong = [f"{token} is printed, but is not a heading of the body"
+             for token in printed if token not in tokens]
+    wrong += [f"{token} is printed as {title!r}, the heading reads {tokens[token]!r}"
+              for token, title in printed.items()
+              if token in tokens and tokens[token] != title]
+    wrong += [f"{title!r} is printed, but is not a heading of the body"
+              for token, title in entries if token is None and title not in bare]
+    wrong += [f"{token} is a heading of the body, but is not printed"
+              for token in sorted(set(tokens) - set(printed) - set(unlisted))]
+    wrong += [f"{token} is in the list of unlisted headings, but is printed"
+              for token in sorted(set(unlisted) & set(printed))]
+    return wrong
 
 
 class Toc(unittest.TestCase):
@@ -363,6 +414,26 @@ class Toc(unittest.TestCase):
         text = BARE.replace("     3.1.  Transports\n", "  3.1.  Transports\n")
         self.assertIn("  3.1.  Transports", self.toc(text)[1].splitlines())
 
+    def test_an_appendix_labelled_by_its_letter_pairs_with_its_heading(self):
+        # RFC 4122's table and its headings, in the RFC's own words. Until
+        # the reader knew the letter label, the entry and the heading did not
+        # pair, and the check of the cached RFCs reported both.
+        rfc = ("Table of Contents\n\n"
+               "   1.  Introduction  . . . . . . . . . . . . . . . . . . . . . . .   3\n"
+               "   A. {title}  . . . . . . . . . . . . . . . . . . . . . . . .  18\n\n"
+               "1.  Introduction\n\n   Body text.\n\n"
+               "Appendix A.  {title}\n\n   Code.\n")
+
+        def wrong(text):
+            _, out, _ = self.toc(text)
+            tokens, bare = headings_of(text.splitlines())
+            return disagreements(entries_of(out.splitlines()), tokens, bare)
+
+        self.assertEqual(wrong(rfc.format(title="Appendix A - Sample Implementation")), [])
+        # The letter as the label of the heading too.
+        self.assertEqual(wrong(rfc.format(title="Sample Implementation").replace(
+            "Appendix A.  Sample Implementation", "A. Sample Implementation")), [])
+
 
 class EntriesOf(unittest.TestCase):
     """entries_of() is how the cached-RFC check reads what `toc` prints. A
@@ -380,12 +451,75 @@ class EntriesOf(unittest.TestCase):
             (None, "Authors' Addresses"),
         ])
 
+    def test_a_lone_appendix_letter_names_that_appendix(self):
+        # RFC 4122's table: "A. Appendix A - Sample Implementation". The
+        # letter is the label; what follows is the title.
+        self.assertEqual(entries_of(["   A. Appendix A - Sample Implementation  . . . . .  18",
+                                     "   B. Appendix B - Sample Output of utest  . . . . . . . . .  29"]),
+                         [("Appendix A.", "Appendix A - Sample Implementation"),
+                          ("Appendix B.", "Appendix B - Sample Output of utest")])
+
+
+class Disagreements(unittest.TestCase):
+    """The comparison the cached-RFC check makes, on a small table. That
+    check is skipped where there is no RFC cache, as in CI; these run
+    everywhere, so a hole in the comparison is caught before a push too."""
+
+    ENTRIES = [("1.", "Introduction"), ("2.", "Details"), ("2.1.", "More"),
+               ("3.", "Later"), (None, "Acknowledgements")]
+    HEADINGS = {"1.": "Introduction", "2.": "Details", "2.1.": "More", "3.": "Later"}
+    BARE = ["Acknowledgements", "Authors' Addresses"]
+
+    def without(self, *tokens):
+        """ENTRIES minus the numbered entries for `tokens`."""
+        return [e for e in self.ENTRIES if e[0] not in tokens]
+
+    def test_a_table_that_lists_every_heading_exactly_has_no_disagreements(self):
+        self.assertEqual(disagreements(self.ENTRIES, self.HEADINGS, self.BARE), [])
+
+    def test_a_dropped_entry_is_reported(self):
+        self.assertEqual(disagreements(self.without("2.1."), self.HEADINGS, self.BARE),
+                         ["2.1. is a heading of the body, but is not printed"])
+
+    def test_a_dropped_entry_is_reported_beside_an_allowed_one(self):
+        # 3. is the RFC's own omission and allowed; 2.1. is not covered by it.
+        entries = self.without("2.1.", "3.")
+        self.assertEqual(disagreements(entries, self.HEADINGS, self.BARE, {"3."}),
+                         ["2.1. is a heading of the body, but is not printed"])
+
+    def test_an_entry_that_is_no_heading_is_reported(self):
+        self.assertEqual(disagreements(self.ENTRIES + [("9.", "Nowhere")],
+                                       self.HEADINGS, self.BARE),
+                         ["9. is printed, but is not a heading of the body"])
+
+    def test_a_title_that_differs_from_the_heading_is_reported(self):
+        entries = self.without("2.") + [("2.", "Somewhere Else")]
+        self.assertEqual(disagreements(entries, self.HEADINGS, self.BARE),
+                         ["2. is printed as 'Somewhere Else', the heading reads 'Details'"])
+
+    def test_an_unnumbered_entry_that_is_no_heading_is_reported(self):
+        self.assertEqual(disagreements(self.ENTRIES + [(None, "Appendix")],
+                                       self.HEADINGS, self.BARE),
+                         ["'Appendix' is printed, but is not a heading of the body"])
+
+    def test_a_heading_the_rfc_does_not_list_is_accepted_once_it_is_named(self):
+        entries = self.without("3.")
+        self.assertEqual(disagreements(entries, self.HEADINGS, self.BARE),
+                         ["3. is a heading of the body, but is not printed"])
+        self.assertEqual(disagreements(entries, self.HEADINGS, self.BARE, {"3."}), [])
+
+    def test_an_exception_that_went_stale_is_reported(self):
+        # The table prints the heading after all: the exception must go.
+        self.assertEqual(disagreements(self.ENTRIES, self.HEADINGS, self.BARE, {"3."}),
+                         ["3. is in the list of unlisted headings, but is printed"])
+
 
 @unittest.skipUnless(any(pathlib.Path(rfc_tool.CACHE_DIR).glob("rfc*.txt")),
                      "no RFC cache (tools/rfcs/cache/ is gitignored)")
 class CachedRfcs(unittest.TestCase):
     """Every RFC in the local cache: what `toc` prints is the body's list of
-    headings, in both directions."""
+    headings, in both directions, save for headings the RFC's own table
+    leaves out (UNLISTED_HEADINGS)."""
 
     def test_every_entry_is_a_heading_and_every_heading_an_entry(self):
         for path in sorted(rfc_tool.CACHE_DIR.glob("rfc*.txt")):
@@ -397,11 +531,9 @@ class CachedRfcs(unittest.TestCase):
                 toc = out.splitlines()
                 self.assertTrue(toc, "toc prints nothing")
                 tokens, bare = headings_of(lines)
-                toc_tokens = {token: title for token, title in entries_of(toc) if token}
-                self.assertEqual(toc_tokens, tokens)
-                for token, title in entries_of(toc):
-                    if token is None:
-                        self.assertIn(title, bare)
+                self.assertEqual(
+                    disagreements(entries_of(toc), tokens, bare,
+                                  UNLISTED_HEADINGS.get(path.name, frozenset())), [])
 
 
 if __name__ == "__main__":

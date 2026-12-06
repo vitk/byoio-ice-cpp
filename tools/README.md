@@ -41,14 +41,20 @@ lines). The table is taken as the block between its heading and the first
 section of the body, so all three read the same; an RFC with no table, or an
 empty one, is reported with exit 1 rather than printed as nothing.
 `tools/test_rfc_tool.py` has a fixture per layout and, where the cache
-exists, checks every cached RFC's table against the headings of its body:
+exists, checks every cached RFC's table against the headings of its body.
+Two things an RFC does itself are known to it: RFC 4122's table leaves out
+four headings of its section 4.2.1 (they are named in the test, and no
+other heading may go missing), and it labels its appendices by letter
+(`A. Appendix A - Sample Implementation`, where the heading is
+`Appendix A.  Appendix A - Sample Implementation`).
 
 ```sh
 python3 tools/test_rfc_tool.py
 ```
 
 CI runs the suite on every push (`tools` job). There the last test is
-skipped, the cache being local, so it covers the fixtures only; a change to
+skipped, the cache being local, so it covers the fixtures and the
+comparison that check makes, not the cached RFCs themselves; a change to
 the reader should also be run by hand where the cache exists.
 
 # The constant-time gate

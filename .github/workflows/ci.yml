@@ -57,7 +57,8 @@ jobs:
   # rfc_tool's table-of-contents reader, one fixture per layout: no network,
   # no compiler. Its check of every cached RFC against the headings of its
   # body is skipped here (the cache is gitignored), so that part still only
-  # runs on a machine that has the cache.
+  # runs on a machine that has the cache. The comparison that check makes
+  # has tests of its own on a small table, and those do run here.
   tools:
     name: tools (rfc_tool tests)
     runs-on: ubuntu-latest
