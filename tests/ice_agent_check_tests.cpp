@@ -769,3 +769,50 @@ TEST_CASE("a check whose request cannot be built fails its pair instead of stayi
     const auto events = drain_events(agent);
     REQUIRE(has_kind(events, IceAgentEvent::Kind::Failed));
 }
+
+// RFC 8445 §7.2.5.3.1: the requester takes its mapped address from
+// XOR-MAPPED-ADDRESS in the response. A success response without one used
+// to make the agent learn a peer-reflexive candidate at 0.0.0.0:0 -- the
+// default address, taken for a mapping -- as the pair's local candidate.
+TEST_CASE(
+    "A check success without XOR-MAPPED-ADDRESS leaves the pair's local candidate as it was") {
+    IceAgentConfig cfg;
+    cfg.local = {"local", "local-secret"};
+    cfg.remote = {"remote", "remote-secret"};
+    cfg.max_candidate_pairs = 1;
+    Agent agent{cfg};
+    const auto base = TransportAddress::ipv4({192, 0, 2, 1}, 1000);
+    const auto remote = TransportAddress::ipv4({198, 51, 100, 1}, 2000);
+    REQUIRE(agent.handle_write(add_local_candidate(host_candidate(base, 1))));
+    REQUIRE(agent.handle_write(add_remote_candidate(host_candidate(remote, 1))));
+    REQUIRE(agent.handle_write(start_ice_checks()));
+    REQUIRE(agent.handle_timeout(Agent::time_type{}));
+    const auto request = agent.poll_write();
+    REQUIRE(request.has_value());
+    const auto decoded = byoio::stun::decode(to_span(request->bytes));
+    REQUIRE(decoded.has_value());
+
+    // Signed the way the responder signs: with its own password, which is
+    // this agent's remote one (RFC 8445 §7.2.2), and fingerprinted (§7.3).
+    OpenSSLCrypto crypto;
+    StunMessage response;
+    response.method = kMethodBinding;
+    response.cls = MsgClass::Success;
+    response.txn_id = decoded.value().txn_id;
+    Bytes bytes = unwrap(byoio::stun::encode(response));
+    REQUIRE(byoio::stun::add_message_integrity(
+        bytes, to_span(byoio::stun::short_term_key(cfg.remote.pwd)), crypto));
+    REQUIRE(byoio::stun::add_fingerprint(bytes, crypto));
+    REQUIRE(agent.handle_read({base, remote, bytes}));
+
+    REQUIRE(agent.checklist().pairs().size() == 1);
+    const auto& valid = agent.checklist().pair(0);
+    CHECK(valid.state == CandidatePairState::Succeeded);
+    CHECK(valid.local.address == base);
+    CHECK(valid.local.type == CandidateType::Host);
+    // Nominated from the candidate the check was sent from.
+    const auto nomination = agent.poll_write();
+    REQUIRE(nomination.has_value());
+    CHECK(nomination->local == base);
+    CHECK(nomination->to == remote);
+}

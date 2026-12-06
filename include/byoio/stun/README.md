@@ -53,6 +53,11 @@ sequenceDiagram
     end
 ```
 
+A Binding success must carry XOR-MAPPED-ADDRESS: RFC 8489 §6.3.3 has the
+client check that it is present. A success response without one ends the
+transaction with an `Error` event ("Binding success without
+XOR-MAPPED-ADDRESS"), not a `Success` with an empty address.
+
 ### Long-term authentication
 
 Set `StunClientCmd::long_term = true` for a long-term server whose realm is not

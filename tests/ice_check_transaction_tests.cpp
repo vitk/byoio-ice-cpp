@@ -102,6 +102,39 @@ TxnId txn_of(ByteSpan bytes) {
 }  // namespace
 
 TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
+    // RFC 8445 §7.2.5.3.1: the mapped address comes from XOR-MAPPED-ADDRESS.
+    // Whether the response carried one is reported separately from the
+    // address, so that a missing one is not mistaken for a mapping.
+    TEST_CASE("a success response says whether it carried XOR-MAPPED-ADDRESS") {
+        CheckTxnTestAccess::set_now(TimePoint{});
+        OpenSSLCrypto crypto;
+        const auto mapped = TransportAddress::ipv4({203, 0, 113, 9}, 54321);
+        for (const bool with_mapped : {true, false}) {
+            CAPTURE(with_mapped);
+            Harness h;
+            h.send(make_cmd());
+            const auto out = h.drain_one();
+            const auto txn = txn_of(to_span(out.bytes));
+            StunMessage response;
+            response.method = kMethodBinding;
+            response.cls = MsgClass::Success;
+            response.txn_id = txn;
+            if (with_mapped)
+                response.attrs.push_back(Attr{kAttrXorMappedAddress, XorMappedAddr{mapped}});
+            Bytes bytes = unwrap(byoio::stun::encode(response));
+            REQUIRE(byoio::stun::add_message_integrity(bytes, to_span(short_term_key("bobpwd")),
+                                                       crypto));
+            REQUIRE(byoio::stun::add_fingerprint(bytes, crypto));
+            h.deliver(remote, std::move(bytes));
+
+            const auto ev = h.poll_event();
+            REQUIRE(ev.has_value());
+            CHECK(ev->kind == CheckEvent::Kind::Success);
+            CHECK(ev->has_mapped == with_mapped);
+            if (with_mapped) CHECK(ev->mapped == mapped);
+        }
+    }
+
     TEST_CASE("success round-trip: request sent, response correlated, mapped address emitted") {
         Harness h;
         CheckTxnTestAccess::set_now(TimePoint{});

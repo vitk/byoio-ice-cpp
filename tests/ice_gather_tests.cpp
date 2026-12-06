@@ -341,6 +341,34 @@ TEST_SUITE("CandidateGatherer server-reflexive candidates (M11b)") {
         CHECK(g.done());
     }
 
+    // A success response with no XOR-MAPPED-ADDRESS reports no address. The
+    // gatherer used to take the client's default (0.0.0.0:0) for one and emit
+    // a server-reflexive candidate at it.
+    TEST_CASE("a Binding success without XOR-MAPPED-ADDRESS yields no srflx candidate") {
+        const auto iface = v4(10, 0, 0, 5, 5000);
+        const auto stun_server = v4(198, 51, 100, 1, 3478);
+        GatherConfig cfg;
+        cfg.stun_servers = {StunServerConfig{stun_server}};
+        CandidateGatherer<> g{cfg};
+        CHECK(g.handle_write(start_gathering()));
+        (void)g.poll_event();
+        CHECK(g.handle_write(supply_interfaces({InterfaceAddress{iface}})));
+        (void)g.poll_read();  // host candidate
+
+        auto out = g.poll_write();
+        REQUIRE(out.has_value());
+        byoio::stun::StunMessage response;
+        response.method = byoio::stun::kMethodBinding;
+        response.cls = byoio::stun::MsgClass::Success;
+        response.txn_id = stun_txn_of(to_span(out->bytes));
+        CHECK(g.handle_read(
+            GatherInboundDatagram{iface, stun_server, unwrap(byoio::stun::encode(response))}));
+
+        auto ev = g.poll_read();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == GatheredCandidate::Kind::Complete);
+    }
+
     TEST_CASE("a Binding error yields no srflx candidate but still signals Complete") {
         const auto iface = v4(10, 0, 0, 5, 5000);
         const auto stun_server = v4(198, 51, 100, 1, 3478);

@@ -176,6 +176,29 @@ TEST_SUITE("StunClientTransaction: Binding flow") {
         CHECK(h.tc.done());
     }
 
+    // RFC 8489 §6.3.3: "For the Binding method, the client checks that the
+    // XOR-MAPPED-ADDRESS attribute is present in the response." A success
+    // response without one used to be reported as Success with a default
+    // address (0.0.0.0:0), which the ICE gatherer then emitted as a
+    // server-reflexive candidate.
+    TEST_CASE("A Binding success without XOR-MAPPED-ADDRESS fails the transaction") {
+        TestAccess::set_now(TimePoint{});
+        Harness h{make_cmd()};
+        const auto out = h.drain_one();
+        StunMessage response;
+        response.method = kMethodBinding;
+        response.cls = MsgClass::Success;
+        response.txn_id = txn_of(to_span(out.bytes));
+        h.deliver(unwrap(encode(response)));
+
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == StunClientEvent::Kind::Error);
+        CHECK(ev->error.message ==
+              std::optional<std::string>{"Binding success without XOR-MAPPED-ADDRESS"});
+        CHECK(h.tc.done());
+    }
+
     TEST_CASE("Binding 401 then re-auth success") {
         TestAccess::set_now(TimePoint{});
         Harness h{make_cmd("alice", "secret")};

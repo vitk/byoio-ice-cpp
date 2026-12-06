@@ -79,6 +79,13 @@ struct CheckEvent {
     TransportAddress mapped;       // Success: XOR-MAPPED-ADDRESS (peer-reflexive candidate input)
     std::uint16_t error_code = 0;  // Error/RoleConflict
     Error error{};
+    // Success: whether the response carried XOR-MAPPED-ADDRESS. RFC 8445
+    // §7.2.5.3.1 has the requester take its mapped address from that
+    // attribute; a response without one gives no mapping, and `mapped` is
+    // then a default-constructed address rather than one that was learned.
+    // Last, so that aggregate initialization in terms of the earlier
+    // fields keeps working.
+    bool has_mapped = false;
 };
 
 // Unlike stun::Outbound/turn::Outbound (which target one fixed server known
@@ -242,6 +249,7 @@ private:
             if (a.type == byoio::stun::kAttrXorMappedAddress) {
                 if (const auto* x = std::get_if<byoio::stun::XorMappedAddr>(&a.value)) {
                     ev.mapped = x->addr;
+                    ev.has_mapped = true;
                 }
             }
         }

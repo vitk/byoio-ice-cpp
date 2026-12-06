@@ -311,13 +311,26 @@ private:
     }
 
     result<void, Error> handle_success(const StunMessage& msg) {
-        StunClientEvent ev{StunClientEvent::Kind::Success, {}, {}, 0, Error{}};
+        // RFC 8489 §6.3.3: "For the Binding method, the client checks that
+        // the XOR-MAPPED-ADDRESS attribute is present in the response."
+        // Without one there is no mapped address to report, so the
+        // transaction fails. Reporting Success with a default address
+        // (0.0.0.0:0) made the ICE gatherer emit a server-reflexive
+        // candidate at it.
         for (const auto& a : msg.attrs) {
             if (a.type == kAttrXorMappedAddress) {
-                if (const auto* x = std::get_if<XorMappedAddr>(&a.value)) ev.srflx = x->addr;
+                if (const auto* x = std::get_if<XorMappedAddr>(&a.value)) {
+                    emit(StunClientEvent{StunClientEvent::Kind::Success, x->addr, {}, 0, Error{}});
+                    return {};
+                }
             }
         }
-        emit(ev);
+        emit(StunClientEvent{
+            StunClientEvent::Kind::Error,
+            {},
+            {},
+            0,
+            Error{ErrorCategory::Parse, 0, "Binding success without XOR-MAPPED-ADDRESS"}});
         return {};
     }
 

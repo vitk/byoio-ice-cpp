@@ -271,6 +271,10 @@ lists supplied by signaling or the CPU spent considering candidate combinations.
 A successful connectivity response supplies the local address of the valid pair.
 The agent reuses a known same-component candidate at that address or learns a
 local peer-reflexive candidate with the request's PRIORITY and original send base.
+A success response without XOR-MAPPED-ADDRESS supplies no address: the pair is
+then valid from the candidate the check was sent from, and nothing is learned
+(RFC 8445 §7.2.5.3.1 has the agent check the mapped address the response
+carries). `CheckEvent::has_mapped` says whether there was one.
 Succeeded checklist slots serve as this implementation's integrated valid list;
 nomination uses the resulting valid-pair priority and sends through its base.
 Check PRIORITY uses peer-reflexive type preference (RFC 8445 §7.1.1).

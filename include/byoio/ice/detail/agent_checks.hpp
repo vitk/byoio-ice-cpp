@@ -136,34 +136,44 @@ inline void IceAgent<CP>::handle_check_event(std::size_t idx, const CheckEvent& 
             const bool peer_wants_nomination = pending_nomination_.erase(idx) != 0;
             p.state = CandidatePairState::Succeeded;
             checklist_.unfreeze_same_foundation(idx);
-            // The succeeded slot is also this agent's valid-list entry. Preserve
-            // the send base while replacing the local candidate by the mapping.
-            auto known = std::find_if(
-                local_candidates_.begin(), local_candidates_.end(), [&](const auto& c) {
-                    return c.component == p.local.component && c.address == ev.mapped;
-                });
-            if (known != local_candidates_.end()) {
-                auto valid_local = *known;
-                valid_local.base = p.local.base;
-                p.local = std::move(valid_local);
-            } else {
-                Candidate learned = p.local;
-                learned.type = CandidateType::PeerReflexive;
-                learned.address = ev.mapped;
-                learned.related_address = learned.base;
-                learned.priority = check_priority(p.local);
-                learned.mdns_name.reset();
-                learned.foundation =
-                    "prflx" + local_foundations_.assign(learned.type, learned.base, std::nullopt);
-                while (std::any_of(
+            // RFC 8445 §7.2.5.3.1: the valid pair's local candidate is the
+            // mapped address the response reports. A response without
+            // XOR-MAPPED-ADDRESS reports none, and then there is nothing to
+            // learn: the pair is valid from the candidate the check was sent
+            // from. (Taking the event's default address for a mapping made a
+            // peer-reflexive candidate at 0.0.0.0:0 the local candidate.)
+            if (ev.has_mapped) {
+                // The succeeded slot is also this agent's valid-list entry.
+                // Preserve the send base while replacing the local candidate
+                // by the mapping.
+                auto known = std::find_if(
                     local_candidates_.begin(), local_candidates_.end(), [&](const auto& c) {
-                        return c.foundation == learned.foundation &&
-                               (c.type != learned.type || c.base.family != learned.base.family ||
-                                c.base.ip != learned.base.ip);
-                    }))
-                    learned.foundation.insert(0, "p");
-                local_candidates_.push_back(learned);
-                p.local = std::move(learned);
+                        return c.component == p.local.component && c.address == ev.mapped;
+                    });
+                if (known != local_candidates_.end()) {
+                    auto valid_local = *known;
+                    valid_local.base = p.local.base;
+                    p.local = std::move(valid_local);
+                } else {
+                    Candidate learned = p.local;
+                    learned.type = CandidateType::PeerReflexive;
+                    learned.address = ev.mapped;
+                    learned.related_address = learned.base;
+                    learned.priority = check_priority(p.local);
+                    learned.mdns_name.reset();
+                    learned.foundation = "prflx" + local_foundations_.assign(
+                                                       learned.type, learned.base, std::nullopt);
+                    while (std::any_of(local_candidates_.begin(), local_candidates_.end(),
+                                       [&](const auto& c) {
+                                           return c.foundation == learned.foundation &&
+                                                  (c.type != learned.type ||
+                                                   c.base.family != learned.base.family ||
+                                                   c.base.ip != learned.base.ip);
+                                       }))
+                        learned.foundation.insert(0, "p");
+                    local_candidates_.push_back(learned);
+                    p.local = std::move(learned);
+                }
             }
             p.update_priority(role_);
             if (was_nominating || peer_wants_nomination) {

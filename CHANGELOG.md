@@ -114,6 +114,19 @@ people reading the history -- not a compatibility promise.
   instead of concluding `Failed`. Such a check now fails its pair. It
   takes a ufrag tens of kilobytes long, arriving through signaling. Same
   class as the `TurnClient` item, found by the same sweep.
+- **A success response without XOR-MAPPED-ADDRESS was taken for an address
+  of 0.0.0.0:0.** `IceAgent` learned a peer-reflexive local candidate at
+  that default address and nominated through it (RFC 8445 §7.2.5.3.1 has
+  the agent check the mapped address the response carries; with none,
+  there is nothing to learn). The pair is now valid from the candidate
+  the check was sent from, and `CheckEvent` gained a `has_mapped` field.
+  The same shape in `StunClientTransaction` was a spec violation: RFC
+  8489 §6.3.3 has the client check that XOR-MAPPED-ADDRESS is present.
+  It reported `Success` with an empty address, which `CandidateGatherer`
+  emitted as a server-reflexive candidate at 0.0.0.0:0. Behavior change:
+  such a response now ends the transaction with an `Error` event. The
+  STUN client part was not in the review; it is the sibling of the ICE
+  one.
 
 ## [0.16.1] — 2026-12-06
 
