@@ -802,6 +802,14 @@ is the committed, curated list of RFCs this project cares about.
   FINGERPRINT-less requests rather than replying with an error, which is why the
   session never completed. Fixed in `check.hpp`'s three message builders
   (`build_check_request`/`build_check_success_response`/`build_role_conflict_response`).
+- **A non-symmetric connectivity-check response is discarded, not Failed.** RFC 8445
+  §7.2.5.2.1 has the agent "set the candidate pair state to Failed" when the
+  response's transport addresses are not symmetric with the request's. This library
+  discards the response instead, deliberately: the discard happens before the
+  response is integrity-checked, and failing a pair there would let any datagram
+  from another address fail it. A pair whose responses are all non-symmetric still
+  fails when its transaction times out; a symmetric response that arrives later is
+  still accepted.
 - **Symmetric-vs-symmetric NAT traversal failure** is often summarized as "the peer's
   check arrives at a port with no mapping at all" -- tracing it precisely through
   `byoio::netsim`'s NAT model (see [docs/conformance.md](docs/conformance.md)'s RFC 4787

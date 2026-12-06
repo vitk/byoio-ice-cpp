@@ -158,6 +158,9 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         CHECK_FALSE(h.poll_event().has_value());
     }
 
+    // Pins a deliberate deviation from RFC 8445 §7.2.5.2.1 (README, "Conformance
+    // notes"): the RFC would set the pair to Failed; here the response is dropped
+    // and the transaction stays open.
     TEST_CASE("response from a non-symmetric address is discarded") {
         Harness h;
         CheckTxnTestAccess::set_now(TimePoint{});

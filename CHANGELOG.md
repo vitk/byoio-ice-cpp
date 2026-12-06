@@ -48,6 +48,15 @@ people reading the history -- not a compatibility promise.
   states the 0xFFFF length clamp (that bound is this library's too). The
   blank line that split the RFC 8445 conformance table is gone, and the
   fuzz-target row lists all seven targets.
+- **Documentation only: a deliberate deviation from RFC 8445 is now written
+  down.** When a connectivity-check response comes from or arrives at an
+  address other than the check's own, §7.2.5.2.1 has the agent set the pair
+  to `Failed`. `CheckClientTransaction` discards the response instead: the
+  discard precedes the integrity check, so no unauthenticated datagram can
+  fail a pair; a pair whose responses are all non-symmetric fails when its
+  transaction times out. Nothing in the code changes; the README's
+  "Conformance notes", `docs/conformance.md` and the two comments now say so
+  where they said "covered" and quoted a MUST the section does not contain.
 
 ## [0.17.0] — 2026-12-06
 

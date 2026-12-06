@@ -101,7 +101,7 @@ unit/integration tests; gaps are noted explicitly.
 | 487 Role Conflict error code | §16.2 | covered (via generic ERROR-CODE) | M7 |
 | Tiebreaker: drawn at random when left at the 0 default (masked to [0, 2^63-1] by this library; the RFC asks only for "a random number"); explicit config wins | §16.1 | covered | — |
 | Connectivity-check request/response building + parsing, short-term credentials (`peer-ufrag:local-ufrag`), FINGERPRINT sent and **verified on receipt** in both directions (mandatory per §7.2.4/§7.3; absent/corrupt → drop) | §7.1/§7.2.2/§7.2.4/§7.3 | covered | M7/M11d |
-| Non-symmetric transport address discard (remote *and* local address, on active, consent and retired transactions) | §7.2.5.2.1 | covered | M7 |
+| Non-symmetric transport address (remote *and* local address, on active, consent and retired transactions) | §7.2.5.2.1 | deliberate deviation: the RFC has the pair set to Failed; here the response is discarded before it is integrity-checked, so an unauthenticated datagram cannot fail a pair. A pair whose responses are all non-symmetric fails when its transaction times out, and a symmetric response that arrives later is still accepted | M7 |
 | `CheckClientTransaction`: per-pair check with retransmission (reuses `RetxPolicy`/`RetxState`) | §7.2 | covered | M7 |
 | Checklist initial state computation (frozen algorithm, foundation grouping) | §6.1.2.6 | covered | M8 |
 | Ordinary check selection (Waiting-first, then per-foundation unfreezing: a foundation's next Frozen pair only once no pair of that foundation is Waiting/In-Progress) + triggered-check queue | §6.1.4.2/§7.2.5.4 | covered | M8 |

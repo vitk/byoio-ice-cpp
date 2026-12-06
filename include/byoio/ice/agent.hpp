@@ -293,7 +293,9 @@ public:
         for (auto& [idx, txn] : active_checks_) {
             if (txn.txn_id() != txn_id) continue;
             // RFC 8445 §7.2.5.2.1: the response must come back to the same
-            // local (source) address the request was sent from.
+            // local (source) address the request was sent from. Discarded
+            // rather than Failed, as for a non-symmetric remote address
+            // (check_transaction.hpp).
             if (idx >= checklist_.pairs().size() || dg.local != checklist_.pair(idx).local.base) {
                 return {};
             }

@@ -125,9 +125,14 @@ public:
 
     result<void, Error> handle_read(RawDatagram dg) {
         if (done_) return {};
-        // RFC 8445 §7.2.5.2.1: a response from an address other than the one
-        // the request was sent to is a non-symmetric transport address and
-        // MUST be discarded.
+        // RFC 8445 §7.2.5.2.1 has a non-symmetric response -- one whose source
+        // address is not the address the request was sent to -- set the
+        // candidate pair state to Failed. This library discards the response
+        // instead, deliberately: the discard happens before the response is
+        // integrity-checked, and failing a pair there would let any datagram
+        // from another address fail it. A pair whose responses are all
+        // non-symmetric still fails, when the transaction times out; a
+        // symmetric response that arrives later is still accepted.
         if (dg.from != cmd_.target) return {};
         if (!byoio::stun::is_stun(to_span(dg.data))) return {};
         auto r = byoio::stun::decode(to_span(dg.data));
