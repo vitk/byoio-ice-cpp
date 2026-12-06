@@ -48,8 +48,12 @@ people reading the history -- not a compatibility promise.
   It now keeps what OpenSSL reported when the stream turned `Failed`:
   `ssl_error`, `error_code` and the certificate `verify_result`, three
   integers for `ERR_error_string()` and `X509_verify_cert_error_string()` to
-  decode. It takes all three: every rejected certificate gives the same
-  first two and differs only in `verify_result`. Additive; no allocation.
+  decode. `error_code` is the SSL library's reason even where a failing call
+  queues several errors: the first when the SSL library queued it (a corrupt
+  record's `decryption failed or bad record mac`), otherwise the last (a
+  certificate whose signature fails is still `certificate verify failed`). It
+  takes all three: every rejected certificate gives the same first two and
+  differs only in `verify_result`. Additive; no allocation.
 
 ### Fixed
 

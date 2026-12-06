@@ -105,11 +105,16 @@ calling `read()` until empty. Absence of close_notify produces `Failed`.
 
 `failure()` says why a stream is `Failed`: OpenSSL's own three values, as it
 reported them when the stream turned so -- `ssl_error` from `SSL_get_error()`,
-`error_code` from `ERR_peek_last_error()`, `verify_result` from
-`SSL_get_verify_result()` -- all zero before any failure. Decode them with
-`ERR_error_string()` and `X509_verify_cert_error_string()`. It takes all three
-to tell an untrusted certificate from a hostname that does not match it: both
-are `certificate verify failed`, and differ only in `verify_result`.
+`error_code`, and `verify_result` from `SSL_get_verify_result()` -- all zero
+before any failure. Decode them with `ERR_error_string()` and
+`X509_verify_cert_error_string()`. `error_code` is the SSL library's reason,
+which a failing call can queue among other errors: the first of them when the
+SSL library queued it (a corrupt record's `decryption failed or bad record
+mac`), otherwise the last (a failed signature check's errors come under
+`certificate verify failed`). It takes all three to tell an untrusted
+certificate from a hostname that does not match it: every rejected
+certificate is `certificate verify failed`, and differs only in
+`verify_result`.
 
 `tests/netsim_turn_stream_tests.cpp` contains the complete adapter/pump, including
 UDP relay sockets. Use one `TurnServerAgent` per stream connection; do not share

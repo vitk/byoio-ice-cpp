@@ -23,9 +23,17 @@ public:
     // error_code, and verify_result is what tells an untrusted one from a
     // name that does not match it.
     struct Failure {
-        int ssl_error = 0;             // SSL_get_error(): SSL_ERROR_SSL, ...
-        unsigned long error_code = 0;  // ERR_peek_last_error(): 0 if nothing was queued
-        long verify_result = 0;        // SSL_get_verify_result(): of the last certificate check
+        int ssl_error = 0;  // SSL_get_error(): SSL_ERROR_SSL, ...
+        // The SSL library's own reason, of the errors the failing call
+        // queued; 0 if it queued none. The queue is cleared before each call,
+        // and a failing call can queue several errors. The first is the
+        // reason when the SSL library queued it; what follows only summarizes
+        // it, as OpenSSL 3.2 and later follow a corrupt record's "decryption
+        // failed or bad record mac" with "record layer failure". Otherwise the
+        // first errors are a lower layer's, as a failed signature check's are,
+        // and the SSL library's reason is the last.
+        unsigned long error_code = 0;
+        long verify_result = 0;  // SSL_get_verify_result(): of the last certificate check
         bool operator==(const Failure&) const = default;
     };
     TlsStream(SSL_CTX* context, bool server, const std::string& hostname = {}) {
@@ -143,9 +151,15 @@ private:
         if (e == SSL_ERROR_ZERO_RETURN) {
             state_ = State::Closed;
         } else if (e != SSL_ERROR_WANT_READ && e != SSL_ERROR_WANT_WRITE) {
-            failure_ = Failure{e, ERR_peek_last_error(), SSL_get_verify_result(ssl_)};
+            failure_ = Failure{e, ssl_reason(), SSL_get_verify_result(ssl_)};
             state_ = State::Failed;
         }
+    }
+    // Failure::error_code. Only the two ends of the queue are read: draining
+    // it would take the errors from the application.
+    static unsigned long ssl_reason() {
+        const unsigned long first = ERR_peek_error();
+        return ERR_GET_LIB(first) == ERR_LIB_SSL ? first : ERR_peek_last_error();
     }
     static constexpr std::size_t capacity = std::size_t{256} * 1024;
     SSL* ssl_ = nullptr;

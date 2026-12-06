@@ -107,52 +107,90 @@ TurnClientCmd make_cmd(TurnClientCmd::Kind kind, TransportAddress peer = {},
             .reservation_token = {}};
 }
 
+EVP_PKEY* new_key() {
+    auto* gen = EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr);
+    REQUIRE(gen);
+    REQUIRE(EVP_PKEY_keygen_init(gen) == 1);
+    REQUIRE(EVP_PKEY_CTX_set_ec_paramgen_curve_nid(gen, NID_X9_62_prime256v1) == 1);
+    EVP_PKEY* key = nullptr;
+    REQUIRE(EVP_PKEY_keygen(gen, &key) == 1);
+    EVP_PKEY_CTX_free(gen);
+    return key;
+}
+
+// A certificate for turn.test when `leaf`, else a CA. Self-signed unless an
+// issuer is given. Signed with sign_key, which need not be the issuer's key.
+X509* new_cert(bool leaf, EVP_PKEY* key, X509* issuer, EVP_PKEY* sign_key, long not_after) {
+    X509* cert = X509_new();
+    REQUIRE(cert);
+    X509_set_version(cert, 2);
+    ASN1_INTEGER_set(X509_get_serialNumber(cert), 1);
+    X509_gmtime_adj(X509_getm_notBefore(cert), -60);
+    X509_gmtime_adj(X509_getm_notAfter(cert), not_after);
+    REQUIRE(X509_set_pubkey(cert, key) == 1);
+    // Build the subject name standalone: X509_get_subject_name() returns
+    // const X509_NAME* in OpenSSL 4.x, so it cannot be mutated in place.
+    X509_NAME* name = X509_NAME_new();
+    REQUIRE(name);
+    REQUIRE(X509_NAME_add_entry_by_txt(
+                name, "CN", MBSTRING_ASC,
+                reinterpret_cast<const unsigned char*>(leaf ? "turn.test" : "root.test"), -1, -1,
+                0) == 1);
+    REQUIRE(X509_set_subject_name(cert, name) == 1);
+    if (issuer) {
+        auto* issuer_name = X509_NAME_dup(X509_get_subject_name(issuer));
+        REQUIRE(issuer_name);
+        REQUIRE(X509_set_issuer_name(cert, issuer_name) == 1);
+        X509_NAME_free(issuer_name);
+    } else {
+        REQUIRE(X509_set_issuer_name(cert, name) == 1);
+    }
+    X509_NAME_free(name);
+    X509V3_CTX vctx{};
+    X509V3_set_ctx(&vctx, issuer ? issuer : cert, cert, nullptr, nullptr, 0);
+    auto* ext =
+        X509V3_EXT_conf_nid(nullptr, &vctx, leaf ? NID_subject_alt_name : NID_basic_constraints,
+                            const_cast<char*>(leaf ? "DNS:turn.test" : "critical,CA:TRUE"));
+    REQUIRE(ext);
+    REQUIRE(X509_add_ext(cert, ext, -1) == 1);
+    X509_EXTENSION_free(ext);
+    REQUIRE(X509_sign(cert, sign_key, EVP_sha256()) > 0);
+    return cert;
+}
+
 struct Contexts {
     SSL_CTX* server = SSL_CTX_new(TLS_server_method());
     SSL_CTX* client = SSL_CTX_new(TLS_client_method());
-    Contexts(bool trusted = true) {
+    // What the server presents: a valid self-signed certificate, an expired
+    // one, or one issued by a root the client trusts and signed with another
+    // key. The client trusts the certificate itself in the first two.
+    enum class Cert { Valid, Expired, BadSignature };
+    Contexts(bool trusted = true, Cert presented = Cert::Valid) {
         REQUIRE(server);
         REQUIRE(client);
         SSL_CTX_set_min_proto_version(server, TLS1_2_VERSION);
         SSL_CTX_set_min_proto_version(client, TLS1_2_VERSION);
         SSL_CTX_set_verify(client, SSL_VERIFY_PEER, nullptr);
-        auto* gen = EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr);
-        REQUIRE(gen);
-        REQUIRE(EVP_PKEY_keygen_init(gen) == 1);
-        REQUIRE(EVP_PKEY_CTX_set_ec_paramgen_curve_nid(gen, NID_X9_62_prime256v1) == 1);
-        EVP_PKEY* key = nullptr;
-        REQUIRE(EVP_PKEY_keygen(gen, &key) == 1);
-        EVP_PKEY_CTX_free(gen);
-        X509* cert = X509_new();
-        REQUIRE(cert);
-        X509_set_version(cert, 2);
-        ASN1_INTEGER_set(X509_get_serialNumber(cert), 1);
-        X509_gmtime_adj(X509_getm_notBefore(cert), -60);
-        X509_gmtime_adj(X509_getm_notAfter(cert), 3600);
-        REQUIRE(X509_set_pubkey(cert, key) == 1);
-        // Build the subject name standalone: X509_get_subject_name() returns
-        // const X509_NAME* in OpenSSL 4.x, so it cannot be mutated in place.
-        X509_NAME* name = X509_NAME_new();
-        REQUIRE(name);
-        REQUIRE(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
-                                           reinterpret_cast<const unsigned char*>("turn.test"), -1,
-                                           -1, 0) == 1);
-        REQUIRE(X509_set_subject_name(cert, name) == 1);
-        REQUIRE(X509_set_issuer_name(cert, name) == 1);
-        X509_NAME_free(name);
-        X509V3_CTX vctx{};
-        X509V3_set_ctx(&vctx, cert, cert, nullptr, nullptr, 0);
-        auto* ext = X509V3_EXT_conf_nid(nullptr, &vctx, NID_subject_alt_name,
-                                        const_cast<char*>("DNS:turn.test"));
-        REQUIRE(ext);
-        REQUIRE(X509_add_ext(cert, ext, -1) == 1);
-        X509_EXTENSION_free(ext);
-        REQUIRE(X509_sign(cert, key, EVP_sha256()) > 0);
+        auto* key = new_key();
+        auto* root_key = new_key();
+        auto* other_key = new_key();
+        // The server's certificate is self-signed, except in the last case:
+        // a root is named as its issuer, and another key made the signature.
+        const bool forged = presented == Cert::BadSignature;
+        X509* root = forged ? new_cert(false, root_key, nullptr, root_key, 3600) : nullptr;
+        X509* cert = new_cert(true, key, root, forged ? other_key : key,
+                              presented == Cert::Expired ? -30 : 3600);
         REQUIRE(SSL_CTX_use_certificate(server, cert) == 1);
         REQUIRE(SSL_CTX_use_PrivateKey(server, key) == 1);
-        if (trusted) REQUIRE(X509_STORE_add_cert(SSL_CTX_get_cert_store(client), cert) == 1);
+        // The client trusts the root then, the certificate itself otherwise.
+        if (trusted)
+            REQUIRE(X509_STORE_add_cert(SSL_CTX_get_cert_store(client),
+                                        presented == Cert::BadSignature ? root : cert) == 1);
         X509_free(cert);
+        X509_free(root);
         EVP_PKEY_free(key);
+        EVP_PKEY_free(root_key);
+        EVP_PKEY_free(other_key);
     }
     ~Contexts() {
         SSL_CTX_free(client);
@@ -308,8 +346,14 @@ TEST_CASE("TLS verifies trust and hostname, distinguishes close_notify from abru
     constexpr auto certificate_rejected = ERR_PACK(ERR_LIB_SSL, 0, SSL_R_CERTIFICATE_VERIFY_FAILED);
     constexpr auto unexpected_eof = ERR_PACK(ERR_LIB_SSL, 0, SSL_R_UNEXPECTED_EOF_WHILE_READING);
     constexpr auto bad_record = ERR_PACK(ERR_LIB_SSL, 0, SSL_R_DECRYPTION_FAILED_OR_BAD_RECORD_MAC);
-    for (int scenario = 0; scenario < 6; ++scenario) {
-        Contexts ctx(scenario != 1);
+    // 0: a clean close. 1: a certificate that is not trusted. 2: a name that
+    // does not match the certificate. 3: EOF while open. 4: a corrupt record.
+    // 5: EOF after close_notify. 6: an expired certificate. 7: a certificate
+    // whose signature does not verify.
+    for (int scenario = 0; scenario < 8; ++scenario) {
+        Contexts ctx(scenario != 1, scenario == 6   ? Contexts::Cert::Expired
+                                    : scenario == 7 ? Contexts::Cert::BadSignature
+                                                    : Contexts::Cert::Valid);
         TlsStream client(ctx.client, false, scenario == 2 ? "wrong.test" : "turn.test"),
             server(ctx.server, true);
         // Nothing has failed yet.
@@ -319,8 +363,15 @@ TEST_CASE("TLS verifies trust and hostname, distinguishes close_notify from abru
             // The error queue is left in place: code that reads it right after
             // the failing call finds the error there. Only then -- the queue
             // is the thread's, and the server's handshake below empties it.
-            if (client.state() == TlsStream::State::Failed)
-                CHECK(ERR_peek_last_error() == certificate_rejected);
+            if (client.state() == TlsStream::State::Failed) {
+                // The reason is still at the end of the queue it was taken
+                // from. A failed signature check queues a lower layer's errors
+                // first, under the reason, so there the reason is the last;
+                // every other failure here queues the reason alone.
+                CHECK((scenario == 7 ? ERR_peek_last_error() : ERR_peek_error()) ==
+                      certificate_rejected);
+                if (scenario == 7) CHECK(ERR_GET_LIB(ERR_peek_error()) != ERR_LIB_SSL);
+            }
             auto a = client.drain_ciphertext();
             if (!a.empty()) REQUIRE(server.feed(to_span(a)));
             server.handshake();
@@ -330,16 +381,20 @@ TEST_CASE("TLS verifies trust and hostname, distinguishes close_notify from abru
             // Waiting for the peer is not a failure either.
             CHECK(client.failure() == TlsStream::Failure{});
         }
-        if (scenario == 1 || scenario == 2) {
+        if (scenario == 1 || scenario == 2 || scenario == 6 || scenario == 7) {
             CHECK(client.state() == TlsStream::State::Failed);
-            // Every rejected certificate gives the same two codes; the
-            // verification result is what tells these two apart. The
-            // certificate is its own issuer and is not trusted: a self-signed
-            // certificate at depth zero, not one found in a chain.
+            // Every rejected certificate gives the same two codes, whatever
+            // errors the check queued under them; the verification result is
+            // what tells them apart. In the first the certificate is its own
+            // issuer and not trusted: a self-signed certificate at depth zero,
+            // not one found in a chain. In the last it is issued by a root the
+            // client trusts, with a signature another key made.
             CHECK(client.failure() ==
                   TlsStream::Failure{SSL_ERROR_SSL, certificate_rejected,
-                                     scenario == 1 ? X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT
-                                                   : X509_V_ERR_HOSTNAME_MISMATCH});
+                                     scenario == 1   ? X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT
+                                     : scenario == 2 ? X509_V_ERR_HOSTNAME_MISMATCH
+                                     : scenario == 6 ? X509_V_ERR_CERT_HAS_EXPIRED
+                                                     : X509_V_ERR_CERT_SIGNATURE_FAILURE});
             continue;
         }
         REQUIRE(client.state() == TlsStream::State::Open);
@@ -355,8 +410,11 @@ TEST_CASE("TLS verifies trust and hostname, distinguishes close_notify from abru
             if (scenario == 4) {
                 CHECK(client.read().empty());
                 CHECK(client.state() == TlsStream::State::Failed);
+                // The cause, not the "record layer failure" that OpenSSL 3.2
+                // and later queue behind it. OpenSSL 3.0 and 3.1 queue the one
+                // error, so there this cannot tell the first from the last.
                 CHECK(client.failure() == TlsStream::Failure{SSL_ERROR_SSL, bad_record, 0});
-                CHECK(ERR_peek_last_error() == bad_record);
+                CHECK(ERR_peek_error() == bad_record);
             } else {
                 CHECK(client.transport_eof() == plaintext);
                 CHECK(client.read().empty());
