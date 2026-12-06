@@ -79,6 +79,30 @@ people reading the history -- not a compatibility promise.
   "before it expires" and §7.2's "SHOULD define it", two bullets of
   §5.1.1.3 quoted as one sentence, and a `std::random_device` sentence the
   C++ standard does not contain.
+- **Documentation only: statements about things the code does not do.**
+  Each was checked against the code before it was rewritten. TURN: there is
+  no `alternate_server()` accessor (a 300 is an `Error` event with code 300,
+  and the ALTERNATE-SERVER it carries is not reported), `SendDataChannel`
+  never falls back to a Send indication, and there is a provisioning
+  timeout: a pending Allocate is failed with 508 after 40 seconds. ICE:
+  initial pairing does form every same-component pair before pruning and
+  capping the list; the one `Waiting` pair per foundation is the one with
+  the lowest component ID, not the highest-priority one; `RelayBridge` is
+  named where relay routing was described as something every application
+  had to write itself. STUN: the key functions hash the strings they are
+  given, while the header described RFC 5389's SASLprep keys (RFC 8489 has
+  `key = OpaqueString(password)` and applies OpaqueString to the realm
+  too); `TurnClient` always uses MD5 and negotiates no
+  PASSWORD-ALGORITHM; the nonce secret is one 32-byte draw. The transport
+  README predates `tls_stream.hpp`. The tests README named a
+  `static TimePoint& now()` hook that does not exist (clocks are per-object
+  values, set through `set_now()`) and listed 22 of the 25 suites.
+  `recvfrom()` does not retry EINTR, a retransmission deadline is not
+  computed from a static clock, and `kRefreshRetry`'s 30 seconds are not
+  above the 39.5-second give-up window (`maintenance_retry_at()` bounds the
+  retry instead). "Later milestone" notes in five headers now point at
+  what exists, and `best_valid_pair()`'s comment no longer names an
+  `exclude` parameter it does not have.
 
 ## [0.17.0] — 2026-12-06
 

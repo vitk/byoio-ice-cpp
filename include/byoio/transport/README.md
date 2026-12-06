@@ -1,19 +1,24 @@
 # byoio::transport
 
-The one real I/O adapter in this repository: a header-only blocking-UDP
-socket wrapper and two loop drivers that run a sans-IO `Protocol` over real
-sockets under the real wall clock. This is example/integration code, not
-core -- nothing in `byoio::core`/`stun`/`turn`/`ice` includes this header or
-any OS socket header, and it's gated behind `-DBYOIO_BUILD_EXAMPLES=ON` in
-CMake. `byoio::netsim` is the other adapter in this codebase, satisfying
-the exact same shapes (`SimSocket` mirrors `UdpSocket`) but over a
-simulated network instead of real sockets.
+Two header-only adapters. `blocking_udp.hpp` is a blocking-UDP socket wrapper
+and two loop drivers that run a sans-IO `Protocol` over real sockets under the
+real wall clock. This is example/integration code, not core -- nothing in
+`byoio::core`/`stun`/`turn`/`ice` includes this header or any OS socket
+header, and only the examples include it (they are gated behind
+`-DBYOIO_BUILD_EXAMPLES=ON` in CMake). `tls_stream.hpp` is `TlsStream`, a TLS
+engine over OpenSSL memory BIOs that touches no socket either; it is exported
+as `byoio::transport::tls` whenever `BYOIO_CRYPTO` is `openssl`, because the
+TURN stream tests use it. `byoio::netsim` is the other adapter in this
+codebase, satisfying the exact same shapes (`SimSocket` mirrors `UdpSocket`)
+but over a simulated network instead of real sockets; the asynchronous ones
+live under [`examples/asio/`](../../../examples/asio/README.md).
 
 ## Files in this directory
 
 | File | Contents |
 | --- | --- |
 | `blocking_udp.hpp` | `UdpSocket` (open/bind/sendto/recvfrom/wait_readable), `TransportAddress`↔`sockaddr` conversions, `resolve()` (blocking `getaddrinfo`), `format_address()`, and `run_blocking_client`/`run_blocking_server` loop drivers |
+| `tls_stream.hpp` | `TlsStream`: TLS over memory BIOs -- the caller moves the ciphertext over its own stream. Handshake, read, write and shutdown, with a `Failure` that reports the OpenSSL error, its cause and the certificate verify result. Borrows an `SSL_CTX`; no socket |
 
 ## The adapter loop, concretely
 

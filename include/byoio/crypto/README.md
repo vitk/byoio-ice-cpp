@@ -83,7 +83,7 @@ randomness the protocols rely on:
 | STUN/TURN transaction IDs | `stun::random_txn_id(crypto)` | 12 bytes (RFC 8489 §5) |
 | ICE tiebreaker | `IceAgent` (constructor, role conflict) | 8 bytes, masked to [0, 2^63-1] by `IceAgent`; RFC 8445 §16.1 asks only for "a random number" |
 | mDNS obfuscation names | `ice::generate_mdns_name(crypto)` | 16 bytes as a version 4 UUID string (mDNS candidates draft §3.1.1) |
-| Server nonce secret and salt | `stun::ServerNonces` | 24 + 12 bytes |
+| Server nonce secret and salt | `stun::ServerNonces` | 32 bytes for the HMAC key, drawn once at construction, and 12 bytes for the salt of each nonce issued |
 
 There is deliberately **no provider-free way to draw these**: the old
 `random_txn_id()` / `generate_mdns_name()` overloads used `std::random_device`,

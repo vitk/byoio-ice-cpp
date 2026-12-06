@@ -12,6 +12,7 @@ the TURN-specific attributes and the non-STUN ChannelData framing are new.
 | --- | --- |
 | `attr.hpp` | TURN attribute type constants, typed value structs (CHANNEL-NUMBER, LIFETIME, XOR-PEER-ADDRESS, DATA, XOR-RELAYED-ADDRESS, ...), the `TurnAttrValue` union (shared STUN attributes delegate to `byoio::stun::AttrValue`) |
 | `codec.hpp` | `decode()`/`encode()` for `TurnMessage` (reuses `byoio::stun`'s header/TLV parsing), plus `ChannelData` encode/decode (its own 4-byte header, not STUN-formatted) |
+| `stream.hpp` | `StreamDecoder`: incremental framing of a TCP or TLS byte stream into STUN messages and ChannelData (RFC 8656 §12.6) |
 | `client.hpp` | `TurnClient`: one allocation's client-side state machine -- its public interface, its state and its small helpers; its larger private members are declared here and defined in `detail/` |
 | `detail/client_requests.hpp` | Definitions of `TurnClient`'s request builders: Allocate, Refresh, Delete, CreatePermission, ChannelBind, Send and ChannelData |
 | `detail/client_responses.hpp` | Definitions of what `TurnClient` reads back: success responses, error responses (401 and 438 included), Data indications and ChannelData |
@@ -91,10 +92,11 @@ A few things worth calling out:
 - **Allocate's success response is deferred** until the adapter reports the
   relay socket bind (`RelaySocketBound`) -- `TurnServerAgent` never assumes
   the bind succeeds synchronously.
-- **ChannelData is preferred over Send/Data indications** once a channel is
-  bound (smaller per-packet overhead, RFC 8656 §12.4); `TurnClient` falls
-  back to a Send indication (`TurnClientCmd::Kind::SendTo`) when no channel
-  is bound for that peer.
+- **ChannelData and Send indications are the application's choice.**
+  `SendDataChannel` needs a live bound channel for its number (smaller
+  per-packet overhead, RFC 8656 §12.4) and is rejected with an error
+  otherwise; `SendTo` sends a Send indication whatever channels exist.
+  Nothing falls back from one to the other.
 - **Permission and channel timers** (300s / 600s, refreshed 60s before
   expiry) and the **allocation refresh/expiry timers** are all driven by
   `handle_timeout(now)` on both sides -- nothing here depends on wall-clock
@@ -163,9 +165,12 @@ an already-pending client tuple receives 437 without replacing the original bind
 or emitting another allocation action. A delayed allocation response uses the
 key captured at authentication, even if credentials change before binding ends.
 Unexpected late bound sockets are freed; duplicate callbacks for the active
-socket are harmless. The adapter must still report bind success or failure;
-this change does not introduce a provisioning timeout or an automatic TURN/ICE
-forwarding adapter.
+socket are harmless. The adapter is still the one to report bind success or
+failure, but it cannot stall a client for good: a pending Allocate whose bind
+result never arrives is failed with a 508 after 40 seconds, which releases the
+5-tuple and its quota slot. Routing ICE through a relay is not this module's
+job; `byoio::ice::RelayBridge` ([`ice/relay_bridge.hpp`](../ice/relay_bridge.hpp))
+does that translation.
 
 Server method validation follows RFC 8656 §§7.2, 8.2 and 12.2:
 Allocate requires a well-formed REQUESTED-TRANSPORT (UDP); ChannelBind rejects
@@ -202,10 +207,12 @@ the next timer drive. Send indications carry no integrity attributes; a present,
 zero-length DATA attribute is relayed as an empty UDP datagram.
 
 A 300 response terminates the transaction and restores a failed Allocate to an
-idle, reusable state. `alternate_server()` reports the advertised destination;
-the adapter must choose/create the client and transport for that server. Automatic
-redirect following remains outside the core. A rejected Delete preserves the
-existing allocation rather than leaving the client in the deleting state.
+idle, reusable state, and is reported as an `Error` event with code 300. The
+ALTERNATE-SERVER it carries is not reported with it: an application that wants
+to follow the redirect has to decode the response itself, in its adapter, and
+choose the client and transport for that server. Automatic redirect following
+remains outside the core. A rejected Delete preserves the existing allocation
+rather than leaving the client in the deleting state.
 
 `TurnClient` builds a request before it arms a transaction. One that cannot
 be encoded, or has no room left for MESSAGE-INTEGRITY because the challenged

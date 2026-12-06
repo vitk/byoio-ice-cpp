@@ -179,8 +179,8 @@ struct GatherRequest {
 };
 
 // Pulled out via poll_read(): either a freshly gathered candidate, or the
-// one-shot signal that every source (host today; STUN/TURN from M11b) has
-// finished, so the caller knows it's safe to call
+// one-shot signal that every source (host, STUN and TURN) has finished, so
+// the caller knows it's safe to call
 // IceAgent::local_candidates_done().
 struct GatheredCandidate {
     enum class Kind { Candidate, Complete } kind;

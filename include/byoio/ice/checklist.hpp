@@ -283,8 +283,8 @@ public:
     }
 
     // Highest-priority Succeeded (valid) pair for `component`, if any --
-    // what the controlling agent nominates (RFC 8445 §8.1.1). `exclude`
-    // skips pairs (e.g. ones whose nomination already failed).
+    // what the controlling agent nominates (RFC 8445 §8.1.1). A pair whose
+    // nomination failed is Failed, so it is not among them.
     [[nodiscard]] std::optional<std::size_t> best_valid_pair(std::uint16_t component) const {
         std::optional<std::size_t> best;
         for (std::size_t i = 0; i < pairs_.size(); ++i) {

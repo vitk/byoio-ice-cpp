@@ -10,7 +10,7 @@
 // a checklist with Ta pacing (RFC 8445 §14.2), and deciding what a
 // RoleConflict event means for the *whole* session (switching role,
 // regenerating the tiebreaker, re-issuing on every affected pair), is the
-// IceAgent's job (a later milestone) — a role conflict is session-wide, not
+// IceAgent's job (agent.hpp) — a role conflict is session-wide, not
 // pair-local, so it cannot be resolved inside a single pair's transaction.
 // This class only detects and reports it.
 //

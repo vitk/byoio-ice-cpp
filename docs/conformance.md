@@ -16,7 +16,7 @@ unit/integration tests; gaps are noted explicitly.
 | MESSAGE-INTEGRITY (HMAC-SHA1), length-clamp subtlety | §9.2.3/§14.5 | covered | M1 |
 | MESSAGE-INTEGRITY-SHA256 (16..32 B, multiple of 4), FINGERPRINT (CRC-32 ⊕ 0x5354554E) | §14.5–14.7 | covered | M1 |
 | USERHASH, PASSWORD-ALGORITHMS, PASSWORD-ALGORITHM | §14.3–14.12 | covered | M1 |
-| Short-term credentials (key = password) | §9.1.1 | covered | M1 |
+| Short-term credentials (key = OpaqueString(password)) | §9.1.1 | covered: the key is the password's bytes as given. Nothing in this library applies OpaqueString (RFC 8265); the caller supplies username, realm and password already normalised, for the long-term key too | M1 |
 | Long-term credentials (MD5 ha1, bounded 401/438 challenges, source-bound expiring server nonces, base64url-encoded to fit §14.10's <128-character NONCE budget) | §9.2/§14.10 | partial: legacy challenge flow covered; PASSWORD-ALGORITHMS negotiation remains unsupported | M1 |
 | RFC 5769 test vectors decoded + re-encoded byte-exact | — | covered | M1 |
 | RFC 8489 Appendix B.1 long-term-auth vector (erratum EID 6268 corrected) | App. B | covered | M1 |
@@ -233,7 +233,9 @@ test case for the full derivation and a machine-checked demonstration.
   An adapter must map that address to the appropriate TURN allocation and send
   checks through `TurnClient::SendTo`/`SendDataChannel`, then translate
   `DataFromPeer` back into ICE inbound datagrams. A plain `sendto()` adapter
-  cannot bind/send from a server-owned relay address.
+  cannot bind/send from a server-owned relay address. `byoio::ice::RelayBridge`
+  (`ice/relay_bridge.hpp`) is that translation as a reusable component;
+  `tests/ice_relay_bridge_tests.cpp` covers it.
 - The gatherer still uses its physical interface key to transport TURN messages;
   changing the candidate base does not install automatic relay forwarding or
   expose a production TURN allocation adapter.

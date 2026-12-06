@@ -1,11 +1,15 @@
 // byoio::stun — authentication key derivation (RFC 8489 §9).
 //
-// Short-term (§9.1.1): the HMAC key is the SASLprep'd password itself.
-// Long-term (§9.2.2): the HMAC key is ha1 = H(username ":" realm ":" password),
-//   where H is MD5 (algorithm 0x0001) or SHA-256 (algorithm 0x0002).  The
-//   username/password are SASLprep'd; realm is used as-is.
+// Short-term (§9.1.1): key = OpaqueString(password).
+// Long-term (§9.2.2): key = MD5(username ":" OpaqueString(realm) ":"
+//   OpaqueString(password)), or the same with SHA-256 when a
+//   PASSWORD-ALGORITHM asks for it (§18.5.1: 0x0001 is MD5, 0x0002 SHA-256).
 // USERHASH (§14.4): SHA-256(username ":" realm), 32 bytes — used in place of
 //   USERNAME for username anonymity.
+//
+// Nothing here applies OpaqueString (RFC 8265): these functions hash the bytes
+// they are given, so username, realm and password must already be normalised
+// by the caller, as §9.1.1 and §9.2.2 define them.
 #pragma once
 
 #include <array>

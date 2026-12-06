@@ -579,7 +579,8 @@ private:
         enqueue_outbound(p.encoded);
     }
 
-    // Current HMAC key: long-term ha1 (MD5 by default; SHA-256 when the server negotiates it).
+    // Current HMAC key: the long-term key, always MD5 (RFC 8489 §9.2.2);
+    // PASSWORD-ALGORITHM is not negotiated.
     [[nodiscard]] Bytes current_key(const Credentials& creds) const {
         return byoio::stun::long_term_key_md5(creds.username, creds.realm, creds.password,
                                               crypto_provider_);
@@ -712,9 +713,11 @@ private:
     static constexpr Duration kPermissionRefresh = std::chrono::seconds(240);  // 300 - 60
     static constexpr Duration kChannelLifetime = std::chrono::seconds(600);
     static constexpr Duration kChannelRefresh = std::chrono::seconds(540);  // 600 - 60
-    // Re-arm delay for a maintenance timer whose request timed out: well
-    // under every resource lifetime, above the retransmission give-up
-    // window, so maintenance retries instead of silently stopping.
+    // Re-arm delay for a maintenance timer whose request timed out, so
+    // maintenance retries instead of silently stopping: well under every
+    // resource lifetime. maintenance_retry_at() shortens it when the
+    // resource would expire first, and never arms the retry later than the
+    // point from which one more attempt can still give up before expiry.
     static constexpr Duration kRefreshRetry = std::chrono::seconds(30);
 };
 

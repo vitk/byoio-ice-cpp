@@ -26,6 +26,7 @@ STUN Binding messages) and `byoio::turn` (relay candidates, via
 | `detail/agent_consent.hpp` | Definitions of `IceAgent`'s consent freshness (RFC 7675) |
 | `detail/agent_server_checks.hpp` | Definitions of `IceAgent`'s server side: inbound checks (§7.3) |
 | `gather.hpp` | `CandidateGatherer`: host/srflx/relay candidate gathering, decoupled from `IceAgent` |
+| `relay_bridge.hpp` | `RelayBridge`: translates an `IceAgent`'s relay-local outbound datagrams into `TurnClient` commands, and `DataFromPeer` events back into agent inbound datagrams -- for an agent that has a relay candidate |
 | `mdns.hpp` | mDNS candidate obfuscation (an expired Internet-Draft, `draft-ietf-mmusic-mdns-ice-candidates-03`; RFC 8828 is often cited for it but defines no mechanism): `MdnsRegistrar`/`MdnsResolver` adapter concepts + `generate_mdns_name(const CP&)` (and a seedable `RNG&` overload for tests) |
 | `sdp_candidate.hpp` | RFC 8839 §5.1 `a=candidate:...` string parse/format |
 
@@ -44,19 +45,23 @@ a few extra attributes -- there's no separate ICE message format.
 
 ## The `Checklist` scheduler
 
-RFC 8445 §6.1.4's frozen algorithm groups pairs by foundation: only the
-highest-priority pair in each foundation group starts `Waiting`; the rest
-start `Frozen` until a same-foundation pair succeeds. `next_check()`
-prefers the triggered-check queue, then the highest-priority `Waiting`
-pair, then falls back to unfreezing the highest-priority `Frozen` one:
+RFC 8445 §6.1.4's frozen algorithm groups pairs by foundation: exactly one
+pair per foundation starts `Waiting` -- the one with the lowest component ID,
+highest priority breaking a tie (§6.1.2.6); the others start `Frozen`, and
+are unfrozen when a same-foundation pair succeeds (§7.2.5.3.3) or when
+`next_check()` picks one because nothing else is left. `next_check()` takes
+the front of the triggered-check queue if there is one, else the
+highest-priority `Waiting` pair, else -- when nothing is `Waiting` -- the
+first `Frozen` pair, in priority order, whose foundation has no pair
+`Waiting` or `InProgress` (§6.1.4.2 step 2):
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Frozen: lower priority in its foundation group
-    [*] --> Waiting: highest priority in its foundation group
+    [*] --> Frozen: every other pair of its foundation
+    [*] --> Waiting: lowest component ID in its foundation<br/>(highest priority breaks a tie)
     Frozen --> Waiting: unfreeze_same_foundation()<br/>(a same-foundation pair succeeded)
     Waiting --> InProgress: next_check() dispatches it
-    Frozen --> InProgress: next_check() Frozen fallback<br/>(no Waiting pair left)
+    Frozen --> InProgress: next_check()<br/>(no Waiting pair, and no pair of its<br/>foundation is Waiting or InProgress)
     InProgress --> Succeeded: response received
     InProgress --> Failed: error response or timeout
 ```
@@ -93,7 +98,7 @@ sequenceDiagram
     App->>Agent: add_local_candidate / add_remote_candidate (repeat)
     App->>Agent: handle_write(start_ice_checks())
     loop every Ta (default 50ms)
-        Agent->>Agent: next_check() or next_triggered_check()
+        Agent->>Agent: next_check()
         Agent->>Peer: Binding Request (CheckClientTransaction)
         Peer-->>Agent: Success, Role Conflict, or timeout
     end
@@ -255,11 +260,17 @@ is an ordinary candidate there, which here means a rejected non-literal.
 `raddr` is always a literal.
 
 **Relay candidates require a relay-aware adapter.** Their base equals the
-relayed address, so they survive checklist pruning independently of host pairs.
-The adapter must route datagrams identifying that relay address through the
-corresponding TURN allocation; this is not installed automatically by gathering.
-See [`docs/conformance.md`](../../../docs/conformance.md) for the routing contract
-and the test harness's explicit bridge.
+relayed address (RFC 8445 §4, "Base"), so they survive checklist pruning
+independently of host pairs, and `IceOutboundDatagram::local` carries the relay
+address for a relay pair. Gathering does not install the routing:
+`byoio::ice::RelayBridge` ([`relay_bridge.hpp`](relay_bridge.hpp)) is the
+translation an adapter can use -- agent outbounds with a relay-local base
+become `SendTo` (or `SendDataChannel`, for a peer registered with
+`bind_channel()`), other outbounds pass through for a direct `sendto()`, and
+the TURN client's `DataFromPeer` events become agent inbound datagrams stamped
+with the relay base. It only moves datagrams; permissions and channels stay the
+adapter's job. `tests/ice_relay_bridge_tests.cpp` covers it. See
+[`docs/conformance.md`](../../../docs/conformance.md) for the routing contract.
 
 ## Testing
 
@@ -274,14 +285,16 @@ and the test harness's explicit bridge.
 | `tests/ice_gather_tests.cpp` | `CandidateGatherer`: host/srflx/relay sourcing, mDNS name assignment |
 | `tests/ice_mdns_tests.cpp` | `generate_mdns_name()` (both overloads) version 4 UUID + `.local` shape, determinism/uniqueness; `has_mdns_suffix()` |
 | `tests/ice_nat_sim_tests.cpp` | Full `CandidateGatherer` + `IceAgent` convergence over `byoio::netsim`'s simulated NAT topologies |
+| `tests/ice_relay_bridge_tests.cpp` | `RelayBridge`: passthrough, relay-local to `SendTo`/ChannelData, `DataFromPeer` to agent inbound |
 
 See [`tests/README.md`](../../../tests/README.md) for the full test-suite
 map, and `examples/ice_echo.cpp`/`examples/ice_nice_interop_test.cpp`
 (gated behind `BYOIO_BUILD_EXAMPLES`) for real-socket end-to-end runs.
 
 `IceAgentConfig::max_candidate_pairs` limits this agent's checklist to 100 pairs
-by default (zero is normalized to one). Initial pairing keeps the highest-priority
-nonredundant pairs without materializing the full Cartesian product. Trickle and
+by default (zero is normalized to one). Initial pairing forms every same-component
+pair (`form_pairs()`), prunes the redundant ones (`prune_pairs()`) and, when more
+than the cap remain, keeps the 100 highest-priority of them. Trickle and
 inbound discovery may replace a lower-priority unchecked slot; pairs that have
 sent checks and succeeded/active pairs retain stable indices. Authenticated inbound
 requests still receive responses when no additional pair can be admitted. This

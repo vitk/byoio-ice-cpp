@@ -10,7 +10,8 @@
 // This header is pure data + arithmetic: no sockets, no STUN/TURN, no
 // gathering. Gathering (turning a local interface into a host Candidate, a
 // StunClientTransaction result into a srflx Candidate, a TurnClient
-// allocation into a relay Candidate) is a later milestone.
+// allocation into a relay Candidate) is `CandidateGatherer`'s job
+// (gather.hpp).
 #pragma once
 
 #include <cstddef>

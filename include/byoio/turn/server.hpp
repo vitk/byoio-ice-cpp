@@ -558,7 +558,7 @@ private:
     }
 
     static bool is_known_attr(std::uint16_t type) noexcept {
-        // Shared RFC 8489 + RFC 8445 table (see attr.hpp) plus the
+        // Shared RFC 8489 + RFC 8445 table (see byoio/stun/attr.hpp) plus the
         // comprehension-required TURN attributes (RFC 8656).
         if (byoio::stun::is_known_stun_attr(type)) return true;
         switch (type) {

@@ -7,7 +7,8 @@
 // messages and decides what a role conflict means — it is not a stateful
 // transaction (no retransmission timers, no retry loop, no correlation
 // table). Driving many of these concurrently across a checklist, with
-// pacing and retransmission, is the IceAgent's job (a later milestone).
+// pacing, is IceAgent's job (agent.hpp); the retransmission of one check is
+// CheckClientTransaction's (check_transaction.hpp).
 #pragma once
 
 #include <cstdint>

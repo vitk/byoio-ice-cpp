@@ -1,20 +1,22 @@
 # Tests
 
-All 25 unit/integration suites in this directory, built with
+All 25 unit/integration suites in this directory are built with
 [doctest](https://github.com/doctest/doctest) (vendored under
 `third_party/`). None of them touch a real socket or real wall-clock time --
 the sans-IO design means every protocol object is driven entirely by canned
 datagrams and a manually-advanced clock, so the suites are fast and fully
-deterministic.
+deterministic. A 26th, `asio_turn_stream_tests.cpp`, is built only with
+`-DBYOIO_BUILD_ASIO_TESTS=ON` and is the exception: it drives TURN over real
+loopback TCP and TLS sockets.
 
 ## Testing philosophy
 
 - **No sockets.** Every `Protocol` object's `handle_read()` is fed canned
   bytes directly; there's nothing to mock because there's no I/O to mock.
 - **No real time.** `handle_timeout(now)` is driven with a manually
-  advanced `TimePoint` (`byoio::core::FakeClock`, or each protocol class's
-  own injectable `static TimePoint& now()` for the handful of classes that
-  predate `FakeClock`), so a multi-minute timer (TURN allocation refresh,
+  advanced `TimePoint`. Each protocol object keeps its clock as a value that
+  the test sets through the object's own `set_now(t)` (`byoio::core::FakeClock`
+  is the same idea for the generic `Clock` concept), so a multi-minute timer (TURN allocation refresh,
   NAT binding expiry, ...) takes milliseconds of real test time to exercise.
 - **One executable per concern.** Each `add_executable()` in
   `CMakeLists.txt` is its own ctest entry, so a failure immediately
@@ -60,6 +62,9 @@ change done.
 | `netsim_stun_tests.cpp` | [`netsim`](../include/byoio/netsim/README.md) | Real `StunClientTransaction`/`StunServerAgent` over `SimNetwork` | M12c |
 | `netsim_turn_tests.cpp` | [`netsim`](../include/byoio/netsim/README.md) | Real `TurnClient`/`TurnServerAgent` over `SimNetwork` | M12c |
 | `ice_nat_sim_tests.cpp` | [`ice`](../include/byoio/ice/README.md) / [`netsim`](../include/byoio/netsim/README.md) | Full `CandidateGatherer` + `IceAgent` over the simulated NAT-traversal scenario matrix | M12d |
+| `ice_relay_bridge_tests.cpp` | [`ice`](../include/byoio/ice/README.md) | `RelayBridge`: non-relay passthrough, relay-local datagrams to `SendTo` or ChannelData, `DataFromPeer` to an agent inbound datagram | — |
+| `netsim_stream_tests.cpp` | [`netsim`](../include/byoio/netsim/README.md) | `SimStreamNetwork`/`SimStreamSocket`: backpressure, half close, connect refusal; a reliable `TurnClient` over them; `turn::StreamDecoder` framing | — |
+| `netsim_turn_stream_tests.cpp` | [`turn`](../include/byoio/turn/README.md) | `TurnClient` + `TurnServerAgent` over the simulated TCP stream, plain and TLS (`TlsStream` trust and hostname checks) | — |
 
 The "(+N files)" rows are executables built from several `.cpp` files;
 they have their own section below.
@@ -91,4 +96,8 @@ Things to know when adding a case to one of them:
 
 With `-DBYOIO_BUILD_EXAMPLES=ON`, the build additionally registers the
 integration tests under `examples/` -- see
-[`examples/README.md`](../examples/README.md) for those.
+[`examples/README.md`](../examples/README.md) for those. With
+`-DBYOIO_BUILD_ASIO_TESTS=ON`, `asio_turn_stream_tests.cpp` is built as well:
+TURN over real TCP and TLS sockets on loopback, driven by Boost.Asio. It also
+registers two coturn interop tests (`run_coturn_stream.py`), which skip with
+exit code 77 when coturn is not installed.

@@ -267,7 +267,8 @@ public:
         sockaddr_storage ss{};
         const socklen_t len = to_sockaddr(to, ss);
         // A signal delivered mid-send must not kill the loop driver: retry
-        // transient interruptions like recvfrom() below does.
+        // the interruption here. recvfrom() below does not retry; it reports
+        // EINTR like a spurious wakeup and the loop drivers go round again.
         for (;;) {
             const ssize_t n =
                 ::sendto(fd_, data.data(), data.size(), 0, reinterpret_cast<sockaddr*>(&ss), len);
@@ -277,7 +278,8 @@ public:
     }
 
     // Receive one datagram (assumes wait_readable() returned true).  Returns
-    // nullopt only on a spurious wakeup (EAGAIN/EWOULDBLOCK).
+    // nullopt on a spurious wakeup (EAGAIN/EWOULDBLOCK) and when a signal
+    // interrupted the call (EINTR): nothing was read, so poll again.
     std::optional<std::pair<TransportAddress, Bytes>> recvfrom(std::size_t max_len) {
         Bytes buf(max_len);
         sockaddr_storage ss{};
@@ -307,12 +309,12 @@ private:
 
 // ---- Loop drivers (run a sans-IO Protocol machine over a blocking socket) ----
 
-// Drive a client transaction to completion: resyncs the injectable clock and
-// *then* calls handle_write(cmd) to arm and enqueue the request (in that
+// Drive a client transaction to completion: resyncs the machine's own clock
+// and *then* calls handle_write(cmd) to arm and enqueue the request (in that
 // order -- resyncing afterwards would leave the retransmission deadline
-// computed from a stale, possibly long-idle static clock baseline, producing
-// an already-due initial retransmit timer). Sends poll_write bytes to
-// `server`, waits (bounded by the next retransmit deadline or `deadline`) for a
+// computed from a stale, possibly long-idle clock value, producing an
+// already-due initial retransmit timer). Sends poll_write bytes to `server`,
+// waits (bounded by the next retransmit deadline or `deadline`) for a
 // response, feeds it to handle_read, and retransmits on timeout.  Returns the
 // final StunClientEvent (Success/Error/AlternateServer/Timeout) or nullopt if
 // the deadline elapsed with no result.

@@ -97,6 +97,11 @@ inline void IceAgent<CP>::drain_consent_transaction(std::uint16_t component) {
     }
 }
 
+// The jitter comes from a small xorshift PRNG seeded from the session
+// tiebreaker, not from the CryptoProvider: §5.1's goal is to spread consent
+// checks across many sessions, not to keep the interval secret, and a
+// deterministic interval keeps the tests reproducible (README, "Consent
+// freshness").
 template <class CP>
 inline Duration IceAgent<CP>::next_consent_interval() {
     consent_prng_ ^= consent_prng_ << 13;

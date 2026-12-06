@@ -15,12 +15,15 @@ Binding requests carrying a few extra attributes.
 | `message.hpp` | `StunMessage`, `MsgClass`, IANA method constants, the 14-bit message-type encode/decode (RFC 8489 §5 / App. A) |
 | `attr.hpp` | Attribute type constants, typed value structs, the `AttrValue` discriminated union, decode/encode for each attribute's value bytes |
 | `codec.hpp` | `decode()`/`encode()` for a whole message, RFC 7983 `classify()` demux, `decode_header()`/`for_each_attr()` (reused by `byoio::turn`) |
-| `auth.hpp` | Short-term key (the password itself) and long-term key derivation (`ha1 = H(user:realm:pass)`, MD5 or SHA-256), plus USERHASH |
+| `auth.hpp` | Short-term key (the password itself) and long-term key derivation (`ha1 = H(user:realm:pass)`, MD5 or SHA-256), plus USERHASH. Strings are hashed as given: nothing here applies OpaqueString (RFC 8265) |
 | `integrity.hpp` | `add_message_integrity[_sha256]()`/`add_fingerprint()` (append + sign) and the matching `verify_*()` functions |
 | `retx.hpp` | `RetxPolicy`/`RetxState`: parameterizable exponential-backoff retransmission, shared by `StunClientTransaction`, `TurnClient`, and ICE's `CheckClientTransaction` |
 | `client.hpp` | `StunClientTransaction`: one Binding transaction, client side |
 | `server.hpp` | `StunServerAgent`: the Binding handler TURN's server also builds on |
 | `uri.hpp` | `parse_stun_uri()` (RFC 7064) + the sans-IO `StunDiscovery` machine and `DnsResolver` concept |
+| `txn_id.hpp` | `random_txn_id(crypto)`: the one place a fresh 96-bit transaction ID is drawn, from the `CryptoProvider` (RFC 8489 §5) |
+| `nonce.hpp` | `ServerNonces`: source-bound, expiring NONCE values that an issuing server can verify (RFC 8489 §14.10) |
+| `validate.hpp` | `check_response()`: the response-validation pipeline the three clients share (class and method, FINGERPRINT, integrity, the unsigned 401/438 exemption) |
 
 ## A Binding exchange, precisely
 

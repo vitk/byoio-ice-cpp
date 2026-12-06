@@ -582,9 +582,7 @@ private:
     void drain_consent_transaction(std::uint16_t component);
 
     // RFC 7675 §5.1: each interval randomized in [0.8, 1.2] x the basic
-    // period to avoid synchronized consent checks across many sessions --
-    // see the file comment for why this uses a small deterministic PRNG
-    // rather than a cryptographic one.
+    // period to avoid synchronized consent checks across many sessions.
     [[nodiscard]] Duration next_consent_interval();
 
     // ---- Server side: inbound checks (RFC 8445 §7.3) ----
