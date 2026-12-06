@@ -80,4 +80,10 @@ is on by default — new warnings break the build.
   changelog updated in the same series. While 0.x, **minor versions are the
   compatibility boundary** — breaking changes bump the minor, and
   `CMakeLists.txt`'s `project(... VERSION ...)` must match the tag.
+- A bump is not done until the `release-check` job is green on it: that job
+  installs the commit and builds a consumer against it three ways, and
+  requires the version to agree in `CMakeLists.txt`, the README, the
+  changelog and the installed package. The tag's own name is compared only
+  by running `tools/release_check/release-check.sh check <tag>` by hand,
+  since CI does not run on tags.
 - Consumers pin tags; don't float on `master`.

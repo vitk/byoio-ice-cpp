@@ -88,3 +88,55 @@ To check that the negative control itself fails when the gate is broken,
 point it at another gate with `GATE=<path>`. It reports a gate that passes a
 mutation as "no longer detects what it exists to detect", and a gate that
 cannot analyze one as "not detection".
+
+# The release check
+
+`tools/release_check/release-check.sh` looks at a commit the way a consumer
+does. CI runs it on every push (`release-check`, the only job that installs
+the library and builds against the installed package); by hand, it is for the
+moment between a green bump commit and its tag, because CI does not run on
+tags:
+
+```sh
+tools/release_check/release-check.sh check <commit-or-tag>
+```
+
+`check` exports the tree with `git archive` (no `.git`, and nothing
+gitignored comes along) and follows the README's "Install + pkg-config" and
+"Using this as a dependency" against a scratch prefix: configure, build,
+ctest, install, then a consumer built three ways -- through pkg-config,
+through `find_package`, and through FetchContent pinned to that commit. The
+consumer checks what it computes and exits non-zero when an expectation
+fails. ctest must report all 25 suites passed: "0 tests failed out of 0" is
+a run that registered nothing. A compiler warning anywhere fails the run.
+
+The version must also agree wherever it is written: the three sites in the
+tree (`CMakeLists.txt`'s `project(... VERSION x.y.z)`, the README's "This is
+a `x.y.z`, pre-1.0 library:", the newest CHANGELOG heading), the installed
+`byoio.pc` and `byoioConfigVersion.cmake`, what `pkg-config --modversion
+byoio` reports and, for a `vX.Y.Z` tag, the tag's own name. Each line is
+matched whole, so one that is truncated or reworded reads as empty and fails
+like a wrong number. That comparison is the point of the job: a bump that is
+wrong only in README.md or in the changelog builds, passes every test and
+installs cleanly, and nothing else in CI can see it.
+
+The check is a program, so it carries the tests of its own comparisons, and
+CI runs them all before it:
+
+| Command | Role |
+|---|---|
+| `selftest` | Every comparison the check makes, given the input it must refuse: a wrong version at each site, a line truncated, reworded or with text after it, a ctest summary with the wrong number of suites, a rejection that says nothing. No build; seconds. |
+| `mutation_test.py` | Breaks the check, one comparison at a time, and requires `selftest` to notice each break. A mutant whose text no longer occurs in the script, because the comparison moved, is an error and the mutant is to follow it. |
+| `control` | HEAD exported three times, each copy with one version site broken, each put through `check`, which must reject it before building. Seconds. |
+
+```sh
+tools/release_check/release-check.sh selftest
+python3 tools/release_check/mutation_test.py
+tools/release_check/release-check.sh control
+```
+
+`RELCHECK_DIR` moves the scratch directory (default `tmp/release-check`,
+git-ignored); `JOBS` is the number of parallel compile jobs (default 4);
+`BYOIO_REPOSITORY` is what FetchContent clones from (default: this clone --
+CI passes its own checkout, so the job needs neither a second copy of the
+repository nor a credential).

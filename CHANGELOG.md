@@ -32,6 +32,16 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+### Added
+
+- **A release check, `tools/release_check/release-check.sh`, which CI runs
+  on every push.** It installs the pushed commit and builds a consumer
+  against it through pkg-config, `find_package` and FetchContent, and
+  requires the version to agree in `CMakeLists.txt`, the README, the
+  changelog and the installed package (and in the tag's name, when run on a
+  tag by hand). Until now nothing in CI installed the library or built
+  against the installed package. Development tooling only; no library code
+  changes.
 ### Fixed
 
 - **A crypto provider that failed while the TURN server relayed terminated
