@@ -241,8 +241,7 @@ inline result<void, Error> TurnServerAgent<CP>::handle_refresh(const TurnMessage
         emit_action(act(ServerAction::Kind::RefreshAllocation, src, it->second.relayed, {}, 0, 0,
                         {}, lifetime));
     }
-    send_response(req, src, resp);
-    return {};
+    return send_response(req, src, resp);
 }
 
 template <class CP>
@@ -284,8 +283,7 @@ inline result<void, Error> TurnServerAgent<CP>::handle_create_permission(const T
     resp.method = kMethodCreatePermission;
     resp.cls = MsgClass::Success;
     resp.txn_id = req.txn_id;
-    send_response(req, src, resp);
-    return {};
+    return send_response(req, src, resp);
 }
 
 template <class CP>
@@ -335,8 +333,7 @@ inline result<void, Error> TurnServerAgent<CP>::handle_channel_bind(const TurnMe
     resp.method = kMethodChannelBind;
     resp.cls = MsgClass::Success;
     resp.txn_id = req.txn_id;
-    send_response(req, src, resp);
-    return {};
+    return send_response(req, src, resp);
 }
 
 template <class CP>

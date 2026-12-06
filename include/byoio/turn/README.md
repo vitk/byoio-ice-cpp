@@ -185,6 +185,12 @@ ignoring their requirements. Other malformed attribute decoding remains subject
 to the existing discard behavior; the explicit malformed-transport 400 path
 requires valid framing and decodable remaining attributes.
 
+A response the server must sign or fingerprint but has no room for (a
+challenge whose realm puts it within a few bytes of the message limit) is
+neither sent nor cached: `handle_read` returns the error instead. The
+`STUN` server already behaved this way; `TurnServerAgent` used to drop
+those two results and send the response unsigned.
+
 Client expiry handling exposes `PermissionExpired` (IP-wide peer address, port
 zero) and `ChannelExpired` (peer and channel) events. `poll_timeout()` includes
 expiry as well as refresh deadlines. A timer drive removes expired resources

@@ -107,6 +107,118 @@ TEST_SUITE("TurnServerAgent: authentication") {
         }
         CHECK(has_integrity);
     }
+
+    // ---- A response that cannot take its security attributes is not sent ----
+    //
+    // A challenge is the one response whose size an operator sets, through the
+    // realm. MESSAGE-INTEGRITY adds 24 bytes to a message's body, FINGERPRINT
+    // 8 more after it, and the body is capped at 65535. With the 438 for a
+    // stale nonce at U bytes before either attribute (the encoder takes U up
+    // to 65555):
+    //   U <= 65523      both attributes fit
+    //   65524..65531    integrity fits, FINGERPRINT does not
+    //   65532..65555    MESSAGE-INTEGRITY does not fit
+    // The two results used to be discarded: the 438 went out unsigned, or
+    // without the fingerprint the client asked for, and was cached as the
+    // answer to that request.
+
+    // Integrity-protected Allocate for "alice" carrying a nonce the server
+    // never issued: authenticates, and is answered with a signed 438.
+    static Bytes stale_nonce_allocate(const std::string& realm, bool fingerprint) {
+        const Bytes key = Bytes(16, std::byte{0x01});  // StubCreds' key for "alice"
+        TxnId txn{};
+        txn[0] = std::byte{0xB1};
+        auto req = make_authed_allocate(txn, "alice", realm, "nonce-the-server-never-issued",
+                                        to_span(key), byoio::crypto::NullCrypto{});
+        if (fingerprint) REQUIRE(add_fingerprint(req, byoio::crypto::NullCrypto{}));
+        return req;
+    }
+
+    // Encoded size of the signed 438 the server writes for a 12-byte realm.
+    static std::size_t signed_438_size(StubCreds & creds) {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        h.agent = Server{&creds};
+        h.deliver(client, stale_nonce_allocate("example.org", false));
+        const auto out = h.drain_one();
+        REQUIRE(error_code_of(decode_resp(to_span(out.bytes))) == 438);
+        return out.bytes.size();
+    }
+
+    // A realm whose 438 is `u` bytes before MESSAGE-INTEGRITY. `signed_base`
+    // is the signed size for a 12-byte realm; attribute padding moves both in
+    // steps of 4, so `u` is a multiple of 4 away from it.
+    static std::string realm_for(std::size_t signed_base, std::size_t u) {
+        const std::size_t base_u = signed_base - 24;
+        REQUIRE(u % 4 == base_u % 4);
+        return std::string(u - base_u + 12, 'r');
+    }
+
+    TEST_CASE("A 438 too long for MESSAGE-INTEGRITY is neither sent nor cached") {
+        StubCreds creds;
+        const auto base = signed_438_size(creds);
+        // One of 65532..65535, the only one padding can reach from `base`.
+        const std::size_t u = 65532 + base % 4;
+        REQUIRE(u <= 65535);
+
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        h.agent = Server{&creds, realm_for(base, u)};
+        const auto req = stale_nonce_allocate(realm_for(base, u), false);
+        auto r = h.agent.handle_read({client, req});
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().message ==
+              std::optional<std::string>{"security attribute would exceed message length"});
+        CHECK(h.try_write() == std::nullopt);
+        // Not cached either: a retransmission gets no answer from a cache.
+        r = h.agent.handle_read({client, req});
+        REQUIRE_FALSE(r.has_value());
+        CHECK(h.try_write() == std::nullopt);
+    }
+
+    TEST_CASE("A 438 too long for the FINGERPRINT the client asked for is not sent") {
+        StubCreds creds;
+        const auto base = signed_438_size(creds);
+        // One of 65524..65531, the only one padding can reach from `base`.
+        const std::size_t u = 65524 + base % 4;
+        REQUIRE(u <= 65531);
+
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        h.agent = Server{&creds, realm_for(base, u)};
+        const auto r =
+            h.agent.handle_read({client, stale_nonce_allocate(realm_for(base, u), true)});
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().message ==
+              std::optional<std::string>{"security attribute would exceed message length"});
+        CHECK(h.try_write() == std::nullopt);
+    }
+
+    TEST_CASE("A 438 eight bytes shorter takes both attributes and is sent") {
+        StubCreds creds;
+        const auto base = signed_438_size(creds);
+        const std::size_t u = 65516 + base % 4;  // at most 65519: everything fits
+        REQUIRE(u <= 65523);
+
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        h.agent = Server{&creds, realm_for(base, u)};
+        const auto req = stale_nonce_allocate(realm_for(base, u), true);
+        REQUIRE(h.agent.handle_read({client, req}).has_value());
+        const auto out = h.drain_one();
+        // Also confirms the realm arithmetic the two cases above rely on.
+        CHECK(out.bytes.size() == u + 24 + 8);
+        const auto resp = decode_resp(to_span(out.bytes));
+        REQUIRE(error_code_of(resp) == 438);
+        bool signed_response = false;
+        bool fingerprinted = false;
+        for (const auto& a : resp.attrs) {
+            if (a.type == kAttrMessageIntegrity) signed_response = true;
+            if (a.type == kAttrFingerprint) fingerprinted = true;
+        }
+        CHECK(signed_response);
+        CHECK(fingerprinted);
+    }
 }
 
 TEST_SUITE("TurnServerAgent: SHA1/SHA256 sibling consistency") {

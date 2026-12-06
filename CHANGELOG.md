@@ -82,6 +82,14 @@ people reading the history -- not a compatibility promise.
   path. Behavior change: `format_address()` of an address whose family its
   `ip` does not hold returns `<invalid>` instead of throwing, since it
   formats diagnostics. A new `blocking_udp_socket_test` covers these.
+- **`TurnServerAgent` sent responses it had failed to sign.** The results of
+  appending MESSAGE-INTEGRITY and FINGERPRINT were discarded, and the
+  three success handlers ignored `send_response`'s result. A challenge
+  whose realm leaves no room for the attribute went out unsigned (or
+  without the fingerprint the client asked for) and was cached as the
+  answer, while `handle_read` reported success. The errors are now
+  returned and nothing is sent or cached. Needs a realm within about 30
+  bytes of 65 KiB, so it is rare; the `STUN` server already did this.
 
 ## [0.16.1] — 2026-12-06
 

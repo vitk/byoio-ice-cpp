@@ -44,12 +44,22 @@ inline result<void, Error> TurnServerAgent<CP>::finish_response(
     if (had_integrity && (request_key || creds_ != nullptr) && username && realm &&
         *realm == default_realm_) {
         auto key = request_key ? request_key : creds_->long_term_key(*username, default_realm_);
-        if (key) (void)add_message_integrity(enc, to_span(*key), crypto_);
+        if (key) {
+            // A client that authenticated its request discards an unsigned
+            // response, so one that cannot be signed must not go out -- nor
+            // be cached as if it were the answer to this request.
+            if (auto r = add_message_integrity(enc, to_span(*key), crypto_); !r) {
+                return r.error();
+            }
+        }
     }
     // RFC 8489 §7 (inherited via RFC 8656 §5): echo FINGERPRINT on the
     // response when the request used the extension, so fingerprinting
-    // clients can verify responses per §6.3.
-    if (had_fingerprint) (void)add_fingerprint(enc, crypto_);
+    // clients can verify responses per §6.3. Same rule as above: a response
+    // that cannot carry it is not sent.
+    if (had_fingerprint) {
+        if (auto r = add_fingerprint(enc, crypto_); !r) return r.error();
+    }
     // RFC 8489 §6.3.1 (inherited via RFC 8656 §5): retransmission
     // caching "is inappropriate for any requests that are not
     // authenticated" -- but a *success* response reflects committed
@@ -80,8 +90,7 @@ inline result<void, Error> TurnServerAgent<CP>::send_error(const TurnMessage& re
         resp.attrs.push_back(make_text(kAttrRealm, default_realm_));
         resp.attrs.push_back(make_text(kAttrNonce, nonces_.issue(src, now(), crypto_)));
     }
-    send_response(req, src, resp, code != 401);
-    return {};
+    return send_response(req, src, resp, code != 401);
 }
 
 template <class CP>
