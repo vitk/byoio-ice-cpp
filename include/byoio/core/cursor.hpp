@@ -24,7 +24,12 @@ public:
     bool empty() const noexcept { return pos_ >= data_.size(); }
     ByteSpan remainder() const noexcept { return data_.subspan(pos_); }
 
-    result<ByteSpan, Error> read_span(std::size_t n) noexcept {
+    // The readers are deliberately not noexcept.  The overrun error owns its
+    // message ("cursor read overrun" does not fit the 15-character small
+    // buffer of libstdc++'s std::string, so returning it allocates there), and
+    // an allocation failure has to escape as std::bad_alloc like every other
+    // allocation in this library, not terminate the process.
+    result<ByteSpan, Error> read_span(std::size_t n) {
         if (n > remaining()) {
             return Error{ErrorCategory::Buffer, 0, "cursor read overrun"};
         }
@@ -33,25 +38,25 @@ public:
         return out;
     }
 
-    result<std::uint8_t, Error> read_u8() noexcept {
+    result<std::uint8_t, Error> read_u8() {
         auto s = read_span(1);
         if (!s) return s.error();
         return static_cast<std::uint8_t>(s.value().front());
     }
 
-    result<std::uint16_t, Error> read_be16() noexcept {
+    result<std::uint16_t, Error> read_be16() {
         auto s = read_span(2);
         if (!s) return s.error();
         return load_be16(as_u8(s.value().data()));
     }
 
-    result<std::uint32_t, Error> read_be32() noexcept {
+    result<std::uint32_t, Error> read_be32() {
         auto s = read_span(4);
         if (!s) return s.error();
         return load_be32(as_u8(s.value().data()));
     }
 
-    result<void, Error> skip(std::size_t n) noexcept {
+    result<void, Error> skip(std::size_t n) {
         auto s = read_span(n);
         if (!s) return s.error();
         return {};

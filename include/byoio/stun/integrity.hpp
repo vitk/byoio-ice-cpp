@@ -82,9 +82,12 @@ inline constexpr std::uint32_t kFingerprintXor = 0x5354554Eu;
 namespace detail {
 
 // Locate an attribute of `type` in a serialized message; returns the offset of
-// the attribute's *value* (just past the 4-byte TLV header).  nullopt if absent.
-inline result<std::size_t, Error> find_attr_value_offset(ByteSpan msg,
-                                                         std::uint16_t type) noexcept {
+// the attribute's *value* (just past the 4-byte TLV header).  An error if the
+// message is malformed or the attribute is absent.
+// Not noexcept: each error it returns owns a message string that can allocate,
+// and an allocation failure must escape as std::bad_alloc rather than terminate
+// the process (same reasoning as core::Cursor's readers).
+inline result<std::size_t, Error> find_attr_value_offset(ByteSpan msg, std::uint16_t type) {
     if (msg.size() < kStunHeaderLen) {
         return Error{ErrorCategory::Buffer, 0, "message too short"};
     }

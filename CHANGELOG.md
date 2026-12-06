@@ -57,6 +57,13 @@ people reading the history -- not a compatibility promise.
   `ADDRESS-ERROR-CODE` defines Class and Number as STUN's `ERROR-CODE` does
   (RFC 8656 §18.12, RFC 8489 §14.8: class 3-6, number 0-99); a class-7 code
   used to decode as 790, and the encoder accepted such a code.
+- **Two error-reporting helpers could terminate the process.**
+  `core::Cursor`'s five readers and `stun::detail::find_attr_value_offset`
+  were `noexcept` while building an error that owns a message string, so if
+  that allocation failed the library called `std::terminate` instead of
+  letting `std::bad_alloc` out like every other allocation in it. They are no
+  longer `noexcept`. Reachable only under memory exhaustion; the only
+  observable change is that `noexcept(...)` now answers false for them.
 
 ## [0.16.1] — 2026-12-06
 

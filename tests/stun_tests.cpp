@@ -451,6 +451,17 @@ TEST_SUITE("MESSAGE-INTEGRITY / FINGERPRINT error paths") {
         const auto buf = stun_msg_with_attr(kAttrFingerprint, zbytes(0));
         CHECK(!verify_fingerprint(to_span(buf), crypto).has_value());
     }
+    // Same rule as Cursor's readers: every error find_attr_value_offset returns
+    // owns its message ("message too short" is 17 characters, beyond libstdc++'s
+    // 15-character small buffer), so an allocation failure has to escape as
+    // std::bad_alloc rather than terminate the process.
+    TEST_CASE("find_attr_value_offset is not noexcept: its errors can allocate") {
+        ByteSpan empty;
+        auto err = detail::find_attr_value_offset(empty, kAttrMessageIntegrity);
+        REQUIRE_FALSE(err.has_value());
+        CHECK(err.error().message == std::optional<std::string>{"message too short"});
+        CHECK_FALSE(noexcept(detail::find_attr_value_offset(empty, kAttrMessageIntegrity)));
+    }
     TEST_CASE("verify_message_integrity_sha256: absent / truncated / bad length") {
         OpenSSLCrypto crypto;
         const auto key = short_term_key("secret");

@@ -79,8 +79,12 @@ Parsing never touches a raw pointer directly: `Cursor::read_u8()`/
 `read_be16()`/`read_be32()`/`read_span(n)` all return `result<T, Error>`,
 so malformed/truncated input becomes an ordinary parse error (matching
 every RFC's "silently discard on malformed input" requirement) instead of
-undefined behavior. `Writer` is the symmetric append-only builder, with
-`pad_to(boundary)` for STUN/TURN's 4-byte attribute padding.
+undefined behavior. (`Cursor` returns `result`/`Error` rather than
+throwing, but it is not a `noexcept` class: `Error` owns an optional
+message string, so an allocation failure surfaces as `std::bad_alloc`
+like everywhere else in this library.) `Writer` is the symmetric
+append-only builder, with `pad_to(boundary)` for STUN/TURN's 4-byte
+attribute padding.
 
 ## `TransportAddress`
 

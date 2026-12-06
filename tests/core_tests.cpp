@@ -7,6 +7,7 @@
 #include <deque>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 
 #include "byoio/core/bytes.hpp"
@@ -132,6 +133,18 @@ TEST_SUITE("cursor") {
         auto over = c.read_be16();
         CHECK(!over.has_value());
         CHECK(over.error().category == ErrorCategory::Buffer);
+    }
+    // The overrun error owns its message: "cursor read overrun" is longer than
+    // libstdc++'s 15-character small buffer, so a failing read allocates there.
+    // A noexcept reader would turn an allocation failure into std::terminate()
+    // instead of the std::bad_alloc every other allocation in this library
+    // throws, so the readers must stay free of noexcept.
+    TEST_CASE("the readers are not noexcept: an overrun error can allocate") {
+        CHECK_FALSE(noexcept(std::declval<Cursor&>().read_span(1)));
+        CHECK_FALSE(noexcept(std::declval<Cursor&>().read_u8()));
+        CHECK_FALSE(noexcept(std::declval<Cursor&>().read_be16()));
+        CHECK_FALSE(noexcept(std::declval<Cursor&>().read_be32()));
+        CHECK_FALSE(noexcept(std::declval<Cursor&>().skip(1)));
     }
     TEST_CASE("writer round-trip and pad_to") {
         Writer w;
