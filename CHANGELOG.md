@@ -32,6 +32,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.16.2] — 2026-12-06
+
 ### Fixed
 
 - **mDNS candidates were cited to the wrong document.** RFC 8828 ("WebRTC IP
