@@ -140,6 +140,16 @@ people reading the history -- not a compatibility promise.
   nothing can be added after `Start()` without `trickle`; the README
   already described it that way. Peer-reflexive candidates learned from
   checks are unaffected, and `restart_ice()` reopens both sides.
+- **An inbound check without PRIORITY from an unknown source taught a
+  candidate of priority 0.** RFC 8445 §7.3.1.3 takes a learned candidate's
+  priority from the request's PRIORITY attribute. A request without one,
+  from a source that is not a remote candidate, is now answered with 400
+  and teaches nothing, as libwebrtc does; from a known remote candidate
+  it is still answered, since there is nothing to learn. `InboundCheck`
+  gained a `has_priority` field, and `build_check_error_response()` is
+  now public (`build_role_conflict_response()` calls it). The RFC binds
+  the sender here (§7.2.2), so this is leniency on the receiver's side
+  being removed, not a MUST.
 
 ## [0.16.1] — 2026-12-06
 

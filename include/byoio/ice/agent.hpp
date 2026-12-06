@@ -602,6 +602,9 @@ private:
     [[nodiscard]] static Candidate synthetic_local(const TransportAddress& addr);
 
     void send_success_response(const IceInboundDatagram& dg, const TxnId& txn_id);
+    void send_check_error_response(const IceInboundDatagram& dg, const TxnId& txn_id,
+                                   std::uint16_t code, std::string_view reason);
+
     void send_role_conflict_response(const IceInboundDatagram& dg, const TxnId& txn_id);
 
     IceAgentConfig cfg_;

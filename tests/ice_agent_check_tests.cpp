@@ -816,3 +816,128 @@ TEST_CASE(
     CHECK(nomination->local == base);
     CHECK(nomination->to == remote);
 }
+
+// ---- Inbound checks without PRIORITY ---------------------------------------
+
+// An authenticated connectivity check from the peer, built by hand so that
+// PRIORITY and the role attribute can be left out. Signed the way the sender
+// signs: with the recipient's password (RFC 8445 §7.2.2), and fingerprinted.
+namespace {
+Bytes inbound_check(const IceCredentials& sender, const IceCredentials& recipient,
+                    bool with_priority, bool with_role, const OpenSSLCrypto& crypto) {
+    StunMessage m;
+    m.method = kMethodBinding;
+    m.cls = MsgClass::Request;
+    m.attrs.push_back(Attr{kAttrUsername, TextAttr{recipient.ufrag + ":" + sender.ufrag}});
+    if (with_priority) m.attrs.push_back(Attr{kAttrPriority, Priority{100}});
+    // The peer is the Controlled one: our agent is Controlling in these
+    // tests, and ICE-CONTROLLED is what a compliant peer sends then.
+    if (with_role) m.attrs.push_back(Attr{kAttrIceControlled, IceControlled{7}});
+    Bytes bytes = unwrap(encode(m));
+    REQUIRE(add_message_integrity(bytes, to_span(short_term_key(recipient.pwd)), crypto));
+    REQUIRE(add_fingerprint(bytes, crypto));
+    return bytes;
+}
+
+// The one response the agent has queued, decoded.
+StunMessage only_response(Agent& agent) {
+    const auto out = agent.poll_write();
+    REQUIRE(out.has_value());
+    CHECK_FALSE(agent.poll_write().has_value());
+    const auto decoded = byoio::stun::decode(to_span(out->bytes));
+    REQUIRE(decoded.has_value());
+    return decoded.value();
+}
+
+std::optional<std::uint16_t> error_code_of(const StunMessage& m) {
+    for (const auto& a : m.attrs) {
+        if (a.type == kAttrErrorCode) return std::get<ErrorCode>(a.value).code;
+    }
+    return std::nullopt;
+}
+}  // namespace
+
+// RFC 8445 §7.3.1.3 has a peer-reflexive remote candidate's priority taken
+// "from the value of the PRIORITY attribute in the Binding request". A
+// request without one, from a source that is not a remote candidate, used to
+// teach a candidate of priority 0. It is now refused with 400 and nothing is
+// learned. (libwebrtc answers 400 here too. §7.2.2 binds the sender to
+// include PRIORITY, so a compliant peer never sends this.)
+TEST_CASE(
+    "a check without PRIORITY from an unknown source is answered with 400 and teaches nothing") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 28000);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 28001);
+    const auto unknown = TransportAddress::ipv4({127, 0, 0, 1}, 28002);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.trickle = true;
+    Agent agent{cfg};
+    OpenSSLCrypto crypto;
+    REQUIRE(agent.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(agent.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(agent.handle_write(start_ice_checks()));
+    REQUIRE(agent.checklist().pairs().size() == 1);
+    while (agent.poll_write()) {
+    }
+
+    REQUIRE(agent.handle_read(IceInboundDatagram{
+        alice_addr, unknown, inbound_check(cfg.remote, cfg.local, false, true, crypto)}));
+    const auto response = only_response(agent);
+    CHECK(response.cls == MsgClass::Error);
+    CHECK(error_code_of(response) == std::optional<std::uint16_t>{400});
+    // Nothing was learned.
+    REQUIRE(agent.checklist().pairs().size() == 1);
+    CHECK(agent.checklist().pair(0).remote.address == bob_addr);
+}
+
+// From a remote candidate the agent already knows there is nothing to learn,
+// so the request only needs its success response.
+TEST_CASE("a check without PRIORITY from a known remote candidate is still answered with success") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 28010);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 28011);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.trickle = true;
+    Agent agent{cfg};
+    OpenSSLCrypto crypto;
+    REQUIRE(agent.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(agent.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(agent.handle_write(start_ice_checks()));
+    while (agent.poll_write()) {
+    }
+
+    REQUIRE(agent.handle_read(IceInboundDatagram{
+        alice_addr, bob_addr, inbound_check(cfg.remote, cfg.local, false, true, crypto)}));
+    const auto response = only_response(agent);
+    CHECK(response.cls == MsgClass::Success);
+    REQUIRE(agent.checklist().pairs().size() == 1);
+}
+
+// RFC 8445 §7.3.1.1 has the agent "examine the Binding request for either
+// the ICE-CONTROLLING or ICE-CONTROLLED attribute", and §7.2.2 has the
+// sender include one. What a receiver does when neither is there is not
+// specified. This agent keeps answering the request: only a role conflict
+// can be acted on, and none is signalled. Pinned so that a change is a
+// decision, not an accident.
+TEST_CASE("a check with neither role attribute is still answered with success") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 28020);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 28021);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.trickle = true;
+    Agent agent{cfg};
+    OpenSSLCrypto crypto;
+    REQUIRE(agent.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(agent.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(agent.handle_write(start_ice_checks()));
+    while (agent.poll_write()) {
+    }
+
+    REQUIRE(agent.handle_read(IceInboundDatagram{
+        alice_addr, bob_addr, inbound_check(cfg.remote, cfg.local, true, false, crypto)}));
+    const auto response = only_response(agent);
+    CHECK(response.cls == MsgClass::Success);
+}

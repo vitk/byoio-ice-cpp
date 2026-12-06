@@ -97,6 +97,12 @@ struct InboundCheck {
     bool use_candidate = false;
     std::optional<std::uint64_t> peer_controlling_tiebreaker;  // ICE-CONTROLLING, if present
     std::optional<std::uint64_t> peer_controlled_tiebreaker;   // ICE-CONTROLLED, if present
+    // Whether the request carried PRIORITY. RFC 8445 §7.3.1.3 takes a
+    // learned candidate's priority from it; a request without one has none
+    // to report, and `priority` is then 0 by default rather than by the
+    // peer's choosing. Last, so that aggregate initialization in terms of
+    // the earlier fields keeps working.
+    bool has_priority = false;
 };
 
 // Parse and authenticate an inbound STUN Binding request as a connectivity
@@ -137,7 +143,10 @@ template <class CP>
                 username_ok = (t->s == expected_username);
             }
         } else if (a.type == kAttrPriority) {
-            if (const auto* p = std::get_if<Priority>(&a.value)) out.priority = p->value;
+            if (const auto* p = std::get_if<Priority>(&a.value)) {
+                out.priority = p->value;
+                out.has_priority = true;
+            }
         } else if (a.type == kAttrUseCandidate) {
             out.use_candidate = true;
         } else if (a.type == kAttrIceControlling) {
@@ -183,19 +192,21 @@ template <class CP>
     return encoded;
 }
 
-// Build a 487 Role Conflict error response (RFC 8445 §7.3.1.1), signed with
+// Build a connectivity-check error response (RFC 8445 §7.3.1), signed with
 // the same key the (still-valid) request's MESSAGE-INTEGRITY was verified
 // with, and FINGERPRINT per §7.3's blanket requirement on all responses.
 template <class CP>
-[[nodiscard]] result<Bytes, Error> build_role_conflict_response(const byoio::stun::TxnId& txn_id,
-                                                                const std::string& local_pwd,
-                                                                const CP& crypto) {
+[[nodiscard]] result<Bytes, Error> build_check_error_response(const byoio::stun::TxnId& txn_id,
+                                                              std::uint16_t code,
+                                                              std::string_view reason,
+                                                              const std::string& local_pwd,
+                                                              const CP& crypto) {
     using namespace byoio::stun;
     StunMessage m;
     m.method = kMethodBinding;
     m.cls = MsgClass::Error;
     m.txn_id = txn_id;
-    m.attrs.push_back(Attr{kAttrErrorCode, ErrorCode{kErrRoleConflict, "Role Conflict"}});
+    m.attrs.push_back(Attr{kAttrErrorCode, ErrorCode{code, std::string{reason}}});
     auto encoded_r = encode(m);
     if (!encoded_r) return encoded_r.error();
     Bytes encoded = std::move(encoded_r.value());
@@ -204,6 +215,15 @@ template <class CP>
     }
     if (auto r = add_fingerprint(encoded, crypto); !r) return r.error();
     return encoded;
+}
+
+// Build a 487 Role Conflict error response (RFC 8445 §7.3.1.1).
+template <class CP>
+[[nodiscard]] result<Bytes, Error> build_role_conflict_response(const byoio::stun::TxnId& txn_id,
+                                                                const std::string& local_pwd,
+                                                                const CP& crypto) {
+    return build_check_error_response(txn_id, byoio::stun::kErrRoleConflict, "Role Conflict",
+                                      local_pwd, crypto);
 }
 
 // ---- Role conflict resolution (RFC 8445 §7.3.1.1) ----

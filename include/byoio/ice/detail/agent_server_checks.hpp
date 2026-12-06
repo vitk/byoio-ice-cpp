@@ -45,6 +45,21 @@ inline result<void, Error> IceAgent<CP>::handle_inbound_request(const IceInbound
         nominate_all_components();
     }
 
+    // RFC 8445 §7.3.1.3 has a peer-reflexive remote candidate's priority
+    // taken "from the value of the PRIORITY attribute in the Binding
+    // request". A request without one, from a source that is not a remote
+    // candidate, would teach a candidate of priority 0: it is refused with
+    // 400 and nothing is learned. From a known remote candidate there is
+    // nothing to learn, and the request is simply answered. (§7.2.2 has the
+    // sender include PRIORITY, so a compliant peer never sends this;
+    // libwebrtc answers 400 here too.)
+    const bool known_source = std::any_of(remote_candidates_.begin(), remote_candidates_.end(),
+                                          [&](const Candidate& c) { return c.address == dg.from; });
+    if (!check.has_priority && !known_source) {
+        send_check_error_response(dg, check.txn_id, 400, "Bad Request");
+        return {};
+    }
+
     const auto admitted = find_or_learn_pair(dg.local, dg.from, check.priority);
     send_success_response(dg, check.txn_id);
     if (!admitted) return {};
@@ -162,11 +177,18 @@ inline void IceAgent<CP>::send_success_response(const IceInboundDatagram& dg, co
 }
 
 template <class CP>
-inline void IceAgent<CP>::send_role_conflict_response(const IceInboundDatagram& dg,
-                                                      const TxnId& txn_id) {
-    auto resp = build_role_conflict_response(txn_id, cfg_.local.pwd, crypto_);
+inline void IceAgent<CP>::send_check_error_response(const IceInboundDatagram& dg,
+                                                    const TxnId& txn_id, std::uint16_t code,
+                                                    std::string_view reason) {
+    auto resp = build_check_error_response(txn_id, code, reason, cfg_.local.pwd, crypto_);
     if (!resp) return;
     outbound_.push_back(IceOutboundDatagram{resp.value(), dg.local, dg.from});
+}
+
+template <class CP>
+inline void IceAgent<CP>::send_role_conflict_response(const IceInboundDatagram& dg,
+                                                      const TxnId& txn_id) {
+    send_check_error_response(dg, txn_id, byoio::stun::kErrRoleConflict, "Role Conflict");
 }
 
 }  // namespace byoio::ice

@@ -106,6 +106,36 @@ TEST_SUITE("ICE connectivity check messages (RFC 8445 §7.2/§7.3)") {
         CHECK(!parsed.value().peer_controlled_tiebreaker.has_value());
     }
 
+    // RFC 8445 §7.3.1.3 takes a learned candidate's priority from the
+    // request's PRIORITY attribute. Whether there was one is reported
+    // separately from the value, so that a missing one is not read as 0.
+    TEST_CASE("an inbound check reports whether it carried PRIORITY") {
+        OpenSSLCrypto crypto;
+        const IceCredentials bob_local{"bbbb", "bobpwd"};
+        auto with = build_check_request(make_txn(0x35), /*local_ufrag=*/"aaaa", bob_local,
+                                        /*priority=*/99, IceRole::Controlling, /*tiebreaker=*/1,
+                                        /*use_candidate=*/false, crypto);
+        REQUIRE(with);
+        auto parsed =
+            parse_inbound_check(to_span(with.value()), bob_local, /*peer_ufrag=*/"aaaa", crypto);
+        REQUIRE(parsed);
+        CHECK(parsed.value().has_priority);
+        CHECK(parsed.value().priority == 99);
+
+        StunMessage m;
+        m.method = kMethodBinding;
+        m.cls = MsgClass::Request;
+        m.attrs.push_back(Attr{kAttrUsername, TextAttr{"bbbb:aaaa"}});
+        m.attrs.push_back(Attr{kAttrIceControlling, IceControlling{1}});
+        Bytes bytes = unwrap(encode(m));
+        REQUIRE(add_message_integrity(bytes, to_span(short_term_key(bob_local.pwd)), crypto));
+        REQUIRE(add_fingerprint(bytes, crypto));
+        parsed = parse_inbound_check(to_span(bytes), bob_local, "aaaa", crypto);
+        REQUIRE(parsed);
+        CHECK_FALSE(parsed.value().has_priority);
+        CHECK(parsed.value().priority == 0);
+    }
+
     TEST_CASE("request carries a valid FINGERPRINT (RFC 8445 §7.2.4 MUST)") {
         // libnice and other interoperating implementations validate FINGERPRINT
         // on connectivity checks; omitting it causes real peers to silently
