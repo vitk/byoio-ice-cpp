@@ -19,6 +19,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <climits>
@@ -119,21 +120,33 @@ inline TransportAddress from_sockaddr(const sockaddr_storage& ss) {
     return a;
 }
 
-// Human-readable "a.b.c.d:port" or "[v6]:port".
+// Human-readable "a.b.c.d:port" or "[v6]:port". This is for diagnostics, so
+// an address it cannot format (a family its `ip` does not hold) is reported
+// as <invalid> instead of throwing: a log line must not be what stops a run.
 inline std::string format_address(const TransportAddress& a) {
     char buf[INET6_ADDRSTRLEN];
+    const void* src = nullptr;
+    int af = AF_UNSPEC;
     if (a.family == Family::IPv4) {
-        const auto& ip = std::get<Ipv4>(a.ip);
-        inet_ntop(AF_INET, ip.octets.data(), buf, sizeof(buf));
-        return std::string(buf) + ":" + std::to_string(a.port);
+        if (const auto* ip = std::get_if<Ipv4>(&a.ip)) {
+            af = AF_INET;
+            src = ip->octets.data();
+        }
+    } else if (const auto* ip = std::get_if<Ipv6>(&a.ip)) {
+        af = AF_INET6;
+        src = ip->octets.data();
     }
-    const auto& ip = std::get<Ipv6>(a.ip);
-    inet_ntop(AF_INET6, ip.octets.data(), buf, sizeof(buf));
-    return std::string("[") + buf + "]:" + std::to_string(a.port);
+    if (src == nullptr || ::inet_ntop(af, src, buf, sizeof(buf)) == nullptr) {
+        return "<invalid>";
+    }
+    const std::string text{buf};
+    return a.family == Family::IPv4 ? text + ":" + std::to_string(a.port)
+                                    : "[" + text + "]:" + std::to_string(a.port);
 }
 
 // Blocking DNS resolution of host:port to a TransportAddress (UDP).
 // `pref` selects IPv4 or IPv6; the first matching address is returned.
+// Throws std::runtime_error if getaddrinfo() fails or returns no address.
 inline TransportAddress resolve(std::string_view host, std::uint16_t port, Family pref) {
     addrinfo hints{};
     hints.ai_family = pref == Family::IPv6 ? AF_INET6 : AF_INET;
@@ -145,9 +158,23 @@ inline TransportAddress resolve(std::string_view host, std::uint16_t port, Famil
     if (r != 0) {
         throw std::runtime_error(std::string("getaddrinfo(") + hoststr + "): " + gai_strerror(r));
     }
-    TransportAddress a = from_sockaddr(*reinterpret_cast<const sockaddr_storage*>(res->ai_addr));
-    ::freeaddrinfo(res);
-    return a;
+    // getaddrinfo() succeeded, so the list is this function's to release on
+    // every way out.
+    struct Release {
+        addrinfo* list;
+        ~Release() {
+            if (list) ::freeaddrinfo(list);
+        }
+    } release{res};
+    if (res == nullptr || res->ai_addr == nullptr) {
+        throw std::runtime_error(std::string("getaddrinfo(") + hoststr + "): no address returned");
+    }
+    // ai_addr is only ai_addrlen bytes long (16 for IPv4, 28 for IPv6), less
+    // than a sockaddr_storage. Copy those bytes into a zeroed one; reading a
+    // whole storage through a pointer to it ran past the object.
+    sockaddr_storage ss{};
+    std::memcpy(&ss, res->ai_addr, std::min<std::size_t>(res->ai_addrlen, sizeof(ss)));
+    return from_sockaddr(ss);
 }
 
 // ---- A minimal RAII UDP socket ----
@@ -168,12 +195,22 @@ public:
         return *this;
     }
 
+    // Takes ownership of a new socket; one already held is closed. If the
+    // new socket cannot be made, or SO_REUSEADDR cannot be set on it, this
+    // throws std::system_error and the socket already held, if any, is left
+    // as it was: nothing is touched until the replacement exists.
     void open(Family fam) {
         const int af = fam == Family::IPv6 ? AF_INET6 : AF_INET;
-        fd_ = ::socket(af, SOCK_DGRAM, 0);
-        if (fd_ < 0) throw std::system_error(errno, std::system_category(), "socket");
+        const int fd = ::socket(af, SOCK_DGRAM, 0);
+        if (fd < 0) throw std::system_error(errno, std::system_category(), "socket");
         int yes = 1;
-        ::setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+        if (::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes)) < 0) {
+            const int err = errno;
+            ::close(fd);
+            throw std::system_error(err, std::system_category(), "setsockopt(SO_REUSEADDR)");
+        }
+        close();
+        fd_ = fd;
     }
 
     void bind(const TransportAddress& a) {

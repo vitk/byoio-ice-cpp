@@ -19,6 +19,8 @@ ctest --test-dir build --output-on-failure
 | `stun_binding_client` | CLI: resolve a server, run one Binding transaction (with FINGERPRINT), print the server-reflexive address | n/a (manual use, not registered as a ctest) |
 | `stun_server` | CLI: bind a UDP port, answer Binding requests with XOR-MAPPED-ADDRESS | n/a (manual use, pairs with `stun_binding_client`) |
 | `stun_loopback_test` | Runs the blocking-UDP STUN server in a thread and a Binding client in the main thread over real loopback UDP | Yes |
+| `blocking_udp_clock_test` | The loop driver resyncs a machine's clock before it arms a request (a long-idle machine would otherwise fire a retransmission burst) | Yes |
+| `blocking_udp_socket_test` | The adapter's own checks: `open()` replaces the socket it holds and keeps it when it fails; `format_address()` and `resolve()` behave | Yes |
 | `turn_echo` | Runs the full `TurnServerAgent` (with a real relay adapter) + `TurnClient` over real loopback UDP: Allocate/401-reauth, CreatePermission, ChannelBind, client→peer→client ChannelData echo, Refresh, Delete | Yes |
 | `turn_coturn_test` | The same TURN lifecycle against a real external coturn server | No -- needs coturn (see below) |
 | `ice_echo` | Two `IceAgent`s each gather a host candidate via `CandidateGatherer` from a real loopback socket, exchange candidates/credentials in-process, and converge to `Completed` over real loopback UDP | Yes |

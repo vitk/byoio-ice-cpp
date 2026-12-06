@@ -701,7 +701,8 @@ checks using Boost.Asio. M11 added `byoio_ice_gather_tests` and `byoio_ice_mdns_
 added `byoio_netsim_network_tests`, `byoio_netsim_nat_tests`, `byoio_netsim_stun_tests`,
 `byoio_netsim_turn_tests`, and `byoio_ice_nat_sim_tests`. The Clang build adds 7
 libFuzzer regression runs plus 2 deterministic seed-reachability checks. With `-DBYOIO_BUILD_EXAMPLES=ON` the build adds the
-`stun_loopback_test`, `turn_echo`, `turn_coturn_test`, `ice_echo`, and
+`blocking_udp_clock_test` and `blocking_udp_socket_test` (the UDP adapter's own
+checks), `stun_loopback_test`, `turn_echo`, `turn_coturn_test`, `ice_echo`, and
 `ice_nice_interop_test` entries (`turn_coturn_test`/`ice_nice_interop_test` skip via
 `SKIP_RETURN_CODE 77` if coturn/libnice aren't reachable; `turn_echo`/`ice_echo` are
 self-contained). An ASan+UBSan build is green with no sanitizer trips.

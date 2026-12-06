@@ -43,10 +43,17 @@ sequenceDiagram
 `UdpSocket` is move-only RAII (construction is just `open()`+`bind()`;
 destruction closes the fd) and deliberately minimal -- no retry/backoff
 logic of its own, since that already lives in `byoio::stun::RetxState` on
-the sans-IO side. `resolve()` is a thin blocking `getaddrinfo()` wrapper used
+the sans-IO side. `open()` on a socket that is already open closes the old
+one; an `open()` that fails (`socket()`, or setting `SO_REUSEADDR` on the
+result) throws `std::system_error` and leaves the socket it held, if any,
+untouched. `format_address()` is for diagnostics: an address it cannot
+format comes out as `<invalid>`, never as an exception. `resolve()` is a
+thin blocking `getaddrinfo()` wrapper used
 by the example binaries to turn a hostname on the command line into a
-`TransportAddress`; production code with stricter latency requirements
-would want a non-blocking resolver instead (see `byoio::stun::uri.hpp`'s
+`TransportAddress` (it throws `std::runtime_error` when `getaddrinfo()`
+fails or returns no address); production code with stricter latency
+requirements would want a non-blocking resolver instead (see
+`byoio::stun::uri.hpp`'s
 `DnsResolver` concept for the sans-IO side of that).
 
 ## Why this is example code, not core

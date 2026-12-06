@@ -71,6 +71,17 @@ people reading the history -- not a compatibility promise.
   now throws `std::length_error` without touching the span when it is
   longer than `INT_MAX` bytes. No protocol code draws anywhere near that
   much; this matters to a consumer that calls `random_bytes` directly.
+- **The blocking-UDP adapter (`byoio::transport`, example code) mishandled
+  three failure paths.** `UdpSocket::open()` on an already-open socket
+  leaked the previous descriptor, and a failed one left the object holding
+  nothing. It now closes the old socket only once the new one exists, and
+  throws `std::system_error` when `SO_REUSEADDR` cannot be set (that error
+  was ignored). `resolve()` read a whole `sockaddr_storage` through the 16-
+  or 28-byte address `getaddrinfo` returns, and could leak the address
+  list; it now copies just that address and releases the list on every
+  path. Behavior change: `format_address()` of an address whose family its
+  `ip` does not hold returns `<invalid>` instead of throwing, since it
+  formats diagnostics. A new `blocking_udp_socket_test` covers these.
 
 ## [0.16.1] — 2026-12-06
 

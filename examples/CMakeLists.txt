@@ -25,6 +25,14 @@ target_link_libraries(blocking_udp_clock_test PRIVATE byoio::stun byoio::crypto:
 target_compile_features(blocking_udp_clock_test PRIVATE cxx_std_20)
 add_test(NAME blocking_udp_clock_test COMMAND blocking_udp_clock_test)
 
+# Checks for the adapter's socket and address helpers: open() replaces the
+# socket it holds (and keeps it when it fails), format_address() and
+# resolve() behave. Real sockets, hence here and not under tests/.
+add_executable(blocking_udp_socket_test blocking_udp_socket_test.cpp)
+target_link_libraries(blocking_udp_socket_test PRIVATE byoio::core)
+target_compile_features(blocking_udp_socket_test PRIVATE cxx_std_20)
+add_test(NAME blocking_udp_socket_test COMMAND blocking_udp_socket_test)
+
 # TURN integration test against a real coturn server (env-configurable via
 # BYOIO_COTURN_HOST/PORT/USER/PASS/REALM; skips with exit 77 if coturn is
 # not reachable).  Uses the TURN client + blocking-UDP adapter + real OpenSSL.
