@@ -69,6 +69,9 @@ is on by default — new warnings break the build.
 - **Header-only** above `core`, except `src/openssl_crypto.cpp`.
 - **`result<T, Error>`, not exceptions**, in protocol code (the OpenSSL
   backend throws internally but is the single exception point).
+- The exception that is meant to propagate is a crypto provider's:
+  `random_bytes` throws when it cannot get randomness, so **no function on a
+  path to it may be `noexcept`**, directly or through a call.
 - Dependencies flow `core ← crypto ← stun ← turn ← ice`; `netsim` links only
   `core`.
 

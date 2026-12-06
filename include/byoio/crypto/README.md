@@ -101,6 +101,13 @@ takes an `int`, and narrowing a longer span to it used to fill only the
 low 32 bits' worth (4 GiB + 64 KiB came out as 64 KiB) and report success.
 A provider that fronts a C API with an `int` length needs the same guard.
 
+The throw is for the application to see. No function on a path that draws
+from `random_bytes`, directly or through a call, is `noexcept`:
+`TurnServerAgent::new_txn()` was, and a provider that failed while the
+server relayed ended the process instead of surfacing where the adapter
+reports errors. An adapter that handles the failure does so at its own
+boundary.
+
 `NullCrypto::random_bytes` is the one deliberate exception to "all zeros":
 it returns a strictly increasing sequence from a counter **shared across all
 instances**. All-zero would make every transaction ID identical, and the

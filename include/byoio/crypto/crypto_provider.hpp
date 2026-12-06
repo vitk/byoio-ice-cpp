@@ -28,6 +28,9 @@ namespace byoio::crypto {
 // (response spoofing, forcing the ICE role), so failing loudly is the only
 // safe outcome. The method is `const` so it can be called from `const`
 // members (nonce issuance) and from a constructor body.
+// The throw is for the application to see: no function on a path that draws
+// from here, directly or through a call, is `noexcept`. One was, and a
+// provider failing on the TURN server's relay path ended the process.
 // `const C& c`: a provider must be callable through a const reference.
 // Every method is logically a pure computation, so requiring them to be
 // const lets every protocol function take the provider by `const CP&`. The
