@@ -187,7 +187,7 @@ TEST_SUITE("SDP candidate-attribute parsing (RFC 8839 §5.1)") {
     }
 }
 
-TEST_SUITE("SDP candidate-attribute mDNS parsing (RFC 8828)") {
+TEST_SUITE("SDP candidate-attribute mDNS parsing (mDNS candidates draft)") {
     TEST_CASE("a '.local' address is rejected by default") {
         auto r = parse_candidate_attribute("candidate:1 1 UDP 1 abc123.local 1000 typ host");
         CHECK_FALSE(r.has_value());

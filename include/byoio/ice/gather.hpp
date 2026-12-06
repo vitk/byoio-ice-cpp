@@ -11,7 +11,7 @@
 //
 // See README.md (this directory), "Candidate gathering", for the full
 // host/srflx/relay sourcing pipeline as a diagram, the IceAgent-decoupling
-// rationale, and the mDNS (RFC 8828) opt-in.
+// rationale, and the mDNS (mDNS candidates draft) opt-in.
 #pragma once
 
 #include <array>
@@ -120,11 +120,12 @@ struct GatherConfig {
     // override for a tighter/looser gathering deadline than the RFC 8489
     // §6.2.1 default (mainly useful for tests).
     RetxPolicy retx_policy = kDefaultRetxPolicy;
-    // RFC 8828: obfuscate each host candidate's address behind a random
-    // "<uuid>.local" mDNS name (see mdns.hpp) instead of exposing the
-    // literal address in SDP. The gatherer only assigns the name and emits
-    // a RegisterMdnsName request for the adapter to publish; resolving a
-    // *remote* ".local" candidate is the application's job (see mdns.hpp).
+    // mDNS candidates draft §3.1: obfuscate each host candidate's address
+    // behind a random "<uuid>.local" mDNS name (see mdns.hpp) instead of
+    // exposing the literal address in SDP. The gatherer only assigns the
+    // name and emits a RegisterMdnsName request for the adapter to publish;
+    // resolving a *remote* ".local" candidate is the application's job (see
+    // mdns.hpp).
     bool mdns = false;
 };
 

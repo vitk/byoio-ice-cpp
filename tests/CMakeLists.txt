@@ -129,16 +129,16 @@ byoio_coverage_track(byoio_ice_sdp_candidate_tests)
 # M11a/M11b/M11c: candidate gathering -- host candidates from an adapter-supplied
 # interface list (RFC 8445 §5.1.1), server-reflexive (StunClientTransaction) and
 # relay (TurnClient) candidates from configured STUN/TURN servers, and mDNS
-# name assignment for host candidates (RFC 8828).
+# name assignment for host candidates (mDNS candidates draft).
 add_executable(byoio_ice_gather_tests ice_gather_tests.cpp)
 target_link_libraries(byoio_ice_gather_tests PRIVATE byoio::ice byoio::crypto::openssl byoio_doctest)
 target_compile_features(byoio_ice_gather_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_ice_gather_tests COMMAND byoio_ice_gather_tests)
 byoio_coverage_track(byoio_ice_gather_tests)
 
-# M11c: mDNS name generation/helpers (RFC 8828 §3.1). Pure, no networking
-# (the MdnsRegistrar/MdnsResolver adapter concepts are exercised indirectly
-# via CandidateGatherer's mdns opt-in above).
+# M11c: mDNS name generation/helpers (mDNS candidates draft §3.1.1). Pure, no
+# networking (the MdnsRegistrar/MdnsResolver adapter concepts are exercised
+# indirectly via CandidateGatherer's mdns opt-in above).
 add_executable(byoio_ice_mdns_tests ice_mdns_tests.cpp)
 target_link_libraries(byoio_ice_mdns_tests PRIVATE byoio::ice byoio::crypto::openssl
                                                  byoio_doctest)

@@ -83,7 +83,8 @@ struct Candidate {
     std::uint16_t component = kComponentRtp;
     std::string foundation;  // RFC 8445 §5.1.1.3; ABNF 1*32ice-char (RFC 8839 §5.1)
     std::uint32_t priority = 0;
-    // RFC 8828 mDNS-obfuscated host candidates: when set, SDP formatting
+    // mDNS-obfuscated host candidates (mDNS candidates draft §3.1.1; see
+    // mdns.hpp): when set, SDP formatting
     // (sdp_candidate.hpp's format_candidate_attribute()) writes this
     // "<uuid>.local" name in place of `address`'s literal IP, hiding the
     // real host address from the signaling channel. `address`/`base` still

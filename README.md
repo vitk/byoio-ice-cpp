@@ -54,8 +54,8 @@ duplicating it.
   - `CandidateGatherer` -- host (adapter-supplied interface list), server-reflexive
     (`StunClientTransaction`), and relay (`TurnClient`) candidate gathering, decoupled
     from `IceAgent` and pairing naturally with a trickle-enabled agent
-  - RFC 8828 mDNS-obfuscated host candidates (opt-in `CandidateGatherer::mdns`,
-    `MdnsRegistrar`/`MdnsResolver` adapter concepts)
+  - mDNS-obfuscated host candidates (opt-in `CandidateGatherer::mdns`,
+    `MdnsRegistrar`/`MdnsResolver` adapter concepts; mDNS candidates draft)
 
   See [`docs/conformance.md`](docs/conformance.md) for the full per-feature status,
   and [`include/byoio/ice/README.md`](include/byoio/ice/README.md) for the
@@ -189,7 +189,7 @@ the sans-IO design principle this library follows). The namespaces mirror the de
 | `byoio::crypto` | `CryptoProvider` concept (HMAC-SHA1/SHA256, SHA-256, MD5, CRC-32, `random_bytes`; every method `const`); `NullCrypto` for tests, `OpenSSLCrypto` default backend |
 | `byoio::stun` | STUN (RFC 8489): message/attribute codec, message-type encoding, MESSAGE-INTEGRITY / -SHA256 / FINGERPRINT, short- and long-term auth key derivation, RFC 7983 demux, `stun:`/`stuns:` URI parsing + sans-IO `StunDiscovery`/`DnsResolver` |
 | `byoio::turn` | TURN (RFC 8656):<br/>• message + attribute codec, ChannelData framing<br/>• sans-IO `TurnClient`/`TurnServer` state machines (Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data)<br/>• server enforces 401/437/440/441/442/443/486/508 + allocation/permission/channel expiry |
-| `byoio::ice` | ICE (RFC 8445, M6-M11):<br/>• candidate model + priority/foundation (§5.1), pairing/pruning (§6.1.2)<br/>• `Checklist` scheduler (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks)<br/>• new STUN attributes (PRIORITY/USE-CANDIDATE/ICE-CONTROL(LED\|LING)) added to `byoio::stun::attr`<br/>• `CheckClientTransaction` (per-pair check with retransmission)<br/>• `IceAgent` (Ta pacing, inbound checks, peer-reflexive learning, role conflict, nomination, trickle, ICE-lite, consent freshness, ICE restart)<br/>• `CandidateGatherer` (host/srflx/relay gathering, RFC 8828 mDNS opt-in)<br/>• SDP candidate-attribute parse/format (RFC 8839 §5.1, with opt-in mDNS `.local` support) |
+| `byoio::ice` | ICE (RFC 8445, M6-M11):<br/>• candidate model + priority/foundation (§5.1), pairing/pruning (§6.1.2)<br/>• `Checklist` scheduler (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks)<br/>• new STUN attributes (PRIORITY/USE-CANDIDATE/ICE-CONTROL(LED\|LING)) added to `byoio::stun::attr`<br/>• `CheckClientTransaction` (per-pair check with retransmission)<br/>• `IceAgent` (Ta pacing, inbound checks, peer-reflexive learning, role conflict, nomination, trickle, ICE-lite, consent freshness, ICE restart)<br/>• `CandidateGatherer` (host/srflx/relay gathering, mDNS candidates draft opt-in)<br/>• SDP candidate-attribute parse/format (RFC 8839 §5.1, with opt-in mDNS `.local` support) |
 | `byoio::transport` | Optional `TlsStream` memory-BIO engine (`byoio::transport::tls` CMake target); Blocking-UDP I/O adapter (examples/integration only): `UdpSocket`, `TransportAddress`↔`sockaddr`, `getaddrinfo` resolve, and `run_blocking_client`/`run_blocking_server` loop drivers that run a sans-IO machine over a real socket with retransmission timers via `poll_timeout` + `poll(2)` |
 | `byoio::netsim` | `SimStreamNetwork`/`SimStreamSocket` ordered byte streams; Simulated-network NAT-traversal test fabric (M12, tests-only adapter layer): `SimNetwork` (segments, address pools, virtual clock, link impairment, NAT-aware routing), `NatBox` (RFC 4787 mapping/filtering/port-assignment/refresh/hairpinning + RFC 3489 presets), `SimSocket`/`SimInterfaceEnumerator` adapters mirroring `byoio::transport`'s shape so every protocol layer above runs over it unmodified |
 
@@ -205,9 +205,9 @@ the sans-IO design principle this library follows). The namespaces mirror the de
 | 6062 | TURN TCP allocations | parsed by the codec; client/server flow not implemented |
 | 8445 | Interactive Connectivity Establishment (ICE) | core algorithms + orchestration + gathering (M6-M11):<br/>• candidate model/priority/foundation, pairing/pruning<br/>• `Checklist` frozen/triggered-check scheduling<br/>• connectivity checks (client+server), role conflict, peer-reflexive learning<br/>• regular nomination (§8.1.1, the only nomination procedure RFC 8445 defines), concluding ICE<br/>• ICE-lite (§4.2/§2.5/§6.2/§7.3.2), ICE restart (§9)<br/>• `CandidateGatherer` (host/srflx/relay, §5.1.1)<br/>Not yet: multi-stream sessions (one `IceAgent` per checklist today). "Aggressive nomination" is deliberately *not* a gap: RFC 8445 §8.1.1 deprecates it as legacy RFC 5245 behavior ("there is no longer a need" for it) and forbids nominating more than one pair per component outside an ICE restart |
 | 8838 | Trickle ICE | `IceAgent` supports post-`Start()` incremental candidate addition + pairing/pruning and local/remote end-of-candidates signaling (M9b), opt-in via `IceAgentConfig::trickle`; `CandidateGatherer` is a natural trickle producer |
-| 8839 | SDP Offer/Answer for ICE | `parse_candidate_attribute()`/`format_candidate_attribute()` for the `a=candidate:...` line grammar (§5.1, M9a), with opt-in RFC 8828 mDNS `.local` name support (M11c); no SDP document parsing |
+| 8839 | SDP Offer/Answer for ICE | `parse_candidate_attribute()`/`format_candidate_attribute()` for the `a=candidate:...` line grammar (§5.1, M9a), with opt-in mDNS `.local` name support (mDNS candidates draft, M11c); no SDP document parsing |
 | 7675 | STUN Usage for Consent Freshness | `IceAgent` sends periodic post-completion Binding checks per component and reports `ConsentLost` after 30s (configurable) without a valid response, opt-in via `IceAgentConfig::consent` |
-| 8828 | mDNS candidates in ICE | `CandidateGatherer::mdns` opt-in assigns a random `<uuid>.local` name per host candidate + `MdnsRegistrar` adapter concept; `MdnsResolver` concept + `parse_candidate_attribute(..., allow_mdns=true)` for the receiving side (resolution itself is the application's job, M11c) |
+| (I-D) | mDNS candidates in ICE: `draft-ietf-mmusic-mdns-ice-candidates-03` (an Internet-Draft that expired in June 2022 without becoming an RFC; RFC 8828 is often cited for this, as earlier versions of this README did, but defines no mechanism) | `CandidateGatherer::mdns` opt-in assigns a random `<uuid>.local` name per host candidate + `MdnsRegistrar` adapter concept; `MdnsResolver` concept + `parse_candidate_attribute(..., allow_mdns=true)` for the receiving side (resolution itself is the application's job, M11c) |
 | 4787 | NAT Behavioral Requirements for Unicast UDP | simulated (`byoio::netsim::NatBox`, M12): mapping/filtering behavior, port assignment, mapping refresh, hairpinning, binding timeout, all independently configurable, plus RFC 3489-style presets; used to drive `StunClientTransaction`/`TurnClient`/`CandidateGatherer`/`IceAgent` through the full NAT-traversal scenario matrix in-process |
 
 A per-feature checklist with covered/partial/gap status lives in
@@ -238,7 +238,7 @@ A per-feature checklist with covered/partial/gap status lives in
   (RFC 8838), ICE-lite (§4.2), consent freshness (RFC 7675), and ICE restart (§9);
   the definitions of its larger private members are in `ice/detail/agent_*.hpp`),
   `gather.hpp` (`CandidateGatherer`: host/srflx/relay candidate gathering,
-  `InterfaceEnumerator` adapter concept, RFC 8828 mDNS opt-in), `mdns.hpp`
+  `InterfaceEnumerator` adapter concept, mDNS candidates draft opt-in), `mdns.hpp`
   (`MdnsRegistrar`/`MdnsResolver` adapter concepts + `generate_mdns_name(crypto)`),
   `sdp_candidate.hpp` (RFC 8839 §5.1 `a=candidate:...` string parse/format, with
   opt-in mDNS `.local` name support). New PRIORITY/USE-CANDIDATE/
@@ -525,7 +525,7 @@ the application drains its output and feeds `IceAgent` itself.
 byoio::ice::GatherConfig gcfg;
 gcfg.stun_servers = {{stun_server_addr}};
 gcfg.turn_servers = {{turn_server_addr, "user", "pass"}};
-// gcfg.mdns = true;  // RFC 8828: obfuscate host candidates behind .local names
+// gcfg.mdns = true;  // mDNS candidates draft: hide host addresses behind .local names
 
 byoio::ice::CandidateGatherer<> gatherer{gcfg};
 gatherer.handle_write(byoio::ice::start_gathering());
@@ -629,8 +629,8 @@ with no sockets under a fake clock:
     interfaces each getting their own candidate
   - Relay candidates from canned TURN Allocate responses: success with srflx as the
     related address, error, a slow TURN server not blocking a STUN server's candidate
-  - RFC 8828 mDNS name assignment (opt-in, distinct names per interface, no
-    `RegisterMdnsName` request when disabled)
+  - mDNS name assignment (mDNS candidates draft; opt-in, distinct names per
+    interface, no `RegisterMdnsName` request when disabled)
   - Separately: `generate_mdns_name()`/`has_mdns_suffix()` tested directly for
     format/determinism/uniqueness; `sdp_candidate.hpp`'s mDNS parsing/formatting tested
     for round-trips and correct rejection of non-`.local` FQDNs
@@ -848,7 +848,7 @@ is the committed, curated list of RFCs this project cares about.
 - **M10** consent freshness (RFC 7675) + ICE restart (RFC 8445 §9) + ICE-lite mode (§4.2) — done
 - **M11a** `CandidateGatherer` host candidates from an adapter-supplied interface list (RFC 8445 §5.1.1) — done
 - **M11b** `CandidateGatherer` server-reflexive (`StunClientTransaction`) + relay (`TurnClient`) candidates + `ice_echo` loopback example — done
-- **M11c** RFC 8828 mDNS-obfuscated host candidates (`MdnsRegistrar`/`MdnsResolver`, `CandidateGatherer::mdns`, SDP `.local` support) — done
+- **M11c** mDNS-obfuscated host candidates (mDNS candidates draft; `MdnsRegistrar`/`MdnsResolver`, `CandidateGatherer::mdns`, SDP `.local` support) — done
 - **M11d** hardening (ASan/UBSan pass) + docs + libnice interop test (`ice_nice_interop_test`, skip-if-unavailable) — done
 - **M12a** `byoio::netsim::SimNetwork` fabric -- segments, address pools, virtual clock, link impairment, NAT-less routing; `SimSocket`/`SimInterfaceEnumerator` adapters — done
 - **M12b** `NatBox` -- RFC 4787 mapping/filtering/port-assignment/mapping-refresh/hairpinning, wired into `SimNetwork`'s routing; RFC 3489 presets — done

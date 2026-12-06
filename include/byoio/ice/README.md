@@ -4,8 +4,9 @@ A sans-IO implementation of ICE (RFC 8445): the candidate model and
 priority math, pairing/pruning, the `Checklist` scheduler (frozen
 algorithm + triggered checks), connectivity-check messages, `IceAgent`
 (the orchestration layer -- Ta pacing, nomination, role conflict, trickle,
-ICE-lite, consent freshness, restart), `CandidateGatherer`, RFC 8828 mDNS,
-and RFC 8839 SDP candidate-attribute strings. This is the top of the
+ICE-lite, consent freshness, restart), `CandidateGatherer`, mDNS candidates
+(an expired Internet-Draft; see `mdns.hpp`), and RFC 8839 SDP
+candidate-attribute strings. This is the top of the
 dependency stack: it composes `byoio::stun` (connectivity checks are plain
 STUN Binding messages) and `byoio::turn` (relay candidates, via
 `CandidateGatherer`) rather than reimplementing either.
@@ -25,7 +26,7 @@ STUN Binding messages) and `byoio::turn` (relay candidates, via
 | `detail/agent_consent.hpp` | Definitions of `IceAgent`'s consent freshness (RFC 7675) |
 | `detail/agent_server_checks.hpp` | Definitions of `IceAgent`'s server side: inbound checks (§7.3) |
 | `gather.hpp` | `CandidateGatherer`: host/srflx/relay candidate gathering, decoupled from `IceAgent` |
-| `mdns.hpp` | RFC 8828 `MdnsRegistrar`/`MdnsResolver` adapter concepts + `generate_mdns_name(const CP&)` (and a seedable `RNG&` overload for tests) |
+| `mdns.hpp` | mDNS candidate obfuscation (an expired Internet-Draft, `draft-ietf-mmusic-mdns-ice-candidates-03`; RFC 8828 is often cited for it but defines no mechanism): `MdnsRegistrar`/`MdnsResolver` adapter concepts + `generate_mdns_name(const CP&)` (and a seedable `RNG&` overload for tests) |
 | `sdp_candidate.hpp` | RFC 8839 §5.1 `a=candidate:...` string parse/format |
 
 `detail/` holds the definitions of `IceAgent`'s larger private members, one
@@ -223,7 +224,7 @@ server never blocks the others; a `TurnClient` allocation is kept alive
 since the relay candidate stays usable only while the allocation lives.
 When `GatherConfig::mdns` is set, each host candidate is assigned a random
 `<uuid>.local` name (`mdns.hpp`) and a `RegisterMdnsName` request is
-emitted for the adapter to publish it (RFC 8828).
+emitted for the adapter to publish it (mDNS candidates draft §3.1.1).
 
 **Relay candidates require a relay-aware adapter.** Their base equals the
 relayed address, so they survive checklist pruning independently of host pairs.

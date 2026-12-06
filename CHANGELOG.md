@@ -32,7 +32,16 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **mDNS candidates were cited to the wrong document.** RFC 8828 ("WebRTC IP
+  Address Handling Requirements") says of itself that no mechanism for hiding
+  host addresses was defined when it was written; the mechanism this library
+  implements is the Internet-Draft `draft-ietf-mmusic-mdns-ice-candidates-03`,
+  which expired in June 2022 without becoming an RFC. The 31 places that cited
+  RFC 8828 for it (README, `docs/conformance.md`, the module READMEs, the
+  `byoio/ice` headers, the tests and `tools/rfcs/manifest.json`) now name the
+  draft. Documentation only.
 
 ## [0.16.1] — 2026-12-06
 

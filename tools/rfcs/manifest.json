@@ -4,7 +4,7 @@
   { "number": 8656, "note": "TURN (obsoletes 5766) -- primary spec for include/byoio/turn" },
   { "number": 8838, "note": "Trickle ICE" },
   { "number": 8839, "note": "SDP candidate-attribute (RFC 8839 section 5.1); include/byoio/ice/sdp_candidate.hpp" },
-  { "number": 8828, "note": "ICE mDNS candidate obfuscation; include/byoio/ice/mdns.hpp" },
+  { "number": 8828, "note": "WebRTC IP Address Handling Requirements -- motivates hiding host addresses but defines NO mDNS mechanism (its principle 3 says none was defined). The mDNS candidate mechanism is the expired Internet-Draft draft-ietf-mmusic-mdns-ice-candidates-03, kept as tools/rfcs/cache/draft-ietf-mmusic-mdns-ice-candidates-03.txt (a draft cannot be fetched by number); include/byoio/ice/mdns.hpp" },
   { "number": 7675, "note": "STUN Usage for Consent Freshness" },
   { "number": 7064, "note": "STUN URI scheme (stun:/stuns:, default ports)" },
   { "number": 7983, "note": "STUN/DTLS/SRTP/ZRTP/ChannelData multiplexing byte-classification" },

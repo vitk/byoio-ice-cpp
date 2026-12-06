@@ -1,13 +1,20 @@
-// byoio::ice — RFC 8828 mDNS-obfuscated host candidates: adapter concepts +
-// name generation.
+// byoio::ice — mDNS-obfuscated host candidates: adapter concepts + name
+// generation, per the mDNS candidates draft (see below).
 //
 // Real host addresses can leak sensitive information (e.g. a VPN's private
 // address, or simply an extra fingerprinting vector) when carried in
-// plaintext SDP. RFC 8828 lets an agent instead publish a random
-// "<name>.local" mDNS name for each host candidate; a receiver on the same
-// physical/virtual link that supports mDNS resolves it back to the real
-// address itself, while the signaling channel (and anyone relaying it)
-// never sees the literal IP.
+// plaintext SDP. RFC 8828 ("WebRTC IP Address Handling Requirements") asks
+// for a way to withhold them but does not give one: "there is no currently
+// defined mechanism", it says. In practice the mechanism is the
+// Internet-Draft draft-ietf-mmusic-mdns-ice-candidates-03, "Using Multicast
+// DNS to protect privacy when exposing ICE candidates" (December 2021). It
+// expired in June 2022 without becoming an RFC, and it is what Chromium
+// implements. Below, "the draft" is that document.
+//
+// The draft lets an agent publish a random "<uuid>.local" mDNS name for each
+// host candidate (§3.1.1); a receiver on the same physical/virtual link that
+// supports mDNS resolves it back to the real address itself (§3.2.1), while
+// the signaling channel (and anyone relaying it) never sees the literal IP.
 //
 // Publishing that name (registering "<name>.local -> real address" so
 // on-link peers can resolve it) and resolving one (the receiving side
@@ -66,12 +73,12 @@ concept MdnsResolver = requires(R& r, const std::string& name) {
     { r.resolve(name) } -> std::same_as<result<TransportAddress, Error>>;
 };
 
-// ---- Name generation (RFC 8828 §3.1) ----
+// ---- Name generation (the draft's §3.1.1, step 3) ----
 
 // Generates a random "<32 hex chars>.local" name using the supplied RNG.
 // This RNG overload exists so tests can seed it for reproducibility, and for
 // callers that already hold a suitable generator. For security-relevant use
-// prefer the CryptoProvider overload below: RFC 8828 obfuscation is only as
+// prefer the CryptoProvider overload below: the draft's obfuscation is only as
 // good as the name's unpredictability, and a seeded Mersenne Twister is
 // trivially recovered from its output.
 //
@@ -113,7 +120,7 @@ template <class CP>
     return out + ".local";
 }
 
-// True for a case-insensitive ".local" suffix (RFC 8828 candidate names).
+// True for a case-insensitive ".local" suffix (the draft's §3.2.1).
 [[nodiscard]] inline bool has_mdns_suffix(std::string_view host) noexcept {
     constexpr std::string_view kSuffix = ".local";
     if (host.size() <= kSuffix.size()) return false;

@@ -22,11 +22,11 @@
 //   * Only UDP candidates are represented (this library only gathers UDP);
 //     a non-UDP `transport` token is a parse error.
 //   * `connection-address` must be an IPv4 or IPv6 literal, or (opt-in via
-//     parse_candidate_attribute's `allow_mdns` parameter) an RFC 8828
-//     ".local" mDNS name -- returned unresolved in Candidate::mdns_name,
-//     with `address`/`base` left as a sentinel until the application
-//     resolves it (see mdns.hpp). Any other FQDN is rejected as
-//     unsupported.
+//     parse_candidate_attribute's `allow_mdns` parameter) a ".local" mDNS
+//     name, as defined by the mDNS candidates draft's §3.2.1 -- returned
+//     unresolved in Candidate::mdns_name, with `address`/`base` left as a
+//     sentinel until the application resolves it (see mdns.hpp). Any other
+//     FQDN is rejected as unsupported.
 //   * The IPv6 literal parser supports "::" compression but not an embedded
 //     IPv4 tail (e.g. "::ffff:192.0.2.1") -- rare in practice for candidates.
 //   * Unknown extension attributes (anything after `raddr`/`rport`) are
@@ -201,7 +201,8 @@ template <class T>
 }
 
 // The result of parsing a connection-address when mDNS names are allowed:
-// either a literal address, or an unresolved ".local" name (RFC 8828).
+// either a literal address, or an unresolved ".local" name (mDNS candidates
+// draft §3.2.1).
 // Exactly one of the two is set.
 struct ParsedConnectionAddress {
     std::optional<TransportAddress> address;
@@ -268,13 +269,13 @@ struct ParsedConnectionAddress {
 // bare attribute value ("candidate:...") or a full SDP attribute line
 // ("a=candidate:..."). Returns an error on a malformed attribute, an
 // unsupported transport (non-UDP), an unsupported candidate type, or a
-// non-literal, non-mDNS address. When `allow_mdns` is set (RFC 8828), a
-// ".local" connection-address or raddr is accepted and returned unresolved:
-// the candidate's `address`/`base` (or `related_address`) are left as a
-// default-constructed sentinel and the name is stashed in
-// Candidate::mdns_name (for the primary address only -- see the file
-// comment); the application must resolve it via an MdnsResolver before
-// handing the candidate to IceAgent::add_remote_candidate().
+// non-literal, non-mDNS address. When `allow_mdns` is set (mDNS candidates
+// draft §3.2.1), a ".local" connection-address or raddr is accepted and
+// returned unresolved: the candidate's `address`/`base` (or
+// `related_address`) are left as a default-constructed sentinel and the name
+// is stashed in Candidate::mdns_name (for the primary address only -- see
+// the file comment); the application must resolve it via an MdnsResolver
+// before handing the candidate to IceAgent::add_remote_candidate().
 [[nodiscard]] inline result<Candidate, Error> parse_candidate_attribute(std::string_view s,
                                                                         bool allow_mdns = false) {
     if (s.size() >= 2 && s[0] == 'a' && s[1] == '=') s.remove_prefix(2);
@@ -345,8 +346,9 @@ struct ParsedConnectionAddress {
         c.base =
             *addr.value().address;  // wire format carries no base; harmless for remote candidates
     } else {
-        // RFC 8828: unresolved mDNS name; address/base stay a sentinel until
-        // the application resolves it (see mdns.hpp / the file comment).
+        // mDNS candidates draft §3.2.1: unresolved mDNS name; address/base
+        // stay a sentinel until the application resolves it (see mdns.hpp /
+        // the file comment).
         c.mdns_name = addr.value().mdns_name;
     }
     c.component = static_cast<std::uint16_t>(component.value());
@@ -361,10 +363,10 @@ struct ParsedConnectionAddress {
 }
 
 // Format a Candidate as an SDP "candidate" attribute value (no "a=" prefix).
-// RFC 8828: when `c.mdns_name` is set, that name is written in place of the
-// literal connection-address (the port is still the real port -- only the
-// host is obfuscated); `related_address`, if present, is always written
-// literally.
+// mDNS candidates draft §3.1.2.4: when `c.mdns_name` is set, that name is
+// written in place of the literal connection-address (the port is still the
+// real port -- only the host is obfuscated); `related_address`, if present,
+// is always written literally.
 [[nodiscard]] inline std::string format_candidate_attribute(const Candidate& c) {
     const std::string connection_address =
         c.mdns_name ? *c.mdns_name : detail::format_connection_address(c.address);

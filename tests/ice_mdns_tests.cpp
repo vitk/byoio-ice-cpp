@@ -10,7 +10,7 @@
 
 using namespace byoio::ice;
 
-TEST_SUITE("mDNS name generation (RFC 8828 §3.1)") {
+TEST_SUITE("mDNS name generation (mDNS candidates draft §3.1.1)") {
     TEST_CASE("generated names end in '.local' and are 32 hex chars + suffix") {
         std::mt19937_64 rng{42};
         auto name = generate_mdns_name(rng);

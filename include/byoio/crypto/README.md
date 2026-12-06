@@ -82,7 +82,7 @@ randomness the protocols rely on:
 | --- | --- | --- |
 | STUN/TURN transaction IDs | `stun::random_txn_id(crypto)` | 12 bytes (RFC 8489 §5) |
 | ICE tiebreaker | `IceAgent` (constructor, role conflict) | 8 bytes, masked to [0, 2^63-1] (RFC 8445 §16.1) |
-| mDNS obfuscation names | `ice::generate_mdns_name(crypto)` | 16 bytes as hex (RFC 8828 §3.1) |
+| mDNS obfuscation names | `ice::generate_mdns_name(crypto)` | 16 bytes as hex (mDNS candidates draft §3.1.1) |
 | Server nonce secret and salt | `stun::ServerNonces` | 24 + 12 bytes |
 
 There is deliberately **no provider-free way to draw these**: the old
