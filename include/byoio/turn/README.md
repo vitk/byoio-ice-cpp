@@ -206,3 +206,12 @@ idle, reusable state. `alternate_server()` reports the advertised destination;
 the adapter must choose/create the client and transport for that server. Automatic
 redirect following remains outside the core. A rejected Delete preserves the
 existing allocation rather than leaving the client in the deleting state.
+
+`TurnClient` builds a request before it arms a transaction. One that cannot
+be encoded, or has no room left for MESSAGE-INTEGRITY because the challenged
+realm is tens of bytes short of 64 KiB, fails its `handle_write` and leaves
+nothing pending. A challenge too large to re-issue under ends its
+transaction with an `Error` (or `PermissionError`) event and is not adopted:
+the client keeps the credentials it had. A refresh that a timer fired and
+could not be built is reported the same way and retried, like one that timed
+out.

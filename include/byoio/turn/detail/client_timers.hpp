@@ -80,11 +80,17 @@ inline void TurnClient<CP>::fire_timers(TimePoint now) {
         } else
             ++it;
     }
+    // Each start below arms nothing when it fails (see build_request()), so
+    // the failure is the request's to report: the timer that fired it has
+    // been consumed, and dropping the result left the resource unmaintained
+    // with nothing said.
     if (alloc_refresh_at_ && now >= *alloc_refresh_at_ && state_ == State::Allocated) {
         alloc_refresh_at_.reset();
         TurnClientCmd cmd{};
         cmd.kind = TurnClientCmd::Kind::Refresh;
-        (void)start_refresh(cmd);
+        if (auto r = start_refresh(cmd); !r) {
+            maintenance_not_started(std::move(r).error(), kMethodRefresh, {}, 0, now);
+        }
     }
     for (auto& [peer, p] : permissions_) {
         if (p.refresh_at && now >= p.refresh_at) {
@@ -92,7 +98,10 @@ inline void TurnClient<CP>::fire_timers(TimePoint now) {
             TurnClientCmd cmd{};
             cmd.kind = TurnClientCmd::Kind::CreatePermission;
             cmd.peer = peer;
-            (void)start_create_permission(cmd);
+            if (auto r = start_create_permission(cmd); !r) {
+                maintenance_not_started(std::move(r).error(), kMethodCreatePermission, peer, 0,
+                                        now);
+            }
         }
     }
     for (auto& [ch, c] : channels_) {
@@ -102,9 +111,41 @@ inline void TurnClient<CP>::fire_timers(TimePoint now) {
             cmd.kind = TurnClientCmd::Kind::ChannelBind;
             cmd.channel = ch;
             cmd.peer = c.peer;
-            (void)start_channel_bind(cmd);
+            if (auto r = start_channel_bind(cmd); !r) {
+                maintenance_not_started(std::move(r).error(), kMethodChannelBind, c.peer, ch, now);
+            }
         }
     }
+}
+
+template <class CP>
+inline void TurnClient<CP>::maintenance_not_started(Error error, std::uint16_t method,
+                                                    TransportAddress peer, std::uint16_t channel,
+                                                    TimePoint now) {
+    // Same recovery as for a request that was sent and gave up
+    // (drop_given_up()): arm the next attempt inside the resource's
+    // remaining lifetime.
+    if (method == kMethodRefresh && state_ == State::Allocated && alloc_expiry_at_) {
+        alloc_refresh_at_ = maintenance_retry_at(now, *alloc_expiry_at_);
+    } else if (method == kMethodCreatePermission) {
+        if (auto pit = permissions_.find(permission_key(peer));
+            pit != permissions_.end() && pit->second.expiry_at) {
+            pit->second.refresh_at = maintenance_retry_at(now, *pit->second.expiry_at);
+        }
+    } else if (method == kMethodChannelBind) {
+        if (auto cit = channels_.find(channel); cit != channels_.end() && cit->second.expiry_at) {
+            cit->second.refresh_at = maintenance_retry_at(now, *cit->second.expiry_at);
+        }
+    }
+    emit(TurnClientEvent{method == kMethodCreatePermission ? TurnClientEvent::Kind::PermissionError
+                                                           : TurnClientEvent::Kind::Error,
+                         {},
+                         {},
+                         0,
+                         peer,
+                         channel,
+                         {},
+                         std::move(error)});
 }
 
 template <class CP>

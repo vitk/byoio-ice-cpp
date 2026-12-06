@@ -35,9 +35,14 @@ inline result<void, Error> TurnClient<CP>::start_allocate(const TurnClientCmd& c
         m.attrs.push_back(
             {kAttrReservationToken, TurnAttrValue{ReservationToken{*cmd.reservation_token}}});
     }
+    // Built before anything is armed: a request that cannot be encoded or
+    // signed leaves the client idle, with no transaction to answer.
+    auto built = build_request(m, creds_);
+    if (!built) return built.error();
     auto& p = arm_pending(m.txn_id, kMethodAllocate, {}, 0, cmd);
     state_ = State::Allocating;
-    return send_request(p, m);
+    send_request(p, std::move(built).value());
+    return {};
 }
 
 template <class CP>
@@ -51,8 +56,11 @@ inline result<void, Error> TurnClient<CP>::start_refresh(const TurnClientCmd& cm
     if (cmd.lifetime) {
         m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{*cmd.lifetime}}});
     }
+    auto built = build_request(m, creds_);
+    if (!built) return built.error();
     auto& p = arm_pending(m.txn_id, kMethodRefresh, {}, 0, cmd);
-    return send_request(p, m);
+    send_request(p, std::move(built).value());
+    return {};
 }
 
 template <class CP>
@@ -69,6 +77,9 @@ inline result<void, Error> TurnClient<CP>::start_delete() {
     TurnClientCmd cmd{};  // for arm_pending bookkeeping
     cmd.kind = TurnClientCmd::Kind::Refresh;
     cmd.lifetime = 0;
+    // Built first: nothing below is done for a Delete that cannot be sent.
+    auto built = build_request(m, creds_);
+    if (!built) return built.error();
     auto& p = arm_pending(m.txn_id, kMethodRefresh, {}, 0, cmd);
     state_ = State::Deleting;
     // Deletion intent latches maintenance suspension (see the member
@@ -89,7 +100,8 @@ inline result<void, Error> TurnClient<CP>::start_delete() {
     alloc_refresh_at_.reset();
     for (auto& [peer, perm] : permissions_) perm.refresh_at.reset();
     for (auto& [ch, c] : channels_) c.refresh_at.reset();
-    return send_request(p, m);
+    send_request(p, std::move(built).value());
+    return {};
 }
 
 template <class CP>
@@ -101,8 +113,11 @@ inline result<void, Error> TurnClient<CP>::start_create_permission(const TurnCli
     m.method = kMethodCreatePermission;
     m.txn_id = byoio::stun::random_txn_id(crypto_provider_);
     m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{cmd.peer}}});
+    auto built = build_request(m, creds_);
+    if (!built) return built.error();
     auto& p = arm_pending(m.txn_id, kMethodCreatePermission, cmd.peer, 0, cmd);
-    return send_request(p, m);
+    send_request(p, std::move(built).value());
+    return {};
 }
 
 template <class CP>
@@ -131,8 +146,11 @@ inline result<void, Error> TurnClient<CP>::start_channel_bind(const TurnClientCm
     m.txn_id = byoio::stun::random_txn_id(crypto_provider_);
     m.attrs.push_back({kAttrChannelNumber, TurnAttrValue{ChannelNumber{cmd.channel}}});
     m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{cmd.peer}}});
+    auto built = build_request(m, creds_);
+    if (!built) return built.error();
     auto& p = arm_pending(m.txn_id, kMethodChannelBind, cmd.peer, cmd.channel, cmd);
-    return send_request(p, m);
+    send_request(p, std::move(built).value());
+    return {};
 }
 
 template <class CP>

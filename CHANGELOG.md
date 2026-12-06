@@ -89,7 +89,23 @@ people reading the history -- not a compatibility promise.
   without the fingerprint the client asked for) and was cached as the
   answer, while `handle_read` reported success. The errors are now
   returned and nothing is sent or cached. Needs a realm within about 30
-  bytes of 65 KiB, so it is rare; the `STUN` server already did this.
+  bytes of 65 KiB, so it is rare; the STUN server already behaved this way.
+- **A server with a very large realm could leave `TurnClient` stuck.** A
+  request is signed with the realm the server last challenged with, and
+  one tens of bytes short of 64 KiB leaves no room for MESSAGE-INTEGRITY
+  on some requests. The client returned that failure but did not undo
+  what it had started. A first 401 too large to re-issue under left it in
+  `Allocating` for good, refusing every later Allocate with no transaction
+  and no event; a request the application made left an unarmed transaction
+  behind; and a refresh fired by a timer was dropped without a word, so
+  the permission or binding quietly expired. Requests are now built before
+  anything is armed. Behavior change: a challenge that cannot be re-issued
+  under ends its transaction with an `Error` event instead of returning an
+  error from `handle_read`, as every other transaction that ends on the
+  response path is reported, and its credentials are not adopted. A
+  timer-fired refresh that cannot be built is reported the same way and
+  retried. Found while fixing the `TurnServerAgent` item; not in the
+  review.
 
 ## [0.16.1] — 2026-12-06
 

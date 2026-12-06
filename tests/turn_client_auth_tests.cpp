@@ -1,6 +1,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -349,5 +350,159 @@ TEST_SUITE("TurnClient sans-IO: SHA256 HMAC uses the MD5-derived key (no negotia
 
         CHECK(!tc.poll_event().has_value());
         CHECK(!tc.allocated());
+    }
+}
+
+// ---- Requests that cannot be built ------------------------------------------
+//
+// A signed request carries the realm the server last challenged with. A large
+// enough realm leaves no room for MESSAGE-INTEGRITY on some requests while
+// others still fit. The client used to handle that failure only by returning
+// it: a challenge too large to re-issue under left it in Allocating with no
+// transaction and no event, a request the application made left an unarmed
+// transaction behind, and one a timer fired was dropped without a word, so
+// the binding quietly stopped being refreshed.
+TEST_SUITE("TurnClient sans-IO: a request that cannot be built") {
+    const TransportAddress peer = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
+    constexpr std::uint16_t channel = 0x4000;
+    constexpr std::size_t large_realm_size = 65470;
+    const auto signed_message_limit =
+        std::optional<std::string>{"security attribute would exceed message length"};
+
+    // A Refresh success granting `lifetime` seconds, signed as the client
+    // requires for a response to a signed request.
+    Bytes make_refresh_success(TxnId txn, std::uint32_t lifetime) {
+        TurnMessage m;
+        m.method = kMethodRefresh;
+        m.cls = MsgClass::Success;
+        m.txn_id = txn;
+        m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{lifetime}}});
+        return sign(unwrap(byoio::turn::encode(m)));
+    }
+
+    // Leaves the client allocated with `channel` bound and signing with a
+    // 65,470-byte realm, with the clock at 60 s. The allocation's refresh is
+    // answered with a 401 carrying that realm. It fits the re-issued Refresh
+    // (48 bytes besides the realm) but not a ChannelBind (68 bytes): a signed
+    // message must stay within 65531 bytes. The binding's own refresh falls
+    // due at 540 s and the allocation's next one at 600 s.
+    void adopt_large_realm(Harness & h) {
+        const std::string large(large_realm_size, 'r');
+        allocate_ok(h, 120);
+        bind_for_expiry(h, peer, channel);
+
+        h.advance(std::chrono::seconds(60));
+        const auto refresh = h.drain_one();
+        h.deliver(make_error(txn_of(to_span(refresh.bytes)), kMethodRefresh, 401, "Unauthenticated",
+                             large, "nonce-9"));
+        const auto reissued = h.drain_one();
+        const auto decoded = byoio::turn::decode(to_span(reissued.bytes));
+        REQUIRE(decoded.has_value());
+        CHECK(text_attr_of(decoded.value(), kAttrRealm) == std::optional<std::string>{large});
+        h.deliver(make_refresh_success(txn_of(to_span(reissued.bytes)), 600));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        REQUIRE(ev->kind == TurnClientEvent::Kind::AllocationRefreshed);
+    }
+
+    TEST_CASE(
+        "A first challenge too large to re-issue under ends the Allocate and leaves the client "
+        "idle") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        const auto txn = txn_of(to_span(h.drain_one().bytes));
+        // 65,490 bytes: the 401 itself still encodes, the signed re-issue has
+        // no room left.
+        h.deliver(make_error(txn, kMethodAllocate, 401, "Unauthenticated", std::string(65490, 'r'),
+                             "nonce-1"));
+
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::Error);
+        CHECK(ev->error.message == signed_message_limit);
+        CHECK(h.poll_event() == std::nullopt);
+
+        // Idle again, and the challenge's credentials were not adopted: the
+        // next Allocate goes out unsigned and completes the usual dance.
+        REQUIRE(h.tc.handle_write(make_cmd(TurnClientCmd::Kind::Allocate)).has_value());
+        const auto again = h.drain_one();
+        const auto again_decoded = byoio::turn::decode(to_span(again.bytes));
+        REQUIRE(again_decoded.has_value());
+        CHECK_FALSE(has_attr(again_decoded.value(), kAttrMessageIntegrity));
+        h.deliver(make_error(txn_of(to_span(again.bytes)), kMethodAllocate, 401, "Unauthenticated",
+                             "example.org", "nonce123"));
+        const auto reissued = byoio::turn::decode(to_span(h.drain_one().bytes));
+        REQUIRE(reissued.has_value());
+        CHECK(text_attr_of(reissued.value(), kAttrRealm) ==
+              std::optional<std::string>{"example.org"});
+    }
+
+    TEST_CASE(
+        "A request the application makes that cannot be signed leaves no transaction behind") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        adopt_large_realm(h);
+        auto r = h.tc.handle_write(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, 0x4001));
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().message == signed_message_limit);
+        CHECK(h.tc.poll_write() == std::nullopt);
+
+        // ConnectionFailed reports one event per pending transaction, carrying
+        // its peer and channel; with none it reports a single unattributed one.
+        REQUIRE(h.tc.handle_event(TurnClientSignal{TurnClientSignal::Kind::ConnectionFailed})
+                    .has_value());
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::Error);
+        CHECK(ev->channel == 0);
+        CHECK(ev->peer == TransportAddress{});
+        CHECK(h.poll_event() == std::nullopt);
+    }
+
+    TEST_CASE("A refresh a timer fires that cannot be signed is reported and retried") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        adopt_large_realm(h);
+
+        // Events of one tick, 60 s -> 540 s, when the binding's refresh falls
+        // due. The permission the binding installed (300 s) expires on the
+        // way; that is unrelated to what is being checked.
+        const auto tick = [&](Duration d) {
+            std::vector<TurnClientEvent> events;
+            h.advance(d);
+            while (auto ev = h.poll_event()) events.push_back(std::move(*ev));
+            return events;
+        };
+        // The report about the binding's own refresh, if there is one.
+        const auto report_about = [](const std::vector<TurnClientEvent>& events) {
+            const TurnClientEvent* found = nullptr;
+            for (const auto& ev : events) {
+                // The binding lives to 600 s: nothing may have expired it yet.
+                CHECK(ev.kind != TurnClientEvent::Kind::ChannelExpired);
+                if (ev.kind == TurnClientEvent::Kind::Error && ev.channel == channel) {
+                    found = &ev;
+                }
+            }
+            return found;
+        };
+
+        const auto first = tick(std::chrono::seconds(480));
+        const auto* report = report_about(first);
+        REQUIRE(report != nullptr);
+        CHECK(report->error.message == signed_message_limit);
+        CHECK(h.tc.poll_write() == std::nullopt);
+
+        // The one-shot timer was consumed to start the request, so a retry is
+        // armed (bounded by the binding's lifetime, as for a timed-out one).
+        // It fails the same way, and the application is told again.
+        const auto retry = h.tc.poll_timeout();
+        REQUIRE(retry.has_value());
+        CHECK(*retry < TimePoint{} + std::chrono::seconds(600));
+        const auto second = tick(*retry - test_now);
+        const auto* again = report_about(second);
+        REQUIRE(again != nullptr);
+        CHECK(again->error.message == signed_message_limit);
+        CHECK(h.tc.poll_write() == std::nullopt);
     }
 }

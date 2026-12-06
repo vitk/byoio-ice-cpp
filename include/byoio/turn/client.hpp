@@ -530,37 +530,58 @@ private:
         return pending_[id];
     }
 
-    // Encode a TURN request and enqueue it.  Before the 401 challenge (nonce
-    // empty) the request carries no auth attrs.  After the challenge, add
+    // A request as it goes on the wire. Before the 401 challenge (nonce
+    // empty) the request carries no auth attrs. After the challenge, add
     // USERNAME/REALM/NONCE + MESSAGE-INTEGRITY (RFC 8489 §9.2).
-    result<void, Error> send_request(Pending& p, const TurnMessage& msg) {
+    struct BuiltRequest {
+        Bytes encoded;
+        Bytes request_key;       // the key MESSAGE-INTEGRITY was computed with
+        std::string auth_realm;  // the realm it was signed with, if any
+        bool signed_request = false;
+    };
+
+    // Encode (and, past the challenge, sign) a request under `creds`.
+    // Building can fail: a message with no room left for MESSAGE-INTEGRITY.
+    // So it is done before anything is armed, and a failure leaves the
+    // client as it was. The credentials are a parameter so that a re-issue
+    // can be built under a challenge before the challenge is adopted.
+    result<BuiltRequest, Error> build_request(const TurnMessage& msg,
+                                              const Credentials& creds) const {
         TurnMessage m = msg;
-        if (!creds_.nonce.empty()) {
-            replace_text_attr(m, kAttrUsername, creds_.username);
-            replace_text_attr(m, kAttrRealm, creds_.realm);
-            replace_text_attr(m, kAttrNonce, creds_.nonce);
+        if (!creds.nonce.empty()) {
+            replace_text_attr(m, kAttrUsername, creds.username);
+            replace_text_attr(m, kAttrRealm, creds.realm);
+            replace_text_attr(m, kAttrNonce, creds.nonce);
         }
         auto encoded_r = byoio::turn::encode(m);
         if (!encoded_r) return encoded_r.error();
-        Bytes encoded = std::move(encoded_r.value());
-        if (!creds_.nonce.empty()) {
-            p.request_key = current_key();
-            if (auto r = add_message_integrity(encoded, to_span(p.request_key), crypto_provider_);
+        BuiltRequest built;
+        built.encoded = std::move(encoded_r.value());
+        if (!creds.nonce.empty()) {
+            built.request_key = current_key(creds);
+            if (auto r = add_message_integrity(built.encoded, to_span(built.request_key),
+                                               crypto_provider_);
                 !r)
                 return r.error();
+            built.signed_request = true;
+            built.auth_realm = creds.realm;
         }
-        p.encoded = encoded;
-        p.signed_request = !creds_.nonce.empty();
-        p.auth_realm = p.signed_request ? creds_.realm : "";
-        if (!p.signed_request) p.request_key.clear();
+        return built;
+    }
+
+    // Arm a request that build_request() made and queue it. Cannot fail.
+    void send_request(Pending& p, BuiltRequest built) {
+        p.request_key = std::move(built.request_key);
+        p.encoded = std::move(built.encoded);
+        p.signed_request = built.signed_request;
+        p.auth_realm = std::move(built.auth_realm);
         p.retx.arm(now());
-        enqueue_outbound(encoded);
-        return {};
+        enqueue_outbound(p.encoded);
     }
 
     // Current HMAC key: long-term ha1 (MD5 by default; SHA-256 when the server negotiates it).
-    [[nodiscard]] Bytes current_key() const {
-        return byoio::stun::long_term_key_md5(creds_.username, creds_.realm, creds_.password,
+    [[nodiscard]] Bytes current_key(const Credentials& creds) const {
+        return byoio::stun::long_term_key_md5(creds.username, creds.realm, creds.password,
                                               crypto_provider_);
     }
 
@@ -615,9 +636,11 @@ private:
     result<void, Error> handle_challenge(Pending& p, const TurnMessage& msg, std::uint16_t code);
 
     // Re-issue the original request with a fresh transaction id and the new nonce.
-    result<void, Error> reissue(Pending& p);
+    // Re-issue `p` under the realm and nonce of a challenge. The challenge's
+    // credentials are adopted only if the request can be built under them.
+    result<void, Error> reissue(Pending& p, std::string realm, std::string nonce);
 
-    void replace_text_attr(TurnMessage& m, std::uint16_t type, std::string_view s);
+    static void replace_text_attr(TurnMessage& m, std::uint16_t type, std::string_view s);
 
     // 300 Try Alternate: surface the alternate server and terminate the transaction.
     result<void, Error> handle_300(Pending& p, const TurnMessage& msg);
@@ -668,6 +691,17 @@ private:
     [[nodiscard]] TimePoint maintenance_retry_at(TimePoint now, TimePoint expiry) const;
 
     void drop_given_up();
+
+    // A maintenance request whose timer fired could not be built. The
+    // one-shot timer was consumed to start it, so -- as for one that timed
+    // out -- a retry is armed, bounded by the resource's remaining lifetime,
+    // and the application is told.
+    void maintenance_not_started(Error error, std::uint16_t method, TransportAddress peer,
+                                 std::uint16_t channel, TimePoint now);
+
+    // The re-issue for a challenge could not be built. The transaction ends
+    // here: the state it held is recovered and the application is told.
+    void fail_reissue(Pending& p, Error error);
 
     // ---- crypto backend (injectable; default-constructed) ----
     CP crypto_provider_{};

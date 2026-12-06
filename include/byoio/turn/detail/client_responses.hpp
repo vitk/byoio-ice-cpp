@@ -346,20 +346,22 @@ inline result<void, Error> TurnClient<CP>::handle_challenge(Pending& p, const Tu
         emit(std::move(event));
         return {};
     }
-    ++p.auth_rounds;
-    p.auth_realm = realm;
-    creds_.realm = std::move(realm);
-    creds_.nonce = std::move(nonce);
-    return reissue(p);
+    // The challenge's credentials are adopted by reissue(), and only if the
+    // request can be built under them.
+    return reissue(p, std::move(realm), std::move(nonce));
 }
 
 template <class CP>
-inline result<void, Error> TurnClient<CP>::reissue(Pending& p) {
+inline result<void, Error> TurnClient<CP>::reissue(Pending& p, std::string realm,
+                                                   std::string nonce) {
     auto old_txn = p.txn_id;
     auto new_id = byoio::stun::random_txn_id(crypto_provider_);
     // Re-decode the original request, patch txn id + USERNAME/NONCE/REALM, re-encode.
     auto decoded = byoio::turn::decode(to_span(p.encoded));
-    if (!decoded) return decoded.error();
+    if (!decoded) {
+        fail_reissue(p, decoded.error());
+        return {};
+    }
     auto& m = decoded.value();
     m.txn_id = new_id;
     // Strip any existing MESSAGE-INTEGRITY from the decoded message (it was
@@ -367,26 +369,54 @@ inline result<void, Error> TurnClient<CP>::reissue(Pending& p) {
     m.attrs.erase(std::remove_if(m.attrs.begin(), m.attrs.end(),
                                  [](const TurnAttr& a) { return a.type == kAttrMessageIntegrity; }),
                   m.attrs.end());
-    // Add/replace USERNAME, REALM, NONCE.  Per RFC 5389 §15.4 the USERNAME
-    // is the bare username (e.g. "alice"), not "alice:realm" — the realm is
-    // carried separately in REALM.
-    replace_text_attr(m, kAttrUsername, creds_.username);
-    replace_text_attr(m, kAttrRealm, creds_.realm);
-    replace_text_attr(m, kAttrNonce, creds_.nonce);
+    // Built before anything about the transaction changes. A challenge can be
+    // too large to re-issue under: a REALM long enough that the request has
+    // no room left for MESSAGE-INTEGRITY. The transaction then ends, and the
+    // client keeps the credentials it had -- ones that cannot be signed
+    // with must not be adopted. (build_request() adds or replaces USERNAME,
+    // REALM and NONCE; per RFC 5389 §15.4 the USERNAME is the bare username
+    // (e.g. "alice"), not "alice:realm" -- the realm travels in REALM.)
+    Credentials next = creds_;
+    next.realm = std::move(realm);
+    next.nonce = std::move(nonce);
+    auto built = build_request(m, next);
+    if (!built) {
+        fail_reissue(p, built.error());
+        return {};
+    }
+    ++p.auth_rounds;
+    creds_ = std::move(next);
     p.txn_id = new_id;
-    auto encoded_r = byoio::turn::encode(m);
-    if (!encoded_r) return encoded_r.error();
-    Bytes encoded = std::move(encoded_r.value());
-    p.request_key = current_key();
-    if (auto r = add_message_integrity(encoded, to_span(p.request_key), crypto_provider_); !r)
-        return r.error();
-    p.encoded = encoded;
+    p.request_key = std::move(built.value().request_key);
+    p.encoded = std::move(built.value().encoded);
     p.signed_request = true;  // reissue() always runs post-challenge, with a nonce in hand
+    p.auth_realm = std::move(built.value().auth_realm);
     p.retx.arm(now());
     pending_[new_id] = std::move(p);
     pending_.erase(old_txn);
-    enqueue_outbound(encoded);
+    enqueue_outbound(pending_[new_id].encoded);
     return {};
+}
+
+template <class CP>
+inline void TurnClient<CP>::fail_reissue(Pending& p, Error error) {
+    // Reported the way a transaction that ends on the response path always
+    // is: as an event, after the state it held is recovered. Copy what the
+    // recovery needs before the caller erases the node `p` lives in.
+    const auto method = p.method;
+    const auto lifetime = p.lifetime;
+    const auto peer = p.peer;
+    const auto channel = p.channel;
+    terminal_recover(method, lifetime);
+    emit(TurnClientEvent{method == kMethodCreatePermission ? TurnClientEvent::Kind::PermissionError
+                                                           : TurnClientEvent::Kind::Error,
+                         {},
+                         {},
+                         0,
+                         peer,
+                         channel,
+                         {},
+                         std::move(error)});
 }
 
 template <class CP>
