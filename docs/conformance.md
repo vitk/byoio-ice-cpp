@@ -118,7 +118,7 @@ unit/integration tests; gaps are noted explicitly.
 | ICE-lite mode: `lite` forces the Controlled role regardless of the configured default; host-only candidates, no generated checks (§2.5), accepted USE-CANDIDATE constructs the valid nominated pair directly (§7.3.2). Requires `IceAgentConfig::lite` | §2.5/§6.2/§7.3.2 | covered | M10 |
 | ICE-lite: reply 487 instead of switching to Controlling on a role-conflict instruction | §6.2 (defensive) | covered | M10 |
 | Both-lite: each side selects from the candidate exchange at Start and concludes with no STUN exchanged. `peer_is_lite` must be set on BOTH peers. With one pair per component both roles complete (the selection is identical; nothing to reconcile). Trickle is rejected (candidates after Start would never re-select). Multi-pair completion is partial: only the Controlling side self-selects -- §8.2's updated candidate exchange to the Controlled side is not implemented | §6.2/§8.2 | partial | — |
-| ICE restart (fresh ufrag/pwd, full state reset) | §9 | covered via `restart_ice()`, opt-in call; simplified vs. the RFC's "run old and new checklists side by side" model -- the caller keeps using the last known selected pair until a new one is nominated | M10 |
+| ICE restart (fresh ufrag/pwd, full state reset) | §9/§12.1 | covered via `restart_ice()`, opt-in call: checklist, candidates and consent are reset; role and tiebreaker are kept, as §9 leaves them. While the new checklist runs, §12.1 keeps the previous selected pair in service; `IceAgent` forgets that pair with everything else, so the caller keeps sending on the last `Nominated` pair until a new one is nominated | M10 |
 | mDNS-obfuscated host candidates | `draft-ietf-mmusic-mdns-ice-candidates-03` (an Internet-Draft that expired without becoming an RFC; RFC 8828 is often cited for this and defines no mechanism) | covered: `CandidateGatherer`'s `mdns` opt-in assigns a random `<uuid>.local` name (a version 4 UUID string, §3.1.1 step 3) per host candidate and emits a `RegisterMdnsName` request for the adapter; `parse_candidate_attribute()`'s `allow_mdns` parameter accepts an unresolved `.local` remote candidate (resolving it is the application's job, via an `MdnsResolver`) | M11c |
 | Candidate gathering: host (`InterfaceEnumerator`), server-reflexive (`StunClientTransaction`), relay (`TurnClient`) composed by a new `CandidateGatherer` | §5.1.1 (Full ICE) | covered: `CandidateGatherer` is decoupled from `IceAgent` -- the application drains `GatheredCandidate`s and feeds them into `add_local_candidate()`/`local_candidates_done()` itself, pairing naturally with a trickle-enabled agent | M11a/M11b |
 | Aggressive nomination | §8.1.1 (RFC 5245 legacy, not RFC 8445) | not applicable: RFC 8445 §8.1.1 explicitly deprecates this RFC 5245 behavior ("there is no longer a need for aggressive nomination") and requires a controlling agent to nominate at most one pair per component without an ICE restart; implementing it would mean deliberately adding non-conformant legacy behavior, so it's intentionally not implemented | — |
@@ -253,13 +253,17 @@ test case for the full derivation and a machine-checked demonstration.
   schedule-then-deliver hops each way) each side kept restarting the
   other's attempt before any response could land -- observed as a pair
   stuck `InProgress` for the entire test deadline.
-- `IceAgent` now retires the superseded transaction instead: retransmissions
-  cease, but the response is still accepted until the transaction times
-  out (§7.3.1.4's "retains the ability to accept its response"). A retired
-  success makes the pair valid, and a retired *nomination's* success
-  completes the nomination (the transaction's own USE-CANDIDATE flag
-  attributes it), so slow relay paths converge at the default 50ms `ta` --
-  the TURN-rescue test no longer needs its old 1s pacing workaround.
+- `IceAgent` now retires the superseded transaction instead. That is what
+  §7.3.1.4 says cancelling means: the agent "will not retransmit the
+  Binding requests associated with the connectivity-check transaction, will
+  not treat the lack of response to be a failure, but will wait the
+  duration of the transaction timeout for a response". So retransmissions
+  cease, a retired timeout fails nothing, and the response is still
+  accepted until the transaction times out. A retired success makes the
+  pair valid, and a retired *nomination's* success completes the nomination
+  (the transaction's own USE-CANDIDATE flag attributes it), so slow relay
+  paths converge at the default 50ms `ta` -- the TURN-rescue test no longer
+  needs its old 1s pacing workaround.
 
 ## Optional / out of scope
 

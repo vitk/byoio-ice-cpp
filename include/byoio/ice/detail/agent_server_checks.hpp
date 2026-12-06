@@ -46,11 +46,11 @@ inline result<void, Error> IceAgent<CP>::handle_inbound_request(const IceInbound
         nominate_all_components();
     }
 
-    // RFC 8445 §7.3.1.3 has a peer-reflexive remote candidate's priority
-    // taken "from the value of the PRIORITY attribute in the Binding
-    // request". A request without one, from a source that is not a remote
-    // candidate, would teach a candidate of priority 0: it is refused with
-    // 400 and nothing is learned. From a known remote candidate there is
+    // RFC 8445 §7.3.1.3: a peer-reflexive remote candidate's "priority is
+    // the value of the PRIORITY attribute in the Binding request". A
+    // request without one, from a source that is not a remote candidate,
+    // would teach a candidate of priority 0: it is refused with 400 and
+    // nothing is learned. From a known remote candidate there is
     // nothing to learn, and the request is simply answered. (§7.1.1 has the
     // sender include PRIORITY, so a compliant peer never sends this;
     // libwebrtc answers 400 here too.)

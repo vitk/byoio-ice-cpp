@@ -75,12 +75,11 @@ inline void IceAgent<CP>::drain_consent_transaction(std::uint16_t component) {
     }
     while (auto ev = it->second.poll_event()) {
         if (consent_lost_reported_.count(component) != 0) continue;
-        // RFC 7675 §5.2: "Consent for sending application data is
-        // immediately revoked by an authenticated STUN response with
-        // error code Forbidden (403)." Only validator-passed responses
-        // ever surface as Error events (unverifiable ones are discarded
-        // inside the transaction), so this 403 was authenticated; a
-        // spoofed one never gets here.
+        // RFC 7675 §5.2: consent "is immediately revoked" by "receipt of a
+        // valid and authenticated STUN response with error code Forbidden
+        // (403)". Only validator-passed responses ever surface as Error
+        // events (unverifiable ones are discarded inside the transaction),
+        // so this 403 was authenticated; a spoofed one never gets here.
         if (ev->kind == CheckEvent::Kind::Error && ev->error_code == 403) {
             consent_lost_reported_.insert(component);
             events_.push_back(IceAgentEvent{IceAgentEvent::Kind::ConsentLost, component, {}, {}});

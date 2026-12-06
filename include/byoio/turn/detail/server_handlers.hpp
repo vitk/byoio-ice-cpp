@@ -174,9 +174,9 @@ inline result<void, Error> TurnServerAgent<CP>::handle_allocate(const TurnMessag
         return send_error(req, src, kErrAddressFamilyNotSupported, "Address Family Not Supported");
     }
     // 486 Allocation Quota Reached. RFC 8656 §7.2 step 10: the server
-    // "SHOULD define this allocation quota ... based on the username used
-    // to authenticate the request and not on the client's transport
-    // address" -- one heavy (or hostile) user must not exhaust the quota
+    // "SHOULD define it based on the username used to authenticate the
+    // request and not on the client's transport address" -- one heavy
+    // (or hostile) user must not exhaust the quota
     // for everyone else. The username only counts when it was actually
     // authenticated: without a credential policy every allocation shares
     // one anonymous bucket (an unverified USERNAME attribute must not

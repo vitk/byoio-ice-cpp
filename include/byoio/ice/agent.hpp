@@ -497,8 +497,10 @@ private:
     result<void, Error> start();
 
     // RFC 8445 §9: reset everything about the current ICE generation under
-    // fresh credentials. See the file comment for what this deliberately
-    // does *not* do (keep the old and new checklists running side by side).
+    // fresh credentials, the role and tiebreaker excepted. The previous
+    // selected pair is forgotten with the rest; §12.1 keeps it in service
+    // for the caller while the new checklist runs (ice/README.md, "ICE
+    // restart").
     result<void, Error> restart(IceCredentials new_local, IceCredentials new_remote);
 
     // RFC 8838 §10/§12: insert freshly formed pairs for a trickled

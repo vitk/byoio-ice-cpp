@@ -61,18 +61,21 @@ stateDiagram-v2
     InProgress --> Failed: error response or timeout
 ```
 
-**A re-triggered `InProgress` pair restarts its check from scratch**, not
-shown as a state transition above since the `CandidatePairState` doesn't
-change: RFC 8445 §7.3.1.4 has the *receiving* side re-queue a pair into the
-triggered-check list whenever another copy of the peer's request arrives
-for it, and `Checklist::trigger()`/`pop_triggered()` dispatch that as a
-fresh `begin_check()` -- discarding whatever the in-flight
-`CheckClientTransaction` had already done. This is correct per the RFC, but
-it means a check's own RTO must stay comfortably below its actual round
-trip, or both sides can keep resetting each other's attempt before a reply
-ever lands; see [`docs/conformance.md`](../../../docs/conformance.md)'s
-RFC 4787 section for a livelock this caused in practice when routing
-checks through a simulated TURN relay.
+**A re-triggered `InProgress` pair gets a fresh check, and the in-flight one
+is retired**, not shown as a state transition above since the
+`CandidatePairState` doesn't change: RFC 8445 §7.3.1.4 has the *receiving*
+side re-queue a pair into the triggered-check list whenever another copy of
+the peer's request arrives for it, and `Checklist::trigger()`/
+`pop_triggered()` dispatch that as a fresh `begin_check()`. `IceAgent` keeps
+the superseded `CheckClientTransaction` as a retired one, which is what the
+RFC says cancelling means: it no longer retransmits, its silence is not a
+failure, and the agent "will wait the duration of the transaction timeout
+for a response" -- so a late reply still makes the pair valid, and
+completes a nomination, until the retired transaction times out. (Until
+0.5.0 the old transaction was discarded outright, and on a path slower
+than the pacing interval both sides kept resetting each other's attempt
+before a reply ever landed; see
+[`docs/conformance.md`](../../../docs/conformance.md)'s §7.3.1.4 finding.)
 
 ## `IceAgent` orchestration
 
@@ -186,10 +189,11 @@ over unpredictability.
 `restart_ice(new_local, new_remote)` resets the checklist, candidate
 lists, and all per-generation state (including consent) under fresh
 credentials, ready for the caller to add candidates and call `Start()`
-again. This is a full reset, not RFC 8445's more nuanced "run the old and
-new checklists side by side" model: the caller is responsible for keeping
-media flowing on the last known selected pair (from the most recent
-`Nominated` event) until a new one arrives.
+again. Role and tiebreaker are kept, as §9 leaves them. While the new
+checklist runs, §12.1 keeps the previous selected pair in service;
+`IceAgent` forgets that pair with everything else, so the caller is the one
+who keeps sending on it -- the pair from the most recent `Nominated` event
+-- until a new one is nominated.
 
 ### Scope deliberately deferred
 

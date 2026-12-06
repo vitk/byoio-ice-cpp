@@ -85,19 +85,18 @@ RetxPolicy fast_retx() {
 // peer's client, and back), typically ~120-200ms of virtual time even with
 // zero configured link latency. RFC 8445 §7.3.1.4 has the *receiving* side
 // re-trigger a pair whenever another copy of a peer's request arrives for
-// it, and checklist.hpp's trigger()/pop_triggered() make that dispatch a
-// full *restart* (a fresh begin_check(), discarding whatever the in-flight
-// CheckTxn had already done) even when the pair is already InProgress --
-// this is itself RFC-compliant (checklist.hpp documents it explicitly as
-// "IceAgent's job"), but it means a re-trigger firing faster than one full
-// round trip can complete starves the check forever: each side keeps
-// restarting the other's attempt before a reply ever has a chance to land
-// (observed empirically: without this, the pair sits InProgress
-// indefinitely instead of ever reaching Succeeded or even Failed). The
-// restart dispatch only happens once per Ta pacing tick (agent.hpp's
-// handle_timeout()), so -- independent of RetxPolicy -- Ta must be
-// comfortably larger than the relay path's round trip for a check to have
-// a chance to complete before its next possible reset.
+// it, so on a path slower than the pacing interval a pair's in-flight check
+// is replaced, at every Ta tick, before any response can land. That used
+// to starve the pair forever: the re-trigger discarded the in-flight check
+// and its response with it. IceAgent now retires a superseded check instead
+// (retired_checks_; see kRelayTa below), so the re-trigger is harmless.
+//
+// relay_retx() dates from before that fix and is kept as it was: an RTO
+// near one round trip means a relayed check is rarely retransmitted, and
+// every retransmitted copy re-triggers the peer's check. It is not needed
+// for convergence -- with fast_retx()'s values (30ms, 3 retransmissions)
+// the TURN-rescue scenario below passes as well (every case in this file
+// did, checked 2026-12-07).
 RetxPolicy relay_retx() {
     return RetxPolicy{
         .rto = std::chrono::milliseconds(200), .max_retrans = 5, .final_wait_multiplier = 1.0};

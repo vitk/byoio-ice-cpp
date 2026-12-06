@@ -832,13 +832,19 @@ is the committed, curated list of RFCs this project cares about.
   become agent inbound datagrams stamped with the relay base. The
   `tests/ice_nat_sim_tests.cpp` TURN-rescue scenario demonstrates the same bridging
   inline; `tests/ice_relay_bridge_tests.cpp` covers the shipped version.
-- **An ICE check's RTO must stay below its actual round trip**, or RFC 8445 §7.3.1.4's
-  re-trigger (documented in `checklist.hpp` as restarting an already-`InProgress`
-  pair's check from scratch, at most once per `IceAgentConfig::ta` pacing tick) can
-  have both sides perpetually reset each other's in-flight attempt before a reply ever
-  lands -- a livelock observed directly when routing checks through a simulated TURN
-  relay's multi-hop latency with the default 50ms `ta`. See
-  [docs/conformance.md](docs/conformance.md)'s RFC 4787 section for the full writeup.
+- **A re-triggered check retires the in-flight transaction instead of discarding it.**
+  RFC 8445 §7.3.1.4 has the *receiving* side re-queue a pair into the triggered-check
+  list whenever another copy of the peer's request arrives for it, and
+  `Checklist::trigger()`/`pop_triggered()` dispatch that as a fresh check, at most once
+  per `IceAgentConfig::ta` pacing tick. The superseded check is not thrown away: as the
+  RFC says of a cancelled transaction, it no longer retransmits, is not failed for the
+  missing response, "but will wait the duration of the transaction timeout for a
+  response" -- so a late reply still makes the pair valid (and completes a nomination)
+  until the old transaction times out. Discarding it, as releases before 0.5.0 did, let
+  both sides reset each other's in-flight attempt before a reply ever landed on a path
+  slower than the pacing interval -- a livelock seen when routing checks through a
+  simulated TURN relay. See [docs/conformance.md](docs/conformance.md)'s §7.3.1.4
+  finding for the full writeup.
 
 ## Milestones
 

@@ -28,12 +28,13 @@ inline void IceAgent<CP>::begin_check(std::size_t idx, bool use_candidate) {
 
     if (auto prev = active_checks_.find(idx); prev != active_checks_.end()) {
         // RFC 8445 §7.3.1.4: a triggered check replaces an in-flight one
-        // -- the agent "ceases the retransmissions" of the previous
-        // check "but retains the ability to accept its response until
-        // the transaction times out". Retire the old transaction
-        // (answerable, no longer retransmitted) instead of discarding
-        // it: discarding made repeated triggers on a slow path drop
-        // every in-flight response and livelock the pair.
+        // and cancels its transaction, which then "will not retransmit
+        // the Binding requests" or fail for the missing response, "but
+        // will wait the duration of the transaction timeout for a
+        // response". Retire the old transaction (answerable, no longer
+        // retransmitted) instead of discarding it: discarding made
+        // repeated triggers on a slow path drop every in-flight response
+        // and livelock the pair.
         retired_checks_.emplace(prev->second.txn_id(),
                                 Retired{checklist_generation_, idx, p.local.base, p.remote.address,
                                         std::move(prev->second)});
@@ -222,11 +223,12 @@ inline void IceAgent<CP>::handle_check_event(std::size_t idx, const CheckEvent& 
             if (nomination_failed || peer_nomination_failed) {
                 p.state = CandidatePairState::Failed;
                 // RFC 8445 §7.2.5.3.4, both paragraphs: "If the request
-                // fails, the agent MUST remove the candidate pair from
-                // the valid list, set the candidate pair state to
-                // Failed, and set the checklist state to Failed" -- for
-                // a nomination we sent (controlling) and for one the
-                // peer's USE-CANDIDATE triggered (controlled) alike.
+                // fails (Section 7.2.5.2), the agent MUST remove the
+                // candidate pair from the valid list, set the candidate
+                // pair state to Failed, and set the checklist state to
+                // Failed" -- for a nomination we sent (controlling) and
+                // for one the peer's USE-CANDIDATE triggered (controlled)
+                // alike.
                 // No fallback nomination, no retry: consent freshness
                 // cannot rescue a nomination that never completed.
                 checklist_.fail();

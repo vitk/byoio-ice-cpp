@@ -57,6 +57,28 @@ people reading the history -- not a compatibility promise.
   transaction times out. Nothing in the code changes; the README's
   "Conformance notes", `docs/conformance.md` and the two comments now say so
   where they said "covered" and quoted a MUST the section does not contain.
+- **Documentation only: quotations the RFCs never wrote are gone.** Fourteen
+  quotations of nine sentences are not in the text they are attributed to
+  -- thirteen from an RFC, one from the C++ standard. Three places quoted a
+  cancelled check (RFC 8445 §7.3.1.4) as one that "retains the ability to
+  accept its response until the transaction times out"; the section says
+  the agent "will wait the duration of the transaction timeout for a
+  response". Two more, in the README and `ice/README.md`, described the
+  livelock that retiring the superseded check removed in 0.5.0 as if the
+  check's RTO still had to stay below its round trip; they now say what a
+  retired check does. So does the comment on the relay path's retransmission
+  policy in `tests/ice_nat_sim_tests.cpp`, which says the policy is not
+  needed for convergence -- measured, the policy itself is unchanged. An
+  ICE restart was set against a "run old and new checklists side by side"
+  model that RFC 8445 does not describe: §9
+  flushes the previous state (the roles excepted) and §12.1 keeps the
+  previous selected pair in service, which is what `restart_ice()` leaves
+  to the caller. The rest are wording: §7.3.1.3's "priority is the value
+  of the PRIORITY attribute", §7.2.5.3.4's dropped cross-reference, RFC
+  7675 §5.2's "valid and authenticated STUN response", RFC 8656 §8's
+  "before it expires" and §7.2's "SHOULD define it", two bullets of
+  §5.1.1.3 quoted as one sentence, and a `std::random_device` sentence the
+  C++ standard does not contain.
 
 ## [0.17.0] — 2026-12-06
 

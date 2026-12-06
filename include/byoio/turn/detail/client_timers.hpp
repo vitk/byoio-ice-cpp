@@ -36,7 +36,7 @@ template <class CP>
 inline void TurnClient<CP>::arm_allocation_timers() {
     const auto now = TurnClient::now();
     // RFC 8656 §8: "It is suggested that the client refresh the
-    // allocation roughly 1 minute before the expected expiration". A
+    // allocation roughly 1 minute before it expires". A
     // fixed -60s goes negative (arming an immediate refresh that
     // re-arms itself every timer tick) when the granted lifetime is
     // 60s or less, so subtract at most half the lifetime instead.

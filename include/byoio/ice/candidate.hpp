@@ -105,7 +105,7 @@ struct Candidate {
 //
 // "Two candidates have the same foundation when all of the following are
 // true: [...] They have the same type [...]. Their bases have the same IP
-// address (the ports can be different). For reflexive and relayed
+// address (the ports can be different). [...] For reflexive and relayed
 // candidates, the STUN or TURN servers used to obtain them have the same IP
 // address [...]. They were obtained using the same transport protocol (TCP,
 // UDP)." (This project only gathers UDP candidates, so protocol is not part

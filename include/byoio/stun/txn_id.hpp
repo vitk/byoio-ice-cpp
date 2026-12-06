@@ -12,11 +12,11 @@
 // The randomness comes from the CryptoProvider's `random_bytes`, so in
 // production it is the CSPRNG of the injected backend (RAND_bytes for
 // OpenSSLCrypto). There is deliberately NO provider-free overload: the old
-// zero-argument generator used std::random_device, which the C++ standard
-// only requires to be a "uniformly-distributed random number generator",
-// not a cryptographic one, so a conforming implementation may back it with
-// something predictable -- and an insecure default sitting next to the
-// secure path is exactly what gets called by accident.
+// zero-argument generator used std::random_device, and the standard lets an
+// implementation that cannot produce nondeterministic numbers "employ a
+// random number engine" behind it -- so a conforming implementation may be
+// predictable, and an insecure default sitting next to the secure path is
+// exactly what gets called by accident.
 //
 // This single generator is shared by StunClientTransaction, TurnClient,
 // CheckClientTransaction and the nonce generator, so there is exactly one

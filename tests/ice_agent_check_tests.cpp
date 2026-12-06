@@ -138,8 +138,9 @@ TEST_CASE("a failed USE-CANDIDATE-triggered check fails the checklist (controlle
     // sides' end-of-candidates; the §7.2.5.3.4 guarantee is the latch.)
 }
 
-// RFC 7675 §5.2: "Consent ... is immediately revoked by an authenticated
-// STUN response with error code Forbidden (403)" -- not only by expiry.
+// RFC 7675 §5.2: consent is "immediately revoked by [...] receipt of a
+// valid and authenticated STUN response with error code Forbidden (403)"
+// -- not only by expiry.
 TEST_CASE("an authenticated 403 revokes consent immediately (RFC 7675 §5.2)") {
     const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26040);
     const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26041);
@@ -483,9 +484,9 @@ TEST_CASE("ICE defaults to at most 100 pairs and normalizes a zero configured ca
     CHECK(agent.checklist().pairs().size() == expected);
 }
 
-// RFC 8445 §7.3.1.4: a triggered check replaces an in-flight one, but the
-// agent "retains the ability to accept its response until the transaction
-// times out". Regression: the replacement used to discard the old
+// RFC 8445 §7.3.1.4: a triggered check cancels an in-flight one, and a
+// cancelled transaction "will wait the duration of the transaction timeout
+// for a response". Regression: the replacement used to discard the old
 // transaction outright, so a response to the superseded check was dropped
 // and repeated triggers on a slow path could livelock the pair forever.
 TEST_CASE("a response to a superseded check still completes the pair") {
@@ -857,10 +858,10 @@ std::optional<std::uint16_t> error_code_of(const StunMessage& m) {
 }
 }  // namespace
 
-// RFC 8445 §7.3.1.3 has a peer-reflexive remote candidate's priority taken
-// "from the value of the PRIORITY attribute in the Binding request". A
-// request without one, from a source that is not a remote candidate, used to
-// teach a candidate of priority 0. It is now refused with 400 and nothing is
+// RFC 8445 §7.3.1.3: a peer-reflexive remote candidate's "priority is the
+// value of the PRIORITY attribute in the Binding request". A request without
+// one, from a source that is not a remote candidate, used to teach a
+// candidate of priority 0. It is now refused with 400 and nothing is
 // learned. (libwebrtc answers 400 here too. §7.1.1 binds the sender to
 // include PRIORITY, so a compliant peer never sends this.)
 TEST_CASE(
