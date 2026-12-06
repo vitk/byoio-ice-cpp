@@ -106,6 +106,14 @@ people reading the history -- not a compatibility promise.
   timer-fired refresh that cannot be built is reported the same way and
   retried. Found while fixing the `TurnServerAgent` item; not in the
   review.
+- **`IceAgent` could hang on a peer with an absurdly long ufrag.** A check
+  request carries the peer's ufrag in USERNAME, and nothing bounds its
+  length. One that leaves no room for the request made `begin_check()`
+  file an unarmed transaction as an active check: nothing was sent, it
+  never timed out, the pair stayed `InProgress` and the session hung
+  instead of concluding `Failed`. Such a check now fails its pair. It
+  takes a ufrag tens of kilobytes long, arriving through signaling. Same
+  class as the `TurnClient` item, found by the same sweep.
 
 ## [0.16.1] — 2026-12-06
 

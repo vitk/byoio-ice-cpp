@@ -108,6 +108,13 @@ another -- an in-flight nomination check doesn't change a pair's
 otherwise tell "waiting on a nomination response" apart from "nothing left
 to try".
 
+A check whose request cannot be built is treated as one that failed. The
+request carries the peer's ufrag in USERNAME, and nothing bounds its
+length; one long enough leaves no room for the request. Such a transaction
+has nothing armed and never times out, so filing it as an active check
+left its pair `InProgress` for good and the session hung instead of
+concluding `Failed`.
+
 ## `IceAgentConfig` knobs
 
 ### Trickle ICE (RFC 8838)

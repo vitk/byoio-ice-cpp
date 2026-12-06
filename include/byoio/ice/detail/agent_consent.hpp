@@ -54,7 +54,10 @@ inline void IceAgent<CP>::begin_consent_check(std::uint16_t component, std::size
     cmd.use_candidate = false;
 
     CheckTxn txn{RetxPolicy{.max_retrans = 0, .final_wait_multiplier = 1.0}, agent_now_};
-    (void)txn.handle_write(cmd);
+    // Same rule as begin_check(): a check that cannot be built is not filed.
+    // The transaction would sit unarmed and never time out. With no answer
+    // coming, consent then runs out on schedule in run_consent().
+    if (!txn.handle_write(cmd)) return;
     consent_checks_[component] = std::move(txn);
     drain_consent_transaction(component);
 }

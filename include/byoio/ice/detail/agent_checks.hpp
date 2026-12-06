@@ -39,7 +39,19 @@ inline void IceAgent<CP>::begin_check(std::size_t idx, bool use_candidate) {
                                         std::move(prev->second)});
     }
     CheckTxn txn{cfg_.retx_policy, agent_now_};
-    (void)txn.handle_write(cmd);
+    if (auto started = txn.handle_write(cmd); !started) {
+        // The request cannot be built: a peer ufrag long enough that
+        // USERNAME leaves no room for it. The transaction then has nothing
+        // armed and never times out, so filing it as active left the pair
+        // In Progress for good and the session hung. A check that cannot be
+        // sent has failed, and is processed like one that was answered with
+        // an error.
+        const bool for_pending_nomination = pending_nomination_.count(idx) != 0;
+        handle_check_event(idx,
+                           CheckEvent{CheckEvent::Kind::Error, {}, 0, std::move(started).error()},
+                           cmd.role, txn.nominating(), for_pending_nomination);
+        return;
+    }
     if (pending_nomination_.count(idx) != 0) pending_nom_txn_[idx] = txn.txn_id();
     active_checks_[idx] = std::move(txn);
     const IceRole role = cmd.role;

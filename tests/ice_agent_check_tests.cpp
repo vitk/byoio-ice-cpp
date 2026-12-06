@@ -742,3 +742,30 @@ TEST_CASE("after the terminal Failed event the agent emits no further traffic") 
         CHECK(!alice.poll_write().has_value());
     }
 }
+
+// A check request carries the peer's ufrag in USERNAME (the password is
+// only the HMAC key). It arrives through signaling with no bound on its
+// length, and a long enough one leaves no room for the request at all. The transaction then has
+// nothing armed and never times out, and begin_check() used to file it as an active check anyway:
+// nothing was sent, the pair stayed In Progress for good, and the session
+// hung instead of failing. A check that cannot be sent has failed.
+TEST_CASE("a check whose request cannot be built fails its pair instead of staying in progress") {
+    const auto local = TransportAddress::ipv4({127, 0, 0, 1}, 27000);
+    const auto remote = TransportAddress::ipv4({127, 0, 0, 1}, 27001);
+    IceAgentConfig config;
+    config.local = {"alice", "alice-password"};
+    config.remote = {std::string(65500, 'u'), "bob-password"};
+    config.role = IceRole::Controlling;
+    config.tiebreaker = 100;
+    Agent agent{config};
+    REQUIRE(agent.handle_write(add_local_candidate(host_candidate(local, kComponentRtp))));
+    REQUIRE(agent.handle_write(add_remote_candidate(host_candidate(remote, kComponentRtp))));
+    REQUIRE(agent.handle_write(start_ice_checks()));
+
+    // One pair, so the first paced check is the only one there is to send.
+    REQUIRE(agent.handle_timeout(Agent::time_type{} + std::chrono::milliseconds(50)));
+    CHECK(agent.poll_write() == std::nullopt);
+    CHECK(agent.state() == ChecklistState::Failed);
+    const auto events = drain_events(agent);
+    REQUIRE(has_kind(events, IceAgentEvent::Kind::Failed));
+}
