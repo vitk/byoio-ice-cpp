@@ -1,4 +1,6 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <algorithm>
+#include <cstddef>
 #include <random>
 #include <set>
 #include <string>
@@ -10,15 +12,44 @@
 
 using namespace byoio::ice;
 
+// ---- Shape the draft requires (§3.1.1, step 3) ----
+//
+// "The unique name MUST consist of a version 4 UUID as defined in
+// [RFC4122], followed by ".local"." A version 4 UUID is 8-4-4-4-12 lowercase
+// hex digits with the version in the high nibble of the third group and the
+// variant in the first digit of the fourth. Names used to be 32 hex digits
+// with no hyphens: not a UUID, so not what a browser generates or expects.
+namespace {
+
+bool is_lower_hex(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+}
+
+// "<version 4 UUID>.local"
+bool is_uuid_v4_local(const std::string& name) {
+    if (name.size() != 36 + 6 || name.substr(36) != ".local") return false;
+    static constexpr std::size_t kGroups[] = {8, 4, 4, 4, 12};
+    std::size_t at = 0;
+    for (std::size_t g = 0; g < 5; ++g) {
+        for (std::size_t i = 0; i < kGroups[g]; ++i, ++at) {
+            if (!is_lower_hex(name[at])) return false;
+        }
+        if (g < 4) {
+            if (name[at] != '-') return false;
+            ++at;
+        }
+    }
+    const char variant = name[19];
+    return name[14] == '4' &&
+           (variant == '8' || variant == '9' || variant == 'a' || variant == 'b');
+}
+}  // namespace
+
 TEST_SUITE("mDNS name generation (mDNS candidates draft §3.1.1)") {
-    TEST_CASE("generated names end in '.local' and are 32 hex chars + suffix") {
+    TEST_CASE("generated names end in '.local' and are a version 4 UUID") {
         std::mt19937_64 rng{42};
         auto name = generate_mdns_name(rng);
-        REQUIRE(name.size() == 32 + 6);  // 32 hex chars + ".local"
-        CHECK(name.substr(32) == ".local");
-        for (char c : name.substr(0, 32)) {
-            CHECK(((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')));
-        }
+        CHECK(is_uuid_v4_local(name));
     }
 
     TEST_CASE("a seeded RNG is deterministic; two different seeds differ") {
@@ -44,11 +75,7 @@ TEST_SUITE("mDNS name generation (mDNS candidates draft §3.1.1)") {
     TEST_CASE("the CryptoProvider overload produces a well-formed name") {
         byoio::crypto::OpenSSLCrypto crypto;
         auto name = generate_mdns_name(crypto);
-        CHECK(name.size() == 32 + 6);
-        CHECK(name.substr(32) == ".local");
-        for (char c : name.substr(0, 32)) {
-            CHECK(((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')));
-        }
+        CHECK(is_uuid_v4_local(name));
     }
 
     TEST_CASE("the CryptoProvider overload does not repeat names") {
@@ -70,11 +97,49 @@ TEST_SUITE("mDNS name generation (mDNS candidates draft §3.1.1)") {
         const auto x = generate_mdns_name(a);
         const auto y = generate_mdns_name(b);
         CHECK(x != y);
-        CHECK(x.size() == 32 + 6);
-        CHECK(x.substr(32) == ".local");
-        for (char c : x.substr(0, 32)) {
-            CHECK(((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')));
+        CHECK(is_uuid_v4_local(x));
+        CHECK(is_uuid_v4_local(y));
+    }
+}
+
+TEST_SUITE("mDNS name shape (mDNS candidates draft §3.1.1 step 3)") {
+    TEST_CASE("names from the CryptoProvider overload are a version 4 UUID and '.local'") {
+        byoio::crypto::OpenSSLCrypto crypto;
+        for (int i = 0; i < 32; ++i) {
+            const auto name = generate_mdns_name(crypto);
+            INFO(name);
+            CHECK(is_uuid_v4_local(name));
         }
+    }
+
+    TEST_CASE("names from the RNG overload are a version 4 UUID and '.local'") {
+        std::mt19937_64 rng{42};
+        for (int i = 0; i < 32; ++i) {
+            const auto name = generate_mdns_name(rng);
+            INFO(name);
+            CHECK(is_uuid_v4_local(name));
+        }
+    }
+
+    TEST_CASE("the version and variant are set whatever the random bytes are") {
+        // Providers whose bytes have the version and variant bits clear, or
+        // all set: the name must still say version 4 and variant 10. These
+        // two values also tell octet 7 (random) from octet 8 (variant) apart:
+        // a first implementation put the variant on octet 7 and got
+        // "...-4080-0000-..." here.
+        struct AllZerosCrypto : byoio::crypto::NullCrypto {
+            void random_bytes(byoio::core::MutByteSpan out) const {
+                std::fill(out.begin(), out.end(), std::byte{0x00});
+            }
+        };
+        const auto name = generate_mdns_name(AllZerosCrypto{});
+        CHECK(name == "00000000-0000-4000-8000-000000000000.local");
+        struct AllOnesCrypto : byoio::crypto::NullCrypto {
+            void random_bytes(byoio::core::MutByteSpan out) const {
+                std::fill(out.begin(), out.end(), std::byte{0xFF});
+            }
+        };
+        CHECK(generate_mdns_name(AllOnesCrypto{}) == "ffffffff-ffff-4fff-bfff-ffffffffffff.local");
     }
 }
 
@@ -83,6 +148,16 @@ TEST_SUITE("has_mdns_suffix") {
         CHECK(has_mdns_suffix("abc123.local"));
         CHECK(has_mdns_suffix("abc123.LOCAL"));
         CHECK(has_mdns_suffix("abc123.LoCaL"));
+    }
+
+    // Draft §3.2.1, step 1: a connection-address that "contains more than
+    // one '.'" is not resolved with mDNS but processed as an ordinary
+    // candidate (so, here, rejected: it is not an IP literal). Such a name
+    // was taken for an mDNS one.
+    TEST_CASE("a name with more than one dot is not an mDNS candidate name") {
+        CHECK_FALSE(has_mdns_suffix("a.b.local"));
+        CHECK_FALSE(has_mdns_suffix("printer.example.local"));
+        CHECK(has_mdns_suffix("uuid.local"));  // one dot: still an mDNS name
     }
 
     TEST_CASE("rejects non-'.local' hosts, bare '.local', and empty strings") {

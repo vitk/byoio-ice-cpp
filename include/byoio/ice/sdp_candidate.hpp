@@ -22,13 +22,22 @@
 //   * Only UDP candidates are represented (this library only gathers UDP);
 //     a non-UDP `transport` token is a parse error.
 //   * `connection-address` must be an IPv4 or IPv6 literal, or (opt-in via
-//     parse_candidate_attribute's `allow_mdns` parameter) a ".local" mDNS
-//     name, as defined by the mDNS candidates draft's §3.2.1 -- returned
-//     unresolved in Candidate::mdns_name, with the IP part of `address`/
-//     `base` left as an all-zero sentinel until the application resolves it
-//     (see mdns.hpp). The port is real and is kept, so the candidate
-//     formats back with the port it arrived with. Any other FQDN is
-//     rejected as unsupported.
+//     parse_candidate_attribute's `allow_mdns` parameter) an mDNS name --
+//     one that ends in ".local" and contains no other dot (the mDNS
+//     candidates draft's §3.2.1, step 1) -- returned unresolved in
+//     Candidate::mdns_name, with the IP part of `address`/`base` left as an
+//     all-zero sentinel until the application resolves it (see mdns.hpp).
+//     The port is real and is kept, so the candidate formats back with the
+//     port it arrived with. Any other FQDN is rejected as unsupported, and
+//     so is a name with more than one dot ("printer.example.local"): the
+//     draft has it processed as an ordinary candidate, which here is a
+//     non-literal. Whether the name has the §3.1 UUID shape is not
+//     checked; §3.2.2 leaves that to the agent doing the resolving.
+//   * `raddr` is always a literal. The draft sends the server-reflexive
+//     candidate of an obfuscated host candidate with raddr "0.0.0.0"/"::"
+//     and rport 9 (§3.1.2.2), and there is no unresolved form for a related
+//     address: an mDNS name in raddr is rejected even when `allow_mdns` is
+//     set.
 //   * The IPv6 literal parser supports "::" compression but not an embedded
 //     IPv4 tail (e.g. "::ffff:192.0.2.1") -- rare in practice for candidates.
 //   * Unknown extension attributes (anything after `raddr`/`rport`) are
@@ -213,9 +222,10 @@ struct ParsedConnectionAddress {
     std::uint16_t port = 0;  // with mdns_name: the port the candidate was advertised on
 };
 
-// Like parse_connection_address(), but when `allow_mdns` is set, a
-// non-literal host ending in ".local" is accepted and returned unresolved
-// rather than rejected. Any other non-literal host is still an error.
+// Like parse_connection_address(), but when `allow_mdns` is set, an mDNS
+// name (has_mdns_suffix: ends in ".local", no other dot) is accepted and
+// returned unresolved rather than rejected. Any other non-literal host is
+// still an error.
 [[nodiscard]] inline result<ParsedConnectionAddress, Error> parse_connection_address_mdns(
     std::string_view host, std::uint16_t port, bool allow_mdns) {
     if (allow_mdns && host.find(':') == std::string_view::npos && has_mdns_suffix(host)) {
@@ -274,12 +284,13 @@ struct ParsedConnectionAddress {
 // ("a=candidate:..."). Returns an error on a malformed attribute, an
 // unsupported transport (non-UDP), an unsupported candidate type, or a
 // non-literal, non-mDNS address. When `allow_mdns` is set (mDNS candidates
-// draft §3.2.1), a ".local" connection-address or raddr is accepted and
-// returned unresolved: the candidate's `address`/`base` (or
-// `related_address`) are left as a default-constructed sentinel and the name
-// is stashed in Candidate::mdns_name (for the primary address only -- see
-// the file comment); the application must resolve it via an MdnsResolver
-// before handing the candidate to IceAgent::add_remote_candidate().
+// draft §3.2.1), a ".local" connection-address with no other dot is
+// accepted and returned unresolved: the IP part of the candidate's
+// `address`/`base` is left as an all-zero sentinel with the advertised port,
+// and the name is stashed in Candidate::mdns_name; the application must
+// resolve it via an MdnsResolver before handing the candidate to
+// IceAgent::add_remote_candidate(). `raddr` is not: it is always a literal
+// (see the file comment).
 [[nodiscard]] inline result<Candidate, Error> parse_candidate_attribute(std::string_view s,
                                                                         bool allow_mdns = false) {
     if (s.size() >= 2 && s[0] == 'a' && s[1] == '=') s.remove_prefix(2);

@@ -173,6 +173,25 @@ people reading the history -- not a compatibility promise.
   asserted the whole address was a default-constructed sentinel; its
   assertions now say the IP part is all-zero and the port is the real
   one.
+- **Generated mDNS names were not UUIDs.** The mDNS candidates draft's
+  §3.1.1 step 3 has the name be "a version 4 UUID as defined in
+  [RFC4122], followed by ".local"". `generate_mdns_name()` produced 32
+  hex digits: no hyphens, and no version or variant bits. Both
+  overloads now return a lowercase version 4 UUID string with `.local`.
+  Behavior change for anything that matched the old shape: the name is
+  42 characters, not 38. Whether a browser refuses the old shape was not
+  tested. `has_mdns_suffix()`, which decides whether a received
+  connection-address is an mDNS name, now also requires exactly one dot
+  (§3.2.1 step 1): `printer.example.local` was taken for one and is now
+  an ordinary candidate, which here means rejected as a non-literal. The
+  UUID shape of a received name is still not checked; §3.2.2 leaves that
+  to the agent doing the resolving, which is the application here. Three
+  existing tests asserted the 32-digit shape and one the digits of a
+  fixed provider; they now assert the UUID shape. Not in the review.
+  Found while checking its citations. A comment on
+  `parse_candidate_attribute()` said `raddr` was accepted unresolved; it
+  never was, and the draft defines no such form (§3.1.2.2), so the
+  comment is corrected and a test pins the rejection.
 
 ## [0.16.1] — 2026-12-06
 

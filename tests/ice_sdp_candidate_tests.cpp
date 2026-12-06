@@ -226,6 +226,31 @@ TEST_SUITE("SDP candidate-attribute mDNS parsing (mDNS candidates draft)") {
         CHECK_FALSE(r.has_value());
     }
 
+    // Draft §3.2.1, step 1: a connection-address with more than one "." is
+    // not resolved with mDNS but processed as an ordinary candidate. It is
+    // then not an IP literal, so it is rejected rather than returned
+    // unresolved.
+    TEST_CASE("a '.local' name with more than one dot is not taken for an mDNS name") {
+        auto r = parse_candidate_attribute("candidate:1 1 UDP 1 a.b.local 1000 typ host", true);
+        CHECK_FALSE(r.has_value());
+        // Also as raddr: there it is a non-literal either way (next test).
+        auto r2 = parse_candidate_attribute(
+            "candidate:2 1 UDP 1 203.0.113.9 54321 typ srflx raddr a.b.local rport 1000", true);
+        CHECK_FALSE(r2.has_value());
+    }
+
+    // A related address has no unresolved form: the draft sends the
+    // server-reflexive candidate of an obfuscated host candidate with raddr
+    // "0.0.0.0"/"::" and rport 9 (§3.1.2.2), never a name. So raddr is
+    // parsed as a literal even when allow_mdns is set. A comment on
+    // parse_candidate_attribute() used to promise that raddr was accepted
+    // unresolved; the code never did that, and this pins which one is right.
+    TEST_CASE("an mDNS name in raddr is rejected even when allow_mdns is set") {
+        auto r = parse_candidate_attribute(
+            "candidate:2 1 UDP 1 203.0.113.9 54321 typ srflx raddr abc123.local rport 1000", true);
+        CHECK_FALSE(r.has_value());
+    }
+
     TEST_CASE("an IPv6-shaped host (contains ':') is never treated as an mDNS name") {
         // A malformed IPv6 literal must still fail as IPv6, not be reinterpreted
         // as a non-literal / mDNS host just because allow_mdns is set.

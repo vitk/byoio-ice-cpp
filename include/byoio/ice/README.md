@@ -241,7 +241,14 @@ server never blocks the others; a `TurnClient` allocation is kept alive
 since the relay candidate stays usable only while the allocation lives.
 When `GatherConfig::mdns` is set, each host candidate is assigned a random
 `<uuid>.local` name (`mdns.hpp`) and a `RegisterMdnsName` request is
-emitted for the adapter to publish it (mDNS candidates draft §3.1.1).
+emitted for the adapter to publish it (mDNS candidates draft §3.1.1). The
+name is a lowercase version 4 UUID string followed by `.local`, the form
+the draft's §3.1.1 step 3 requires (RFC 4122). On the receiving side,
+`parse_candidate_attribute(s, allow_mdns=true)` accepts a `.local`
+connection-address with no other dot and returns it unresolved (§3.2.1,
+step 1); a name with more than one dot, such as `printer.example.local`,
+is an ordinary candidate there, which here means a rejected non-literal.
+`raddr` is always a literal.
 
 **Relay candidates require a relay-aware adapter.** Their base equals the
 relayed address, so they survive checklist pruning independently of host pairs.
@@ -259,9 +266,9 @@ and the test harness's explicit bridge.
 | `tests/ice_check_transaction_tests.cpp` | `CheckClientTransaction`: success, role conflict, retransmission, timeout |
 | `tests/ice_checklist_scheduler_tests.cpp` | `Checklist`: frozen-algorithm initial states, ordinary/triggered selection, unfreezing, state transitions |
 | `tests/ice_agent_tests.cpp` (and three more files of the same executable) | Full two-`IceAgent` convergence, role conflict, peer-reflexive learning, trickle, ICE-lite, consent freshness, ICE restart, malformed-input robustness |
-| `tests/ice_sdp_candidate_tests.cpp` | SDP candidate-attribute parser/formatter round-trips, IPv4/IPv6 literals, mDNS `.local` support |
+| `tests/ice_sdp_candidate_tests.cpp` | SDP candidate-attribute parser/formatter round-trips, IPv4/IPv6 literals, mDNS `.local` support (one-dot rule; `raddr` stays literal) |
 | `tests/ice_gather_tests.cpp` | `CandidateGatherer`: host/srflx/relay sourcing, mDNS name assignment |
-| `tests/ice_mdns_tests.cpp` | `generate_mdns_name()` (both overloads)/`has_mdns_suffix()` format/determinism/uniqueness |
+| `tests/ice_mdns_tests.cpp` | `generate_mdns_name()` (both overloads) version 4 UUID + `.local` shape, determinism/uniqueness; `has_mdns_suffix()` |
 | `tests/ice_nat_sim_tests.cpp` | Full `CandidateGatherer` + `IceAgent` convergence over `byoio::netsim`'s simulated NAT topologies |
 
 See [`tests/README.md`](../../../tests/README.md) for the full test-suite

@@ -458,11 +458,15 @@ TEST_SUITE("protocol randomness is routed through the provider") {
         CHECK(crypto.last_n == 32);  // one draw, a full SHA-256 key
     }
 
-    TEST_CASE("the mDNS name is 16 provider bytes in hex") {
+    // The 16 provider bytes as a version 4 UUID: octet 6 gets the version
+    // (0xA5 -> 0x45). Octet 8 gets the variant, which 0xA5 already carries,
+    // so this exact string does not show which octet the variant lands on;
+    // tests/ice_mdns_tests.cpp ("...whatever the random bytes are") does.
+    TEST_CASE("the mDNS name is the 16 provider bytes as a version 4 UUID") {
         RecordingCrypto c;
         const auto name = byoio::ice::generate_mdns_name(c);
         CHECK(c.calls == 1);
         CHECK(c.last_n == 16);
-        CHECK(name == std::string("a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5") + ".local");
+        CHECK(name == "a5a5a5a5-a5a5-45a5-a5a5-a5a5a5a5a5a5.local");
     }
 }
