@@ -693,6 +693,175 @@ TEST_SUITE("IceAgent robustness to malformed/unexpected datagrams") {
     }
 }
 
+// RFC 8838 §12 on the state of a newly formed pair: Rule 1 makes it Waiting
+// if it is "the topmost pair in the column", Rule 2 if the foundation has a
+// pair in the Succeeded state, and "Rule 3: In all other cases, set the state
+// to Frozen". Every new pair was inserted as Waiting, so a foundation could
+// run two checks at once.
+TEST_SUITE("IceAgent: the state of a trickled pair (RFC 8838 §12)") {
+    // Two components; both sides' candidates share a foundation, so every
+    // pair has one pair foundation, and its RTP pair is the topmost pair.
+    const auto alice_rtp = TransportAddress::ipv4({127, 0, 0, 1}, 21400);
+    const auto alice_rtcp = TransportAddress::ipv4({127, 0, 0, 1}, 21401);
+    const auto bob_rtp = TransportAddress::ipv4({127, 0, 0, 1}, 21410);
+    const auto bob_rtcp = TransportAddress::ipv4({127, 0, 0, 1}, 21411);
+
+    IceAgentConfig two_components(IceCredentials local, IceCredentials remote, IceRole role,
+                                  std::uint64_t tiebreaker) {
+        IceAgentConfig cfg;
+        cfg.local = std::move(local);
+        cfg.remote = std::move(remote);
+        cfg.role = role;
+        cfg.tiebreaker = tiebreaker;
+        cfg.trickle = true;
+        cfg.components = {kComponentRtp, kComponentRtcp};
+        return cfg;
+    }
+
+    // The pair of the given component, if the checklist holds one.
+    std::optional<std::size_t> pair_of(const Agent& agent, std::uint16_t component) {
+        for (std::size_t i = 0; i < agent.checklist().pairs().size(); ++i) {
+            if (agent.checklist().pair(i).local.component == component) return i;
+        }
+        return std::nullopt;
+    }
+
+    TEST_CASE("a trickled pair that is not topmost in its foundation starts Frozen") {
+        Agent alice{
+            two_components({"aufrag", "apwd"}, {"bufrag", "bpwd"}, IceRole::Controlling, 100)};
+        REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_rtp, kComponentRtp))));
+        REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_rtp, kComponentRtp))));
+        REQUIRE(alice.handle_write(start_ice_checks()));
+        // Both sides trickle their RTCP candidate: a second pair of the same
+        // foundation, under the RTP pair, and no pair of it has succeeded.
+        REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_rtcp, kComponentRtcp))));
+        REQUIRE(
+            alice.handle_write(add_local_candidate(host_candidate(alice_rtcp, kComponentRtcp))));
+        const auto rtcp = pair_of(alice, kComponentRtcp);
+        REQUIRE(rtcp.has_value());
+        CHECK(alice.checklist().pair(*rtcp).state == CandidatePairState::Frozen);
+        // While its foundation's RTP pair is Waiting, then InProgress, the
+        // RTCP pair sends nothing. The RTP pair's check is seen on the wire,
+        // so the silence is the Frozen pair's and not an idle agent's.
+        bool rtp_check_sent = false;
+        for (int tick = 1; tick <= 3; ++tick) {
+            (void)alice.handle_timeout(Agent::time_type{} + std::chrono::milliseconds(50 * tick));
+            while (auto out = alice.poll_write()) {
+                CHECK(out->to != bob_rtcp);
+                if (out->to == bob_rtp) rtp_check_sent = true;
+            }
+        }
+        CHECK(rtp_check_sent);
+    }
+
+    TEST_CASE(
+        "a trickled pair with the lowest component ID of an existing foundation starts Waiting") {
+        // Rule 1: the RTCP pair came first; the RTP pair that trickles in
+        // after it is the topmost pair of the foundation.
+        Agent alice{
+            two_components({"aufrag", "apwd"}, {"bufrag", "bpwd"}, IceRole::Controlling, 100)};
+        REQUIRE(
+            alice.handle_write(add_local_candidate(host_candidate(alice_rtcp, kComponentRtcp))));
+        REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_rtcp, kComponentRtcp))));
+        REQUIRE(alice.handle_write(start_ice_checks()));
+        REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_rtp, kComponentRtp))));
+        REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_rtp, kComponentRtp))));
+        const auto rtp = pair_of(alice, kComponentRtp);
+        const auto rtcp = pair_of(alice, kComponentRtcp);
+        REQUIRE(rtp.has_value());
+        REQUIRE(rtcp.has_value());
+        CHECK(alice.checklist().pair(*rtp).state == CandidatePairState::Waiting);
+        // The pair that was topmost until then is left as it was: §12 sets
+        // the new pair's state and says nothing about the others.
+        CHECK(alice.checklist().pair(*rtcp).state == CandidatePairState::Waiting);
+    }
+
+    TEST_CASE(
+        "a trickled pair that ties with a pair of its foundation is not topmost and starts "
+        "Frozen") {
+        // §12 does not say which of two pairs with the same component ID and
+        // priority is the topmost one. The pair that is already there was
+        // topmost first, so the newcomer waits like any other Frozen pair.
+        const auto bob_rtp_again = TransportAddress::ipv4({127, 0, 0, 1}, 21412);
+        Agent alice{
+            two_components({"aufrag", "apwd"}, {"bufrag", "bpwd"}, IceRole::Controlling, 100)};
+        REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_rtp, kComponentRtp))));
+        REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_rtp, kComponentRtp))));
+        REQUIRE(alice.handle_write(start_ice_checks()));
+        REQUIRE(
+            alice.handle_write(add_remote_candidate(host_candidate(bob_rtp_again, kComponentRtp))));
+        REQUIRE(alice.checklist().pairs().size() == 2);
+        std::optional<std::size_t> newcomer;
+        for (std::size_t i = 0; i < alice.checklist().pairs().size(); ++i) {
+            if (alice.checklist().pair(i).remote.address == bob_rtp_again) newcomer = i;
+        }
+        REQUIRE(newcomer.has_value());
+        CHECK(alice.checklist().pair(*newcomer).priority == alice.checklist().pair(0).priority);
+        CHECK(alice.checklist().pair(*newcomer).state == CandidatePairState::Frozen);
+    }
+
+    TEST_CASE("a trickled pair of a foundation with a Succeeded pair starts Waiting") {
+        // Rule 2. Two agents: the RTP pair's check succeeds once the request
+        // and its answer have travelled.
+        Agent alice{
+            two_components({"aufrag", "apwd"}, {"bufrag", "bpwd"}, IceRole::Controlling, 100)};
+        Agent bob{two_components({"bufrag", "bpwd"}, {"aufrag", "apwd"}, IceRole::Controlled, 50)};
+        REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_rtp, kComponentRtp))));
+        REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_rtp, kComponentRtp))));
+        REQUIRE(bob.handle_write(add_local_candidate(host_candidate(bob_rtp, kComponentRtp))));
+        REQUIRE(bob.handle_write(add_remote_candidate(host_candidate(alice_rtp, kComponentRtp))));
+        REQUIRE(alice.handle_write(start_ice_checks()));
+        REQUIRE(bob.handle_write(start_ice_checks()));
+        (void)alice.handle_timeout(Agent::time_type{} + std::chrono::milliseconds(50));
+        route(alice, bob);
+        route(bob, alice);
+        const auto rtp = pair_of(alice, kComponentRtp);
+        REQUIRE(rtp.has_value());
+        REQUIRE(alice.checklist().pair(*rtp).state == CandidatePairState::Succeeded);
+
+        // Both sides trickle their RTCP candidate.
+        REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_rtcp, kComponentRtcp))));
+        REQUIRE(
+            alice.handle_write(add_local_candidate(host_candidate(alice_rtcp, kComponentRtcp))));
+        const auto rtcp = pair_of(alice, kComponentRtcp);
+        REQUIRE(rtcp.has_value());
+        CHECK(alice.checklist().pair(*rtcp).state == CandidatePairState::Waiting);
+    }
+
+    TEST_CASE("a Frozen trickled pair turns Waiting when a pair of its foundation succeeds") {
+        // RFC 8445 §7.2.5.3.3 unfreezes the pairs of a foundation once one of
+        // them succeeds; the frozen algorithm lets a foundation run its checks
+        // one after the other, not never.
+        Agent alice{
+            two_components({"aufrag", "apwd"}, {"bufrag", "bpwd"}, IceRole::Controlling, 100)};
+        Agent bob{two_components({"bufrag", "bpwd"}, {"aufrag", "apwd"}, IceRole::Controlled, 50)};
+        REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_rtp, kComponentRtp))));
+        REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_rtp, kComponentRtp))));
+        REQUIRE(bob.handle_write(add_local_candidate(host_candidate(bob_rtp, kComponentRtp))));
+        REQUIRE(bob.handle_write(add_remote_candidate(host_candidate(alice_rtp, kComponentRtp))));
+        REQUIRE(alice.handle_write(start_ice_checks()));
+        REQUIRE(bob.handle_write(start_ice_checks()));
+        // The RTP check is sent and not yet answered when the RTCP pair forms.
+        (void)alice.handle_timeout(Agent::time_type{} + std::chrono::milliseconds(50));
+        REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_rtcp, kComponentRtcp))));
+        REQUIRE(
+            alice.handle_write(add_local_candidate(host_candidate(alice_rtcp, kComponentRtcp))));
+        const auto rtcp = pair_of(alice, kComponentRtcp);
+        const auto rtp = pair_of(alice, kComponentRtp);
+        REQUIRE(rtcp.has_value());
+        REQUIRE(rtp.has_value());
+        REQUIRE(alice.checklist().pair(*rtcp).state == CandidatePairState::Frozen);
+        // The RTP pair's check is in flight and stays so: §12 sets the new
+        // pair's state and no other.
+        CHECK(alice.checklist().pair(*rtp).state == CandidatePairState::InProgress);
+
+        route(alice, bob);
+        route(bob, alice);
+        REQUIRE(alice.checklist().pair(*rtp).state == CandidatePairState::Succeeded);
+        CHECK(alice.checklist().pair(*rtcp).state == CandidatePairState::Waiting);
+    }
+}
+
 // RFC 8838 on candidates around end-of-candidates. Section 13: once an agent
 // has conveyed the indication it "MUST NOT convey any more candidates", and
 // new ones are possible "only through an ICE restart". Section 14: an agent

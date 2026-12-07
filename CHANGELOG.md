@@ -251,6 +251,16 @@ people reading the history -- not a compatibility promise.
   a nomination is still paired: §13 binds the agent that would trickle
   it, and nothing tells the receiver to ignore it. A comment said the
   receiver ignored it. One test; it failed before the fix.
+- **A trickled pair that is neither the topmost pair of its foundation
+  nor has a succeeded sibling starts Frozen.** RFC 8838 §12 gives three
+  rules for a newly formed pair: `Waiting` if it is the topmost pair of
+  its foundation, `Waiting` if the foundation has a pair in the
+  Succeeded state, and "In all other cases, set the state to Frozen".
+  Every new pair was inserted as `Waiting`, so a foundation could run
+  two checks at once: the limit the pairs present at `Start()` have, as
+  `initialize()` leaves only the topmost pair of each foundation
+  `Waiting`, was bypassed for the pairs that trickled in later. Five
+  tests; three of them failed before the fix.
 
 ## [0.17.0] — 2026-12-06
 

@@ -522,8 +522,15 @@ private:
     // (never discard proven/live connectivity); otherwise the
     // higher-priority pair's fields win, keeping the existing slot's state
     // (Waiting/Frozen/Failed pairs are all still eligible to be checked).
-    // A genuinely new pair is added as Waiting, per §12.
+    // A genuinely new pair starts in the state §12 gives it
+    // (trickled_pair_state()).
     void insert_trickled_pairs(std::vector<CandidatePair> fresh);
+
+    // RFC 8838 §12, the state a newly formed pair starts in: Waiting if the
+    // pair is the topmost of its foundation, the lowest component ID with the
+    // highest priority breaking the tie (Rule 1), Waiting if the foundation has
+    // a Succeeded pair (Rule 2), and Frozen in every other case (Rule 3).
+    [[nodiscard]] CandidatePairState trickled_pair_state(const CandidatePair& fresh) const;
 
     // ---- Client side: driving per-pair check transactions ----
 

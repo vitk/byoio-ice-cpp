@@ -132,7 +132,7 @@ unit/integration tests; gaps are noted explicitly.
 | Configurable candidate-pair cap (100 default) | RFC 8445 §6.1.2.5 | covered per agent; multi-stream aggregate budgeting remains the caller's responsibility | — |
 | Foundation equality ignores base/server ports | RFC 8445 §5.1.1.3 | covered for UDP candidates | — |
 | Post-`Start()` candidate addition + incremental pairing | §10 | covered, opt-in via `IceAgentConfig::trickle`; uses bounded pairing for the single-new-candidate case | M9 |
-| Inserting a newly paired candidate as Waiting | §12 | covered via `Checklist::add_pair()` | M9 |
+| State of a newly formed pair: `Waiting` if it is the topmost pair of its foundation or the foundation has a `Succeeded` pair (Rules 1 and 2), `Frozen` otherwise (Rule 3) | §12 | covered via `IceAgent::insert_trickled_pairs()` | M9 |
 | Pruning a newly formed pair redundant with an existing one | §10 | covered with a simplification: a pair that is Succeeded or InProgress is never displaced (its outcome/priority isn't renegotiated); otherwise the higher-priority pair's fields win | M9 |
 | End-of-candidates indication (local + remote) gating Failed detection; no local candidate after a nomination | §13/§14 | covered via `local_candidates_done()`/`remote_candidates_done()`; Failed is only declared once both sides are done and nothing remains pending; a local candidate is refused from the first nomination on, on the controlled side too | M9 |
 | Determining/discovering Trickle ICE support (ICE option token, half trickle) | §3/§16 | not covered: signaling-protocol concern, out of this library's scope | — |

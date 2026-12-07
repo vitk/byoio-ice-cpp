@@ -60,12 +60,18 @@ first `Frozen` pair, in priority order, whose foundation has no pair
 stateDiagram-v2
     [*] --> Frozen: every other pair of its foundation
     [*] --> Waiting: lowest component ID in its foundation<br/>(highest priority breaks a tie)
+    [*] --> Frozen: a trickled pair that is not the topmost pair<br/>of a foundation with no Succeeded pair (RFC 8838 §12)
+    [*] --> Waiting: a trickled pair that is the topmost pair<br/>of its foundation, or whose foundation has a Succeeded pair (RFC 8838 §12)
     Frozen --> Waiting: unfreeze_same_foundation()<br/>(a same-foundation pair succeeded)
     Waiting --> InProgress: next_check() dispatches it
     Frozen --> InProgress: next_check()<br/>(no Waiting pair, and no pair of its<br/>foundation is Waiting or InProgress)
     InProgress --> Succeeded: response received
     InProgress --> Failed: error response or timeout
 ```
+
+The first two transitions are those of the pairs a checklist is initialized
+with. A pair `IceAgent` adds after `Start()` for a trickled candidate starts
+by the other two (RFC 8838 §12; see Trickle ICE below).
 
 **A re-triggered `InProgress` pair gets a fresh check, and the in-flight one
 is retired**, not shown as a state transition above since the
@@ -131,7 +137,9 @@ concluding `Failed`.
 When `trickle = true`, `add_local_candidate()`/`add_remote_candidate()`
 keep working *after* `Start()`: each new candidate is paired against every
 already-known candidate on the other side (reusing `form_pairs()` for the
-single-candidate case) and inserted as `Waiting`. A redundant new pair
+single-candidate case), and the new pair starts `Waiting` if it is the
+topmost pair of its foundation or that foundation already has a `Succeeded`
+pair, and `Frozen` otherwise (RFC 8838 §12). A redundant new pair
 (same local base + remote address as an existing one) is pruned against
 the existing pair, favoring priority -- except a pair with a live check
 (`InProgress`) or already `Succeeded` is never displaced, a conservative
