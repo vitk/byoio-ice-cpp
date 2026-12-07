@@ -819,6 +819,63 @@ TEST_SUITE("IceAgent: candidates after end-of-candidates (RFC 8838 §13/§14)") 
         CHECK(alice.checklist().pairs().size() == 1);
     }
 
+    // The same rule before the conclusion. §13 says "after nomination of a
+    // candidate pair", and a nomination is not the conclusion: with a second
+    // component still to be satisfied ICE goes on, and a local candidate was
+    // admitted in that window. The controlled side learns the nomination from
+    // the request that carried USE-CANDIDATE, so it is bound as well.
+    TEST_CASE("a local candidate is refused once a pair is nominated and before ICE concludes") {
+        const auto alice_rtp = TransportAddress::ipv4({127, 0, 0, 1}, 21300);
+        const auto alice_rtcp = TransportAddress::ipv4({127, 0, 0, 1}, 21301);
+        const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 21310);
+        IceAgentConfig alice_cfg = trickle_config();
+        alice_cfg.components = {kComponentRtp, kComponentRtcp};
+        alice_cfg.role = IceRole::Controlling;
+        alice_cfg.tiebreaker = 100;
+        Agent alice{alice_cfg};
+        IceAgentConfig bob_cfg = trickle_config();
+        bob_cfg.local = {"bufrag", "bpwd"};
+        bob_cfg.remote = {"aufrag", "apwd"};
+        bob_cfg.role = IceRole::Controlled;
+        bob_cfg.tiebreaker = 50;
+        bob_cfg.components = {kComponentRtp, kComponentRtcp};
+        Agent bob{bob_cfg};
+        REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_rtp, kComponentRtp))));
+        REQUIRE(
+            alice.handle_write(add_local_candidate(host_candidate(alice_rtcp, kComponentRtcp))));
+        REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+        REQUIRE(bob.handle_write(add_local_candidate(host_candidate(bob_addr, kComponentRtp))));
+        REQUIRE(bob.handle_write(add_remote_candidate(host_candidate(alice_rtp, kComponentRtp))));
+        REQUIRE(alice.handle_write(start_ice_checks()));
+        REQUIRE(bob.handle_write(start_ice_checks()));
+        pump(alice, bob);
+
+        // RTP is nominated on both sides. RTCP has no pair, so ICE is not over.
+        REQUIRE(has_kind(drain_events(alice), IceAgentEvent::Kind::Nominated));
+        REQUIRE(has_kind(drain_events(bob), IceAgentEvent::Kind::Nominated));
+        CHECK(alice.state() != ChecklistState::Completed);
+        CHECK(bob.state() != ChecklistState::Completed);
+        REQUIRE(alice.checklist().pairs().size() == 1);
+
+        for (Agent* agent : {&alice, &bob}) {
+            const char* side = agent == &alice ? "the controlling side" : "the controlled side";
+            INFO(side);
+            const auto r = agent->handle_write(
+                add_local_candidate(host_candidate(late_local, kComponentRtcp)));
+            REQUIRE_FALSE(r.has_value());
+            CHECK(r.error().message ==
+                  std::optional<std::string>{
+                      "a pair has been nominated; new candidates need a restart (RFC 8838 §13)"});
+            CHECK(agent->checklist().pairs().size() == 1);
+        }
+        // The peer's candidate is another matter: §13 binds the agent that
+        // would trickle it, and nothing tells the receiver to ignore one that
+        // arrives all the same. It is paired.
+        REQUIRE(
+            alice.handle_write(add_remote_candidate(host_candidate(late_remote, kComponentRtcp))));
+        CHECK(alice.checklist().pairs().size() == 2);
+    }
+
     TEST_CASE("an ICE restart reopens both sides") {
         Agent agent{trickle_config()};
         REQUIRE(agent.handle_write(add_local_candidate(host_candidate(local, kComponentRtp))));

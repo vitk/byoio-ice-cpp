@@ -143,11 +143,13 @@ nothing is left to try, so a still-trickling session isn't misdiagnosed as
 failed. When `trickle` is unset (the default), `Start()` marks both sides
 done immediately, matching plain one-shot ICE.
 
-Each side closes with its done signal, and both close when ICE concludes.
-After that a local candidate is refused with an error: RFC 8838 §13 has an
-agent "MUST NOT convey any more candidates" once it has conveyed
-end-of-candidates, or trickle new ones after nomination, so new candidates
-need an ICE restart. A remote candidate is ignored, since §14 has the agent
+Each side closes with its done signal, both close when ICE concludes, and
+the local side closes as soon as a pair is nominated -- on either side, since
+the controlled agent learns the nomination from the request that carried
+USE-CANDIDATE. After any of these a local candidate is refused with an
+error: RFC 8838 §13 has an agent "MUST NOT convey any more candidates" once
+it has conveyed end-of-candidates, or trickle new ones after nomination, so
+new candidates need an ICE restart. A remote candidate is ignored, since §14 has the agent
 "MUST ignore any newly received candidates": the message is the peer's, and
 the application can hand over whatever signaling delivers without having to
 filter. Peer-reflexive candidates learned from connectivity checks do not

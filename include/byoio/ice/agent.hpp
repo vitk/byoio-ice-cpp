@@ -240,6 +240,16 @@ public:
                     return Error{ErrorCategory::Invalid, 0,
                                  "ICE has concluded; new candidates need a restart (RFC 8838 §13)"};
                 }
+                // That rule is about the nomination, not the conclusion: one
+                // component's nomination leaves the others in progress, and
+                // ICE has not concluded while a check is in flight. The
+                // controlled agent is bound too; it learns the nomination from
+                // the request that carried USE-CANDIDATE.
+                if (!nominated_pair_.empty()) {
+                    return Error{
+                        ErrorCategory::Invalid, 0,
+                        "a pair has been nominated; new candidates need a restart (RFC 8838 §13)"};
+                }
                 if (local_done_) {
                     return Error{ErrorCategory::Invalid, 0,
                                  "local candidates were signaled complete (RFC 8838 §13)"};
@@ -252,12 +262,14 @@ public:
             }
             case IceAgentCmd::Kind::AddRemoteCandidate: {
                 // RFC 8838 §14: after receiving end-of-candidates the agent
-                // "MUST ignore any newly received candidates", and none can
-                // follow a nomination either (§13). Ignored rather than
-                // refused: the message is the peer's, and the application
+                // "MUST ignore any newly received candidates". Ignored rather
+                // than refused: the message is the peer's, and the application
                 // must be able to hand over whatever signaling delivers.
-                // Peer-reflexive candidates learned from checks do not come
-                // through here and are unaffected.
+                // §13 forbids the peer to trickle after a nomination as well;
+                // a candidate that arrives all the same is paired, since nothing
+                // tells the receiver to ignore it. Peer-reflexive candidates
+                // learned from checks do not come through here and are
+                // unaffected.
                 if (concluded_ || remote_done_) return {};
                 if (started_) {
                     insert_trickled_pairs(bounded_pairs(local_candidates_, {cmd.candidate}));

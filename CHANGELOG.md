@@ -240,6 +240,17 @@ people reading the history -- not a compatibility promise.
   are multiple pairs with the same priority, the pair with the lowest
   component ID is picked". The selector took whichever of them stood
   first in the list. One test; it failed before the fix.
+- **A local candidate is refused from the first nomination on, not only
+  once ICE has concluded.** RFC 8838 §13: "In all cases, an agent MUST
+  NOT trickle any new candidates within an ICE session after nomination
+  of a candidate pair". The gate was the conclusion, so between a
+  nomination and it -- a second component still to be satisfied, a check
+  still in flight -- a local candidate was still admitted. The controlled
+  side, which learns the nomination from the request that carried
+  USE-CANDIDATE, is bound as well. A remote candidate that arrives after
+  a nomination is still paired: §13 binds the agent that would trickle
+  it, and nothing tells the receiver to ignore it. A comment said the
+  receiver ignored it. One test; it failed before the fix.
 
 ## [0.17.0] — 2026-12-06
 

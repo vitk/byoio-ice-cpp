@@ -134,7 +134,7 @@ unit/integration tests; gaps are noted explicitly.
 | Post-`Start()` candidate addition + incremental pairing | §10 | covered, opt-in via `IceAgentConfig::trickle`; uses bounded pairing for the single-new-candidate case | M9 |
 | Inserting a newly paired candidate as Waiting | §12 | covered via `Checklist::add_pair()` | M9 |
 | Pruning a newly formed pair redundant with an existing one | §10 | covered with a simplification: a pair that is Succeeded or InProgress is never displaced (its outcome/priority isn't renegotiated); otherwise the higher-priority pair's fields win | M9 |
-| End-of-candidates indication (local + remote) gating Failed detection | §13/§14 | covered via `local_candidates_done()`/`remote_candidates_done()`; Failed is only declared once both sides are done and nothing remains pending | M9 |
+| End-of-candidates indication (local + remote) gating Failed detection; no local candidate after a nomination | §13/§14 | covered via `local_candidates_done()`/`remote_candidates_done()`; Failed is only declared once both sides are done and nothing remains pending; a local candidate is refused from the first nomination on, on the controlled side too | M9 |
 | Determining/discovering Trickle ICE support (ICE option token, half trickle) | §3/§16 | not covered: signaling-protocol concern, out of this library's scope | — |
 | Candidate order preservation while trickling | §17 | not covered: candidates are processed in whatever order `handle_write()` receives them | — |
 
