@@ -703,8 +703,13 @@ private:
     // Re-arm delay for a maintenance timer whose request timed out, so
     // maintenance retries instead of silently stopping: well under every
     // resource lifetime. maintenance_retry_at() shortens it when the
-    // resource would expire first, and never arms the retry later than the
-    // point from which one more attempt can still give up before expiry.
+    // resource would expire first: the retry is armed for the latest
+    // instant from which one more attempt can still give up before expiry.
+    // Once that instant has passed, the retry goes out a second after the
+    // give-up all the same. Under the default policy it always has: the
+    // first attempt at a refresh 60 s before expiry spends its 39.5 s
+    // window, and what is left of the 60 s is one last attempt, not one
+    // that can give up in time.
     static constexpr Duration kRefreshRetry = std::chrono::seconds(30);
 };
 

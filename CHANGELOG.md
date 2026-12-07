@@ -282,6 +282,15 @@ people reading the history -- not a compatibility promise.
   both now use `is_above_in_foundation()`. No behaviour change. Three tests
   of the function and one more of a trickled pair that outranks its
   foundation's pair on priority alone.
+- **The maintenance retry's deadline is timed by two tests, and the comment
+  on it is exact.** `TurnClient` is given a retransmission policy whose
+  give-up window is short enough for a second full attempt before
+  expiry, with and without `max_total_time`; the retry must go out at
+  expiry minus the measured window minus a second, and that attempt must
+  give up before expiry. No behaviour change. The comment on
+  `kRefreshRetry` no longer says the retry is never armed later than that
+  instant: under the default policy it always is, because the first
+  attempt at a refresh 60 s before expiry uses up its 39.5 s window.
 
 ## [0.17.0] — 2026-12-06
 

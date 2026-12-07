@@ -437,4 +437,81 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         }
         CHECK(retried);
     }
+
+    // The deadline itself. The three tests above only bound the retry from
+    // above: it goes out before expiry. This one times it. The retry is armed
+    // for the latest instant from which one more attempt can still give up
+    // before expiry, an instant computed from an estimate of the give-up
+    // window (give_up_estimate()). The window is measured here on the attempt
+    // that was just lost, so the estimate is compared with what a transaction
+    // of this client really takes: once under an ordinary policy, once under
+    // one capped by max_total_time. kRefreshRetry's 30 s would be past that
+    // instant in both.
+    struct RetryTimes {
+        int gave_up_at = -1;  // seconds; the attempt started at 240
+        int retried_at = -1;
+        int gave_up_again_at = -1;
+    };
+    auto retry_times = [](const RetxPolicy& policy) {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h(policy);
+        allocate_ok(h, 600);
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
+        h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+        const auto out = h.drain_one();
+        h.deliver(sign(make_createperm_success(turn_txn_of(to_span(out.bytes)))));
+        (void)h.poll_event();  // PermissionOk; the permission expires at +300 s
+
+        // The auto-refresh goes out at 240 s and nothing answers it.
+        h.advance(std::chrono::seconds(240));
+        h.drain_one();
+        RetryTimes t;
+        for (int now = 241; now <= 299; ++now) {
+            h.advance(std::chrono::seconds(1));
+            bool sent = false;
+            bool gave_up = false;
+            while (auto o = h.tc.poll_write()) {
+                auto m = byoio::turn::decode(to_span(o->bytes));
+                REQUIRE(m);
+                sent |= m.value().method == kMethodCreatePermission;
+            }
+            while (auto ev = h.poll_event()) {
+                gave_up |= ev->kind == TurnClientEvent::Kind::PermissionError;
+            }
+            if (gave_up) (t.gave_up_at < 0 ? t.gave_up_at : t.gave_up_again_at) = now;
+            if (sent && t.gave_up_at > 0 && t.retried_at < 0) t.retried_at = now;
+        }
+        return t;
+    };
+
+    TEST_CASE(
+        "a retry is armed at the latest instant from which one more attempt can still give up "
+        "before expiry") {
+        // One second, four retransmissions doubling, then eight seconds: a
+        // transaction gives up 23 s after it starts.
+        const RetxPolicy ordinary{.rto = std::chrono::seconds(1),
+                                  .max_retrans = 4,
+                                  .backoff_factor = 2.0,
+                                  .final_wait_multiplier = 8.0};
+        const auto t = retry_times(ordinary);
+        REQUIRE(t.gave_up_at == 263);
+        CHECK(t.retried_at == 300 - (t.gave_up_at - 240) - 1);
+        REQUIRE(t.retried_at == 276);  // not 263 + 30
+        REQUIRE(t.gave_up_again_at == 299);
+    }
+
+    TEST_CASE("the instant a retry is armed for honours a cap on the give-up window") {
+        // Uncapped, these retransmissions would take 71 s; the cap ends the
+        // transaction after 20.
+        RetxPolicy capped{.rto = std::chrono::seconds(1),
+                          .max_retrans = 6,
+                          .backoff_factor = 2.0,
+                          .final_wait_multiplier = 8.0};
+        capped.max_total_time = std::chrono::seconds(20);
+        const auto t = retry_times(capped);
+        REQUIRE(t.gave_up_at == 260);
+        CHECK(t.retried_at == 300 - (t.gave_up_at - 240) - 1);
+        REQUIRE(t.retried_at == 279);
+        REQUIRE(t.gave_up_again_at == 299);
+    }
 }
