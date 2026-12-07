@@ -97,6 +97,15 @@ people reading the history -- not a compatibility promise.
   now, which mark a mention. Three places credited RFC 4122 with a sentence
   that is the mDNS candidates draft's -- 'The unique name MUST consist of a
   version 4 UUID' -- and now name the draft. No code changed.
+- **Tests: the TURN-rescue scenario uses the retransmission policy every
+  other scenario uses.** `tests/ice_nat_sim_tests.cpp` had `relay_retx()`,
+  an RTO of 200 ms and five retransmissions, for its relayed scenario alone.
+  It was the workaround for a livelock that 0.5.0 removed: a retransmitted
+  copy of a relayed check re-triggered the peer's check and discarded the
+  one in flight. All 14 cases of the file pass with the ordinary policy
+  (30 ms, three retransmissions), and the scenario still fails when a
+  superseded check is discarded again, as it did with the old policy. No
+  product code changed.
 - **Documentation only: citations name the section that holds the rule.**
   The ICE module cited RFC 8445 with RFC 5245's section numbers: ICE-lite as
   "§4.2" in eleven places (it is §2.5), the 65535 local preference as
@@ -130,8 +139,8 @@ people reading the history -- not a compatibility promise.
   livelock that retiring the superseded check removed in 0.5.0 as if the
   check's RTO still had to stay below its round trip; they now say what a
   retired check does. So does the comment on the relay path's retransmission
-  policy in `tests/ice_nat_sim_tests.cpp`, which says the policy is not
-  needed for convergence -- measured, the policy itself is unchanged. An
+  policy in `tests/ice_nat_sim_tests.cpp`, which said the policy was needed
+  for convergence; it is not (measured), and the policy is gone. An
   ICE restart was set against a 'run old and new checklists side by side'
   model that RFC 8445 does not describe: §9
   flushes the previous state (the roles excepted) and §12.1 keeps the

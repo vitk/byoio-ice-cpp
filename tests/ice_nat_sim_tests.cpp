@@ -84,18 +84,10 @@ RetxPolicy fast_retx() {
 // is replaced, at every Ta tick, before any response can land. That used
 // to starve the pair forever: the re-trigger discarded the in-flight check
 // and its response with it. IceAgent now retires a superseded check instead
-// (retired_checks_; see kRelayTa below), so the re-trigger is harmless.
-//
-// relay_retx() dates from before that fix and is kept as it was: an RTO
-// near one round trip means a relayed check is rarely retransmitted, and
-// every retransmitted copy re-triggers the peer's check. It is not needed
-// for convergence -- with fast_retx()'s values (30ms, 3 retransmissions)
-// the TURN-rescue scenario below passes as well (every case in this file
-// did, checked 2026-12-07).
-RetxPolicy relay_retx() {
-    return RetxPolicy{
-        .rto = std::chrono::milliseconds(200), .max_retrans = 5, .final_wait_multiplier = 1.0};
-}
+// (retired_checks_), so the re-trigger is harmless. The TURN-rescue scenario
+// below runs with fast_retx() like every other: a relayed check is
+// retransmitted often there, and every copy re-triggers the peer's check.
+// With the retirement gone it does not complete.
 // Default pacing: RFC 8445 §7.3.1.4's retire-but-still-answer semantics (see
 // IceAgent's retired_checks_) make repeated triggers on the slow relay path
 // safe, so the old 1s-workaround pacing is no longer needed.
@@ -641,11 +633,11 @@ TEST_SUITE("ICE over SimNetwork: full NAT-traversal scenario matrix (M12d)") {
 
         TurnServer turn_server{net, pub};
 
+        // The retransmission policy is every scenario's, fast_retx(); the
+        // comment at kRelayTa says why that is safe on a relayed path.
         IceAgentConfig alice_ice_cfg = controlling_cfg();
-        alice_ice_cfg.retx_policy = relay_retx();
         alice_ice_cfg.ta = kRelayTa;
         IceAgentConfig bob_ice_cfg = controlled_cfg();
-        bob_ice_cfg.retx_policy = relay_retx();
         bob_ice_cfg.ta = kRelayTa;
         RelayPeer alice{net, alice_lan, turn_server.addr, "alice", "secret", alice_ice_cfg};
         RelayPeer bob{net, bob_lan, turn_server.addr, "alice", "secret", bob_ice_cfg};
