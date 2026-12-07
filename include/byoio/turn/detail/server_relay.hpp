@@ -167,13 +167,4 @@ inline result<void, Error> TurnServerAgent<CP>::handle_peer_icmp(TransportAddres
     return {};
 }
 
-template <class CP>
-inline bool TurnServerAgent<CP>::has_channel_for(const Allocation& alloc,
-                                                 const TransportAddress& peer) {
-    for (const auto& [ch, binding] : alloc.channels) {
-        if (binding.peer == peer) return true;
-    }
-    return false;
-}
-
 }  // namespace byoio::turn

@@ -364,15 +364,7 @@ public:
 
 private:
     // ---- state ----
-    enum class State {
-        Idle,
-        Allocating,
-        AllocatingReauth,
-        AllocatingRedirect,
-        Allocated,
-        Deleting,
-        Closed
-    } state_{State::Idle};
+    enum class State { Idle, Allocating, Allocated, Deleting, Closed } state_{State::Idle};
 
     // Deletion intent latches maintenance suspension: every re-arm site
     // (refresh/permission/channel successes, give-up retries) honors it, so

@@ -271,6 +271,11 @@ people reading the history -- not a compatibility promise.
   300 reported on stderr as the failure it is. The four programs parse
   their arguments with one helper, `examples/example_args.hpp`, and
   `examples/README.md` states the exit-status convention.
+- **Leftovers, again: two TURN client states nothing assigned and a server
+  helper nothing called are gone.** `TurnClient`'s private
+  `AllocatingReauth` and `AllocatingRedirect`, and
+  `TurnServerAgent::has_channel_for()`, were dead code. They were private
+  members, so nothing a consumer wrote can name them. No behaviour change.
 
 ## [0.17.0] — 2026-12-06
 

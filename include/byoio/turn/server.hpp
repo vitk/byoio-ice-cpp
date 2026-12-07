@@ -641,8 +641,6 @@ private:
     result<void, Error> handle_peer_icmp(TransportAddress relayed, TransportAddress peer,
                                          Icmp icmp);
 
-    static bool has_channel_for(const Allocation& alloc, const TransportAddress& peer);
-
     // ---- timers ----
 
     void expire_cache(TimePoint now);
