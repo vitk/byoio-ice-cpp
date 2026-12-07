@@ -183,6 +183,18 @@ people reading the history -- not a compatibility promise.
   Allocate, the server's 401, the signed re-issue, the relay socket the
   server asks its adapter for, and the relayed address the client ends
   on, each with an expectation.
+- **The constant-time gate's two harnesses check what they promised.**
+  The mutation harness now has two controls that cannot change a verdict
+  and must go unnoticed (a reworded comment, a name nothing reads); a
+  control that fails tests is reported and fails the harness, because a
+  suite that fails on any replaced module would kill every mutant for
+  free. Its `--selftest` runs it against outcomes that are known and
+  requires each to be rejected for its own reason; CI runs it first. The
+  shell negative control accepted any exit 1 from the gate, while its
+  own header and the Python control required the branch or the call to
+  be named: it now requires that too, and prints what was named. It
+  also copies `include/` so that a symlinked tree cannot make it mutate
+  the real one, and refuses to touch a copy that is the original.
 
 ## [0.17.0] — 2026-12-06
 

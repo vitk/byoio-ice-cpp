@@ -138,7 +138,12 @@ jobs:
       - name: Mutation-test the gate's own tests
         # A test that cannot be made to fail is not a test: break the
         # analyzer one rule at a time, and require a test to notice each time.
-        run: python3 tools/mutation_test_constant_time_gate.py
+        # Two controls that cannot change a verdict must go unnoticed, or
+        # the kills prove nothing; --selftest first runs the harness against
+        # outcomes that are known and requires each to be rejected.
+        run: |
+          python3 tools/mutation_test_constant_time_gate.py --selftest
+          python3 tools/mutation_test_constant_time_gate.py
       - name: Gate passes on the real helper
         # Baseline x86-64 with clang and g++, and the wider instruction sets a
         # consumer may target: x86-64-v3 is AVX2, skylake-avx512 is AVX-512
@@ -165,7 +170,8 @@ jobs:
         # too: with AVX2, g++ -O3 vectorizes even an early-exit loop -- the
         # first run of this control on the runner found an operand spelling
         # the gate could not read. The control fails unless every
-        # (mutation, compiler, level) makes the gate report a violation.
+        # (mutation, compiler, level) makes the gate report a violation and
+        # name the branch or call it saw: exit 1 alone is not detection.
         run: >-
           tools/constant_time_negative_control.sh
           clang++ g++

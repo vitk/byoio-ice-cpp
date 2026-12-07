@@ -13,7 +13,16 @@ branch that did not end a basic block; a register table that mapped %dl to
 that no test kills is a rule nothing is testing; a mutant that no longer
 applies means the rule moved, and the mutant must follow it.
 
+Two controls must go unnoticed (CONTROLS). Every mutant being killed proves
+something only if the tests do not fail on a change that cannot matter: a
+suite that fails on any replaced module would kill all of them for free. A
+control that fails tests is reported as NOTICED and fails the harness.
+
 Usage: python3 tools/mutation_test_constant_time_gate.py [--full]
+       --selftest   the harness against outcomes that are known (every
+                    replaced module fails; every one passes; a pattern that no
+                    longer applies), each of which it must reject. Runs no
+                    test of the gate; CI runs it before the harness.
        --full also runs the end-to-end tests for each mutant (they compile the
                real header; about ten times slower). CI runs the default.
 """
@@ -214,6 +223,21 @@ MUTANTS = [
                 for op in ops[:1]:''')]),
 ]
 
+# Changes the tests must NOT notice. Every mutant above being killed proves the
+# tests see each rule only if they are blind to what cannot matter: a suite
+# that fails on any replaced module (an identity compared across modules, an
+# import that only works the first time) kills all of them for free. A control
+# that is noticed is reported as NOTICED and fails the harness: until it is
+# fixed, no kill above means anything. --selftest runs the harness against
+# outcomes that are known, this one included.
+CONTROLS = [
+    ("CONTROL: a comment is reworded", [
+        ('# Three entry points, because the compiler generates three different shapes:',
+         '# Three entry points: the compiler generates three shapes.')]),
+    ("CONTROL: a name nothing reads is added", [
+        ('import tempfile\n', 'import tempfile\n_CONTROL = 1  # nothing reads this\n')]),
+]
+
 
 def leaves(suite):
     """The test cases in a suite of suites of cases."""
@@ -245,40 +269,149 @@ def tests_run(output):
     return int(m.group(1)) if m else 0
 
 
-def main(argv):
-    full = "--full" in argv
-    with open(SOURCE) as f:
-        source = f.read()
-    failed, out = run(gate, full)
-    print("baseline: %d tests against the real analyzer, %d failed" % (tests_run(out), failed))
+def evaluate(source, full, run_tests=run):
+    """One pass of the harness over `source`, the analyzer with `run_tests` in
+    place of its tests. -> (exit status, output lines)."""
+    out = []
+    failed, baseline = run_tests(gate, full)
+    out.append("baseline: %d tests against the real analyzer, %d failed"
+               % (tests_run(baseline), failed))
     if failed:
-        print(out[-3000:])
-        return 1
+        out.append(baseline[-3000:])
+        return 1, out
 
-    survivors, unapplied = [], []
-    for name, edits in MUTANTS:
+    def module_with(edits):
+        """(the source with `edits` applied and executed, None) or (None, how
+        often the first pattern that did not apply was found)."""
         src = source
         for old, new in edits:
             if src.count(old) != 1:
-                print("  NOT APPLIED  %-62s (pattern found %d times)" % (name, src.count(old)))
-                unapplied.append(name)
-                break
+                return None, src.count(old)
             src = src.replace(old, new)
+        module = types.ModuleType("check_constant_time_mutant")
+        module.__file__ = SOURCE
+        exec(compile(src, SOURCE, "exec"), module.__dict__)
+        return module, None
+
+    survivors, unapplied, noticed, controls_unapplied = [], [], [], []
+    for name, edits in MUTANTS:
+        module, count = module_with(edits)
+        if module is None:
+            out.append("  NOT APPLIED  %-62s (pattern found %d times)" % (name, count))
+            unapplied.append(name)
         else:
-            module = types.ModuleType("check_constant_time_mutant")
-            module.__file__ = SOURCE
-            exec(compile(src, SOURCE, "exec"), module.__dict__)
-            failed, _ = run(module, full)
+            failed, _ = run_tests(module, full)
             if failed:
-                print("  killed       %-62s by %d test(s)" % (name, failed))
+                out.append("  killed       %-62s by %d test(s)" % (name, failed))
             else:
-                print("  SURVIVED     %s" % name)
+                out.append("  SURVIVED     %s" % name)
                 survivors.append(name)
+    for name, edits in CONTROLS:
+        module, count = module_with(edits)
+        if module is None:
+            out.append("  NOT APPLIED  %-62s (pattern found %d times)" % (name, count))
+            controls_unapplied.append(name)
+            continue
+        failed, _ = run_tests(module, full)
+        if failed:
+            out.append("  NOTICED      %-62s by %d test(s)" % (name, failed))
+            noticed.append(name)
+        else:
+            out.append("  unnoticed    %s" % name)
     tests.gate = gate
-    print("%d mutants, %d killed, %d survived, %d not applied"
-          % (len(MUTANTS), len(MUTANTS) - len(survivors) - len(unapplied),
-             len(survivors), len(unapplied)))
-    return 1 if survivors or unapplied else 0
+    out.append("%d mutants, %d killed, %d survived, %d not applied; "
+               "%d controls, %d unnoticed (as they must be), %d noticed, %d not applied"
+               % (len(MUTANTS), len(MUTANTS) - len(survivors) - len(unapplied),
+                  len(survivors), len(unapplied),
+                  len(CONTROLS), len(CONTROLS) - len(noticed) - len(controls_unapplied),
+                  len(noticed), len(controls_unapplied)))
+    return (1 if survivors or unapplied or noticed or controls_unapplied else 0), out
+
+
+def selftest():
+    """The harness against outcomes that are known, with its tests replaced
+    so nothing is compiled or run. Each must be rejected for the one reason
+    it is about: where a pattern is missing, every other mutant is killed and
+    the controls go unnoticed, so that nothing but the missing pattern can
+    make the harness exit 1. (A scenario rejected for another reason is how
+    this selftest passed twice while it was written.)"""
+    with open(SOURCE) as f:
+        source = f.read()
+    ran = "Ran 1 test in 0.0s"
+
+    def passes(module, full):
+        return 0, ran
+
+    def fails_all(module, full):
+        return 1, ran
+
+    def fails_replacements(module, full):
+        # The realistic failure: the real analyzer passes, every replaced
+        # module fails -- the control included.
+        return (0, ran) if module is gate else (1, ran)
+
+    def healthy_except(mutants_applied):
+        """What a healthy run looks like to the harness when `mutants_applied`
+        of the mutants compile: each one that runs fails a test, and each
+        control, which runs after them, passes."""
+        calls = []
+
+        def run_tests(module, full):
+            if module is gate:
+                return 0, ran
+            calls.append(module)
+            return (1, ran) if len(calls) <= mutants_applied else (0, ran)
+        return run_tests
+
+    def gone(pattern):
+        """`pattern` with a space inside it, so that it no longer occurs in
+        the source it was taken from."""
+        cut = len(pattern) // 2
+        return pattern[:cut] + " " + pattern[cut:]
+
+    VERDICTS = ("  killed", "  SURVIVED", "  NOT APPLIED", "  NOTICED", "  unnoticed")
+
+    def shows(marker):
+        return lambda status, out: status == 1 and any(marker in line for line in out)
+
+    scenarios = [  # (name, source, the tests, what counts as rejection, said how)
+        ("the real analyzer's own tests fail", source, fails_all,
+         lambda status, out: status == 1 and not any(l.startswith(VERDICTS) for l in out),
+         "exit 1 before any verdict"),
+        ("the tests fail on every replaced module, the control included",
+         source, fails_replacements, shows("NOTICED"), "a NOTICED line"),
+        ("the tests pass on every replaced module, the mutants included",
+         source, passes, shows("SURVIVED"), "a SURVIVED line"),
+        ("a mutant's pattern is no longer in the analyzer",
+         source.replace(MUTANTS[0][1][0][0], gone(MUTANTS[0][1][0][0])),
+         healthy_except(len(MUTANTS) - 1), shows("NOT APPLIED"), "a NOT APPLIED line"),
+        ("a control's pattern is no longer in the analyzer",
+         source.replace(CONTROLS[0][1][0][0], gone(CONTROLS[0][1][0][0])),
+         healthy_except(len(MUTANTS)), shows("NOT APPLIED"), "a NOT APPLIED line"),
+    ]
+    rejected = 0
+    for name, src, run_tests, is_rejected, how in scenarios:
+        status, out = evaluate(src, False, run_tests)
+        if is_rejected(status, out):
+            rejected += 1
+            print("selftest OK: %s -- rejected (%s)" % (name, how))
+        else:
+            print("selftest FAILED: %s -- not rejected (exit %d, expected %s):"
+                  % (name, status, how))
+            print("\n".join(out[-25:]))
+    print("selftest: %d scenarios, %d rejected" % (len(scenarios), rejected))
+    return 0 if rejected == len(scenarios) else 1
+
+
+def main(argv):
+    if "--selftest" in argv:
+        return selftest()
+    full = "--full" in argv
+    with open(SOURCE) as f:
+        source = f.read()
+    status, out = evaluate(source, full)
+    print("\n".join(out))
+    return status
 
 
 if __name__ == "__main__":

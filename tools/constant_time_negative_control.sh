@@ -55,7 +55,17 @@ for cc in "${compilers[@]}"; do describe "$cc"; done
 broken=0
 while read -r mutation; do
     mut="$(mktemp -d)"
-    cp -r "$ROOT/include" "$mut/include"
+    # -L: were include/ itself a symlink, `cp -r` would copy the link, and the
+    # mutator would write through it into the real tree. (It happened once,
+    # from a stand-in layout that symlinked include/; the header was restored
+    # from git.) The -ef test below does not trust the copy either: it is
+    # true for one file reached through any number of links.
+    cp -rL "$ROOT/include" "$mut/include"
+    if [ "$ROOT/include/byoio/stun/integrity.hpp" -ef "$mut/include/byoio/stun/integrity.hpp" ]; then
+        echo "::error::the copy of include/byoio/stun/integrity.hpp is the original under $ROOT -- refusing to mutate the real tree"
+        rm -rf "$mut"
+        exit 2
+    fi
     # Fail HERE if the mutator cannot find the helper (renamed?). Left alone,
     # the copy would be unmutated, the gate would rightly pass it, and this
     # control would blame the gate.
@@ -70,10 +80,19 @@ while read -r mutation; do
             # assignment would exit before the status is captured.
             status=0
             output="$(INCLUDE="$mut/include" run_gate "$cc" "$opt" 2>&1)" || status=$?
-            if [ "$status" -eq 1 ]; then
-                echo "negative control OK: $cc $opt rejects '$mutation' as a violation"
+            # What the gate named: the branch, by the compare that set its
+            # flags, or the call, by its target. The same requirement as the
+            # end-to-end control in test_constant_time_gate.py; until this
+            # control made it too, exit 1 alone passed here.
+            named="$(printf '%s\n' "$output" | grep -m1 -e "target:" -e "EFLAGS set by" | sed 's/^ *//')"
+            if [ "$status" -eq 1 ] && [ -n "$named" ]; then
+                echo "negative control OK: $cc $opt rejects '$mutation' as a violation ($named)"
             elif [ "$status" -eq 0 ]; then
                 echo "::error::the gate PASSED a '$mutation' body with $cc $opt -- it no longer detects what it exists to detect"
+                broken=1
+            elif [ "$status" -eq 1 ]; then
+                echo "::error::the gate exited 1 for the '$mutation' body with $cc $opt but named no branch or call -- that is not detection:"
+                printf '%s\n' "$output" | sed 's/^/    /'
                 broken=1
             else
                 echo "::error::the gate could not analyze the '$mutation' body with $cc $opt (exit $status) -- that is not detection:"
