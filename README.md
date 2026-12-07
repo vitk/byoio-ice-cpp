@@ -721,7 +721,10 @@ checks), `stun_loopback_test`, `turn_echo`, `turn_coturn_test`, `ice_echo`, and
 self-contained). An ASan+UBSan build is green with no sanitizer trips.
 clang-format is enforced in CI ([ci.yml](.github/workflows/ci.yml), which also
 runs the gcc/clang build matrix, sanitizer, fuzz-smoke, and coverage jobs, and
-the tests of the repository's own tools under `tools/`).
+the tests of the repository's own tools under `tools/`). Every public header
+is compiled there in a translation unit of its own, with g++ and clang++, so
+that a header can be included alone (`tools/check_headers.py`; see
+[tools/README.md](tools/README.md)).
 clang-tidy runs in CI as a blocking job (`--warnings-as-errors=*` on the
 command line; `.clang-tidy` itself keeps the advisory defaults for local
 runs).

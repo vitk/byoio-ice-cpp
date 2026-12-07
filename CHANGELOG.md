@@ -32,6 +32,24 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+### Added
+
+- **The header check: every public header compiled in a translation unit of
+  its own.** Nothing verified that a header under `include/byoio/` compiles
+  when it is included alone. A header that compiles only because another was
+  included before it can leave a build and its tests green --
+  `turn/detail/server_relay.hpp` without its include of `turn/server.hpp`
+  passes the full build and all 25 suites with g++ and with clang++ -- and
+  fails for the consumer who includes it by itself. `tools/check_headers.py`
+  compiles each
+  header with nothing before its `#include` and with the project's warning
+  flags. Its selftest covers every verdict it must give, a mutation test
+  requires that selftest to notice each of eleven breaks of the check, and a
+  negative control adds two broken headers to a copy of `include/` and
+  requires the check to fail on exactly those. CI's `tools` job runs all of
+  it with g++ and clang++ on every push. All 58 headers compile on their own
+  today; no header changed.
+
 ### Fixed
 
 - **Documentation only: citations name the section that holds the rule.**

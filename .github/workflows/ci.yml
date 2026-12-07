@@ -5,7 +5,9 @@
 #               The tree is clean under clang-format 18 and 21 with this config.
 #   tools     - tests of the repository's own tools: the RFC tool's suite,
 #               run on a cache of the whole manifest fetched from
-#               rfc-editor.org. A skipped test fails the job.
+#               rfc-editor.org, and the header check: every public header
+#               compiled in a translation unit of its own, with g++ and
+#               clang++. A skipped test fails the job.
 #   release-check - a consumer's view of the pushed commit: the documented
 #               install, a consumer built through pkg-config, find_package
 #               and FetchContent, and the version agreeing wherever it is
@@ -60,25 +62,73 @@ jobs:
           \( -name '*.hpp' -o -name '*.cpp' \) -print0
           | xargs -0 clang-format --dry-run --Werror
 
+  # The repository's own checks. Each is a program, and each arrives with
+  # the proof that it can fail.
+  #
   # rfc_tool's table-of-contents reader: one fixture per layout, plus its
-  # check of every cached RFC against the headings of its body. No compiler;
-  # the one external thing it needs is the RFC Editor, which the job fetches
-  # the whole manifest from, since a fresh runner has no cache. A failed
+  # check of every cached RFC against the headings of its body. The one
+  # external thing it needs is the RFC Editor, which the job fetches the
+  # whole manifest from, since a fresh runner has no cache. A failed
   # download exits 1, and a skipped test fails the step: a check that passes
   # by not having run covers nothing. `shell: bash` gives the pipeline
   # pipefail, so the suite's own exit status is the step's.
+  #
+  # The header check (tools/check_headers.py) compiles every public header
+  # in a translation unit that holds nothing but its #include, with the
+  # project's warning flags. A header that compiles only because another one
+  # was included before it leaves a build green whenever the library's own
+  # translation units have that other one first, and fails for the consumer
+  # who includes it alone. In the const-time job's order: the
+  # tool's own tests, the mutation test of those tests, the check on the real
+  # tree, and its NEGATIVE control.
   tools:
-    name: tools (rfc_tool tests)
+    name: tools (the repository's own checks)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+      - name: Install dependencies
+        # libssl-dev: transport/tls_stream.hpp includes OpenSSL's headers.
+        # clang is asked for by name as well: clang++ is on the runner image
+        # today (the build matrix uses it after installing libssl-dev alone),
+        # and this job does not lean on that staying so.
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev clang
       - name: rfc_tool tests
         shell: bash
         run: |
           python3 tools/rfc_tool.py fetch --all
           python3 tools/test_rfc_tool.py -v 2>&1 | tee rfc_tool_tests.log
           ! grep -q "skipped" rfc_tool_tests.log
+      - name: The header check's own tests
+        # On trees it writes itself, every verdict the check must give --
+        # with each compiler the check is run with below.
+        run: |
+          python3 tools/check_headers.py selftest
+          python3 tools/check_headers.py selftest --cxx clang++
+      - name: Mutation-test the header check's selftest
+        # The selftest is the only thing that says the check can fail, and it
+        # is code too: break the check one rule at a time, and require the
+        # selftest to notice each time. A control that changes only a comment
+        # must survive; --selftest first runs the harness against outcomes
+        # that are known.
+        run: |
+          python3 tools/mutation_test_check_headers.py --selftest
+          python3 tools/mutation_test_check_headers.py
+      - name: Every public header compiles on its own (g++ and clang++)
+        # --min 50: a header, or a few, may go and the run stays meaningful;
+        # an empty directory or a wrong path must fail, not pass as a run
+        # with nothing to compile.
+        run: |
+          python3 tools/check_headers.py check --min 50
+          python3 tools/check_headers.py check --cxx clang++ --min 50
+      - name: NEGATIVE control - the header check must FAIL on broken headers
+        # A copy of include/ with two headers added: one that needs a prior
+        # include, one with a warning. The check must fail on exactly those
+        # two, with each compiler. A pass on the real tree says nothing if
+        # the check cannot tell these two apart from the real ones.
+        run: |
+          python3 tools/check_headers.py control
+          python3 tools/check_headers.py control --cxx clang++
 
   # A consumer's view of the pushed commit: the documented install, a
   # consumer built through pkg-config, find_package and FetchContent, and

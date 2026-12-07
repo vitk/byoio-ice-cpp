@@ -95,6 +95,44 @@ mutation as "no longer detects what it exists to detect", a gate that cannot
 analyze one as "not detection", and one that exits 1 without naming a branch
 or a call as "not detection" too.
 
+# The header check
+
+A header that relies on another one being included before it compiles in this
+tree for as long as each translation unit in it has that other one first, and
+fails for a consumer who includes it alone. A build sees some such breaks and
+not others: it catches a broken header as soon as one translation unit
+includes it without the header it leans on having come first, and is blind to
+a header that is only ever included after the one it leans on.
+`tools/check_headers.py` compiles each public header in a translation unit
+that holds nothing but its `#include`, with the project's warning flags
+(`-std=c++20 -Wall -Wextra -Wpedantic -Werror`), and fails if any does not
+compile.
+
+| Command | Role |
+|---|---|
+| `check [--cxx CXX] [--min N] [--include-dir DIR] [--subdir NAME] [--flag FLAG …] [-j N] [-v]` | The check. Every `*.hpp` under `include/byoio/`, the directory CMake installs whole, so the set is what a consumer receives. Exit 0: all compiled. Exit 1: at least one did not, each named with the compiler's first error. Exit 2: the run proved nothing -- no header found, fewer than `--min`, or a compile the compiler never ran -- which is not a pass. The compiler is `$CXX`, else `c++`; GCC or Clang. |
+| `selftest` | The tool on trees it writes itself: every verdict it must give, and the output each must print. A self-contained tree passes; a header that needs a prior include is the only one named; nothing to check, a directory that is not there, `--min` not met, a compiler that is not there and a compile the compiler never ran are each exit 2, never a pass; the warning flags reach the compiler; `--subdir` keeps a broken header outside it out of the run. |
+| `control` | A copy of this repository's `include/` with four headers added, two of them broken in the two ways the check must see: one that uses a name without including the header that declares it, and one with a warning. The check must fail on exactly those two. |
+| `mutation_test_check_headers.py` | Breaks the check one rule at a time and requires `selftest` to notice each break, naming the scenario that did: a failing compile counted as success, an exit of 0 whatever happened, nothing found taken as a pass, the flags dropped, a preamble before the include, `--min` not enforced, a summary that counts something else, a header not named, its error not shown, a compile that never ran taken for a failed header, and one reported only when it happened to every header. A control that changes only a comment must survive. `--selftest` runs the harness against outcomes that are known; CI runs it first. |
+
+```sh
+python3 tools/check_headers.py check                 # the headers under include/byoio
+python3 tools/check_headers.py check --cxx clang++
+python3 tools/check_headers.py selftest
+python3 tools/mutation_test_check_headers.py --selftest
+python3 tools/mutation_test_check_headers.py
+python3 tools/check_headers.py control
+```
+
+CI runs all of it in the `tools` job on every push, with g++ and clang++, in
+the const-time job's order: the tool's own tests, the mutation test of those
+tests, the check on the real tree with `--min 50`, and the negative control.
+
+It compiles, it does not link: a template that fails only on instantiation,
+and a symbol without a definition, are not this check's to find (the build
+and the tests are). GCC and Clang only. `transport/tls_stream.hpp` includes
+OpenSSL's headers, so the check needs them too (`libssl-dev`).
+
 # The release check
 
 `tools/release_check/release-check.sh` looks at a commit the way a consumer
