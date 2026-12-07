@@ -13,11 +13,14 @@
   { "number": 6062, "note": "TURN TCP allocations (Connect/ConnectionBind/ConnectionAttempt) -- codec-only, state machine not covered" },
   { "number": 5769, "note": "STUN test vectors used in crypto/codec round-trip tests" },
   { "number": 5389, "note": "STUN (obsoleted by 8489); kept for historical attribute-encoding comparison" },
-  { "number": 3489, "note": "Legacy pre-STUN protocol; explicitly not supported (non-goal), referenced for contrast" },
+  { "number": 3489, "note": "Classic STUN (2003; obsoleted by 5389). Its Full/Restricted/Port-Restricted Cone and Symmetric NAT classes are include/byoio/netsim's NatPresets; classic STUN itself is not supported (non-goal), referenced for contrast" },
   { "number": 4648, "note": "Base64 encoding, used for SDP exchange in examples/ice_nice_interop_test.cpp" },
   { "number": 4291, "note": "IPv6 addressing architecture (:: compression) used by SDP candidate address parsing" },
   { "number": 3986, "note": "URI generic syntax, referenced by stun:/stuns: URI parsing" },
   { "number": 4231, "note": "HMAC-SHA256 test vectors used in tests/crypto_tests.cpp" },
   { "number": 2202, "note": "HMAC-SHA1 test vectors used in tests/crypto_tests.cpp" },
-  { "number": 4122, "note": "UUID: the version 4 bit layout of generated mDNS candidate names (include/byoio/ice/mdns.hpp, mDNS candidates draft §3.1.1 step 3)" }
+  { "number": 4122, "note": "UUID: the version 4 bit layout of generated mDNS candidate names (include/byoio/ice/mdns.hpp, mDNS candidates draft §3.1.1 step 3)" },
+  { "number": 4787, "note": "NAT behavioral requirements for unicast UDP: the mapping and filtering behavior axes that include/byoio/netsim's NatBox models and docs/conformance.md reports against" },
+  { "number": 5245, "note": "ICE, obsoleted by 8445. Cited for aggressive nomination, which RFC 8445 deprecates (docs/conformance.md), and as the source of section numbers that older text cites under RFC 8445's name" },
+  { "number": 6335, "note": "The port-number registry: the Dynamic (Private or Ephemeral) Ports, 49152-65535, that include/byoio/netsim draws ephemeral ports from" }
 ]

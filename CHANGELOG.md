@@ -160,6 +160,21 @@ people reading the history -- not a compatibility promise.
   `poll_peers`, a function that does not exist, is out of the echo
   example's. The CI header says seven fuzzers and names the job by its
   id, and `.gitignore` lists `.cache/` once.
+- **`rfc_tool.py` reads a fourth table-of-contents layout, and its test
+  suite passes on a full cache.** `toc` printed nothing for RFC 5389:
+  its entries start in column 0 like the headings of the body, so the
+  first one was taken for the first section. Only the page number at the
+  end of an entry tells the two apart now. The suite failed on any
+  machine with the whole manifest cached (six of 26 tests) and passed in
+  CI only because a fresh runner has no cache and the test was skipped.
+  It now knows that RFC 2202 has no table, that RFC 3986 labels
+  appendices as `A.  Title`, and the 28 headings the tables of RFC
+  3986, 4291, 6335 and 8839 leave out by their own doing, and it reads a
+  document's headings without the tool's rule for where a table ends.
+  The CI job fetches the manifest first and fails on a skipped test, and
+  `fetch` exits 1 when a download fails. The manifest gains RFC 4787,
+  5245 and 6335, which the tree cites, and RFC 3489's note no longer
+  calls STUN a "legacy pre-STUN protocol".
 
 ## [0.17.0] — 2026-12-06
 

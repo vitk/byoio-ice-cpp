@@ -1,21 +1,23 @@
 #!/usr/bin/env python3
 """Tests for rfc_tool.py's `toc` command.
 
-The table of contents of a plaintext RFC comes in three layouts: dot
+The table of contents of a plaintext RFC comes in four layouts: dot
 leaders with a page number (RFC 7675, 7983, 8445), the dots run together
-against the page number (RFC 8489), and bare entries (RFC 8656; RFC 8838
-too, with one title wrapped over two lines). The command used to recognize
-only the first, and printed nothing for the other two. Each layout is a
-short fixture here, written as the RFC renders it, with the page header and
-footer that fall inside a table that runs over a page. The last test reads
-every RFC in the local cache -- skipped where there is none, as in CI -- and
-requires each printed entry to be a heading of the body, and each heading of
-the body to be an entry, except headings the RFC's own table is known to
-leave out (RFC 4122's does; UNLISTED_HEADINGS names them). That check reads
-the table with entries_of(), which has a test of its own: a mismatch can be
-blamed on `toc` only if the reading is right first. What it compares is
-disagreements(), which is tested on a small table, so that part is covered
-where there is no cache too.
+against the page number (RFC 8489), bare entries (RFC 8656; RFC 8838 too,
+with one title wrapped over two lines), and entries flush left with the dots
+run together (RFC 5389). The command used to recognize only the first, and
+printed nothing for the others. Each layout is a short fixture here, written
+as the RFC renders it, with the page header and footer that fall inside a
+table that runs over a page. The last test reads every RFC in the local
+cache -- skipped where there is none -- and requires each printed entry to
+be a heading of the body, and each heading of the body to be an entry,
+except headings the RFC's own table is known to leave out (UNLISTED_HEADINGS
+names them, for five RFCs). The headings are read without the tool: a line
+in column 0 that ends with a page number is an entry of a table, and any
+other is a heading. That check reads the table with entries_of(), which has
+a test of its own: a mismatch can be blamed on `toc` only if the reading is
+right first. What it compares is disagreements(), which is tested on a small
+table, so that part is covered where there is no cache too.
 
 Run: python3 tools/test_rfc_tool.py [-v]
 """
@@ -128,6 +130,25 @@ BARE_WRAPPED_TOC = [
 BARE_WRAPPED = ("Table of Contents\n\n" + "\n".join(BARE_WRAPPED_TOC) +
                 "\n\n1.  Introduction\n\n   Body text.\n")
 
+# RFC 5389 prints its entries flush left, like the headings of the body, and
+# runs the dots together against the page number. One entry too long for a
+# line continues on the next, indented; its first line has no page number.
+FLUSH_LEFT = """\
+Table of Contents
+
+1. Introduction ....................................................4
+2. Evolution from RFC 3489 .........................................4
+   7.1. Forming a Request or an Indication ........................12
+        16.2.1. Attack I: Distributed DoS (DDoS) against a
+               Target ............................................41
+""" + OVER_THE_PAGE + """\
+8. FINGERPRINT Mechanism ..........................................20
+
+1.  Introduction
+
+   Body text.
+"""
+
 NO_TABLE = """\
 Example
 
@@ -164,12 +185,15 @@ Table of Contents
 _TOKEN = r"(?:\d+(?:\.\d+)*|Appendix [A-Z](?:\.\d+)*|[A-Z]\.\d+(?:\.\d+)*)\."
 _ENTRY = re.compile(r"^(" + _TOKEN + r")\s+(\S.*)$")
 # An appendix labelled by its letter alone. RFC 4122's table lists
-# "A. Appendix A - Sample Implementation"; the heading is
-# "Appendix A.  Appendix A - Sample Implementation".
-_LABEL = re.compile(r"^([A-Z])\. (\S.*)$")
+# "A. Appendix A - Sample Implementation" and RFC 3986's
+# "A.  Collected ABNF for URI"; the headings are "Appendix A.  ...". One
+# space follows the letter, or two.
+_LABEL = re.compile(r"^([A-Z])\.\s+(\S.*)$")
 _PAGE_NUMBER = re.compile(r"[\s.]*\d+\s*$")
-# A page number written after a dot: ".....11", ". . . . 40", ".   5".
-_LEADER = re.compile(r"\.[\s.]*\d+\s*$")
+# A page number written after a dot leader: ".....11", ". . . . 40", ".   5".
+# Two dots at least, or one after a space, as in the tool, so that a title
+# ending in a version number is no page.
+_LEADER = re.compile(r"(?:\.{2,}[\s.]*|\s\.[\s.]*)\d+\s*$")
 
 
 def exit_status(code):
@@ -252,13 +276,15 @@ def entries_of(toc):
 
 
 def headings_of(lines):
-    """({token: title}, [unnumbered column-0 lines]) of the body that follows
-    the table of contents. A heading too long for one line continues on the
-    next, indented. A lone appendix letter is that appendix (split_entry)."""
-    start = next(i for i, line in enumerate(lines) if line.rstrip() == "Table of Contents")
-    first = next(i for i in range(start + 1, len(lines)) if rfc_tool._HEADING_RE.match(lines[i]))
-    paginated = any(_LEADER.search(line) for line in lines[start:first])
-    tokens, bare, i = {}, [], first
+    """({token: title}, [unnumbered column-0 lines]) of a document's
+    headings, read without the tool's help: a line in column 0 that ends
+    with a page number is an entry of the table of contents, and any other
+    is a heading. (A bare table indents its entries; a paginated one gives
+    each its page.) A heading too long for one line continues on the next,
+    indented, as does an entry. A lone appendix letter is that appendix
+    (split_entry)."""
+    title_line = next((i for i, line in enumerate(lines) if line.rstrip() == "Table of Contents"), 0)
+    tokens, bare, i = {}, [], title_line
     while i < len(lines):
         line = lines[i]
         if line and not line.startswith((" ", "\x0c")) and not rfc_tool.is_boilerplate(line):
@@ -266,25 +292,42 @@ def headings_of(lines):
             while i + 1 < len(lines) and lines[i + 1].startswith(" "):
                 i += 1
                 text = join(text, lines[i].strip())
-            token, title = split_entry(text)
-            if token:
-                tokens[token] = normalize(title, False)
-            else:
-                bare.append(normalize(text, False))
+            if not _LEADER.search(text):
+                token, title = split_entry(text)
+                if token:
+                    tokens[token] = normalize(title, False)
+                else:
+                    bare.append(normalize(title, False))
         i += 1
     return tokens, bare
 
 
 # Headings of the body that an RFC's own table of contents does not list.
-# RFC 4122 sets the four sub-subsections of 4.2.1 as headings, in column 0
-# like every other, and its table stops at 4.2.1 and 4.2.2. `toc` prints the
-# table as the RFC lays it out, so these four are missing there by the RFC's
-# doing, not the tool's. The check below requires the set of unlisted
-# headings to be exactly this: one more means the tool dropped an entry, and
-# one listed here that the table does print means the exception is stale.
+# Each of these RFCs sets sub-subsections as headings, in column 0 like every
+# other, and its table stops above them: RFC 4122 leaves out the four under
+# 4.2.1, RFC 3986 the three under 6.2.2, RFC 4291 the two under 2.5.5, RFC
+# 6335 those under 10.3 and 8.1, and RFC 8839 nineteen under 4.2.1, 4.4.1,
+# 4.4.2 and 4.4.3. `toc` prints the table as the RFC lays it out, so these
+# are missing there by the RFC's doing, not the tool's. The check below
+# requires the set of unlisted headings to be exactly this: one more means the
+# tool dropped an entry, and one listed here that the table does print means
+# the exception is stale.
 UNLISTED_HEADINGS = {
     "rfc4122.txt": {"4.2.1.1.", "4.2.1.2.", "4.2.1.3.", "4.2.1.4."},
+    "rfc3986.txt": {"6.2.2.1.", "6.2.2.2.", "6.2.2.3."},
+    "rfc4291.txt": {"2.5.5.1.", "2.5.5.2."},
+    "rfc6335.txt": {"10.3.1.", "10.3.2.", "8.1.1.", "8.1.2."},
+    "rfc8839.txt": {
+        "4.2.1.1.", "4.2.1.2.", "4.2.1.3.", "4.2.1.4.", "4.2.1.5.", "4.2.1.6.",
+        "4.4.1.1.", "4.4.1.1.1.", "4.4.1.1.2.", "4.4.1.1.3.", "4.4.1.2.",
+        "4.4.1.2.1.", "4.4.1.2.2.", "4.4.1.3.", "4.4.2.1.", "4.4.2.2.",
+        "4.4.3.1.", "4.4.3.1.1.", "4.4.3.2.",
+    },
 }
+
+# Cached RFCs with no table of contents at all (RFC 2202 is test
+# vectors). `toc` reports that instead of printing nothing.
+RFCS_WITHOUT_A_TABLE = {"rfc2202.txt"}
 
 
 def disagreements(entries, tokens, bare, unlisted=frozenset()):
@@ -378,6 +421,30 @@ class Toc(unittest.TestCase):
     def test_a_title_wrapped_in_a_bare_table_keeps_both_lines(self):
         code, out, _ = self.toc(BARE_WRAPPED)
         self.assertEqual((code, out.splitlines()), (0, BARE_WRAPPED_TOC))
+
+    def test_entries_flush_left(self):
+        # RFC 5389: the entries start in column 0 like the headings of the
+        # body, and only their page numbers tell them apart. Until the reader
+        # knew that, it took the first entry for the body's first heading and
+        # printed nothing. The entry wrapped over two lines has no page
+        # number on its first, and is still printed in full.
+        code, out, _ = self.toc(FLUSH_LEFT)
+        self.assertEqual((code, out.splitlines()), (0, [
+            "1. Introduction ....................................................4",
+            "2. Evolution from RFC 3489 .........................................4",
+            "   7.1. Forming a Request or an Indication ........................12",
+            "        16.2.1. Attack I: Distributed DoS (DDoS) against a",
+            "               Target ............................................41",
+            "8. FINGERPRINT Mechanism ..........................................20",
+        ]))
+
+    def test_a_flush_left_table_still_ends_at_the_body(self):
+        # The first heading of the body wraps, as RFC 8838's do. Unlike the
+        # second line of a wrapped entry, its second line has no page number.
+        text = FLUSH_LEFT.replace("\n1.  Introduction\n\n   Body text.\n",
+                                  "\n1.  Introduction and\n    Overview of Operation\n\n   Body text.\n")
+        self.assertEqual(self.toc(text)[1].splitlines()[-1],
+                         "8. FINGERPRINT Mechanism ..........................................20")
 
     def test_body_text_is_not_read_as_entries(self):
         body_line = "   Body text, with dots that look like leaders . . . . . . . . . . . .  7"
@@ -519,21 +586,73 @@ class Disagreements(unittest.TestCase):
 class CachedRfcs(unittest.TestCase):
     """Every RFC in the local cache: what `toc` prints is the body's list of
     headings, in both directions, save for headings the RFC's own table
-    leaves out (UNLISTED_HEADINGS)."""
+    leaves out (UNLISTED_HEADINGS). An RFC known to have no table must say
+    so; every other must have one."""
 
     def test_every_entry_is_a_heading_and_every_heading_an_entry(self):
         for path in sorted(rfc_tool.CACHE_DIR.glob("rfc*.txt")):
             with self.subTest(rfc=path.name):
-                lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
                 number = int(re.match(r"rfc(\d+)\.txt", path.name).group(1))
                 code, out, message = run_toc(number)
+                if path.name in RFCS_WITHOUT_A_TABLE:
+                    self.assertEqual((code, out), (1, ""))
+                    self.assertIn('no "Table of Contents" heading', message)
+                    continue
                 self.assertEqual(code, 0, message)
+                lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
                 toc = out.splitlines()
                 self.assertTrue(toc, "toc prints nothing")
                 tokens, bare = headings_of(lines)
                 self.assertEqual(
                     disagreements(entries_of(toc), tokens, bare,
                                   UNLISTED_HEADINGS.get(path.name, frozenset())), [])
+
+
+class Fetch(unittest.TestCase):
+    """CI fetches the manifest before the cached-RFC test runs. A fetch that
+    only printed its errors would leave that test to run on whatever arrived,
+    so a failed download is a failed command."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cache = pathlib.Path(tmp.name) / "cache"
+        cache.mkdir()
+        for name in ("CACHE_DIR", "INDEX_PATH", "RFC_URL_TEMPLATE"):
+            self.addCleanup(setattr, rfc_tool, name, getattr(rfc_tool, name))
+        rfc_tool.CACHE_DIR = cache
+        rfc_tool.INDEX_PATH = cache / "index.json"
+
+    def fetch(self, *argv):
+        """(exit code, stdout, exit message) of `fetch` in this process; the
+        code is None when it did not exit."""
+        out, code, message = io.StringIO(), None, ""
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                rfc_tool.main(["fetch", *argv])
+            except SystemExit as e:
+                code, message = exit_status(e.code)
+        return code, out.getvalue(), message
+
+    def test_a_failed_download_exits_nonzero(self):
+        # A URL no opener knows: no network is needed to make it fail.
+        rfc_tool.RFC_URL_TEMPLATE = "urn:byoio:{number}"
+        code, out, message = self.fetch(str(NUMBER))
+        self.assertEqual(code, 1)
+        self.assertIn(f"RFC {NUMBER}: error:", out)
+        self.assertEqual(message, "1 of 1 RFC(s) could not be fetched (see above).\n")
+        self.assertEqual(list(rfc_tool.CACHE_DIR.iterdir()), [])
+
+    def test_the_exit_message_counts_the_failures(self):
+        rfc_tool.RFC_URL_TEMPLATE = "urn:byoio:{number}"
+        code, _, message = self.fetch(str(NUMBER), str(NUMBER + 1))
+        self.assertEqual((code, message),
+                         (1, "2 of 2 RFC(s) could not be fetched (see above).\n"))
+
+    def test_a_cached_rfc_is_not_a_failure(self):
+        (rfc_tool.CACHE_DIR / f"rfc{NUMBER}.txt").write_text("Example\n", encoding="utf-8")
+        code, out, message = self.fetch(str(NUMBER))
+        self.assertEqual((code, out, message), (None, f"RFC {NUMBER}: cached\n", ""))
 
 
 if __name__ == "__main__":

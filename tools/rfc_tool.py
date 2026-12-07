@@ -61,17 +61,26 @@ _BOILERPLATE_RES = (
 )
 
 # The table of contents of an IETF plaintext RFC is the block that follows
-# its "Table of Contents" heading and ends where the body begins, at the
-# first heading in column 0 (entries are indented). The entries themselves
-# come in three layouts, and only the first can be told from body text one
-# line at a time:
+# its "Table of Contents" heading and ends where the body begins. The
+# entries come in four layouts, and only the first can be told from body
+# text one line at a time:
 #   "   7.2.4.  Sending the Request . . . . . . . . . . . . . . . . .  40"
 #   "   6.1. Forming a Request or an Indication ........................11"
 #   "     3.1.  Transports"
-# (RFC 7675, 7983 and 8445; RFC 8489; RFC 8656). Matching leader dots found
-# nothing at all in the last two, so the block is read as a whole, with the
-# page headers and footers that fall inside it dropped.
+#   "1. Introduction ....................................................4"
+# (RFC 7675, 7983 and 8445; RFC 8489; RFC 8656; RFC 5389). In the first
+# three the entries are indented, so the table ends at the first heading in
+# column 0. In the fourth they start in column 0 as well, and only the page
+# number at the end of an entry tells it from a heading of the body. Matching
+# leader dots line by line found nothing at all in the third, so the block is
+# read as a whole, with the page headers and footers inside it dropped.
 _TOC_TITLE = "Table of Contents"
+
+# A page number after its dot leader at the end of a line: ". . . . . . 40",
+# ".....11" or ".   5". An entry of a paginated table ends with one; a
+# heading of the body never does. Two dots at least, or one after a space,
+# so that a title ending in a version number is not read as a page.
+_LEADER_RE = re.compile(r"(?:\.{2,}[\s.]*|\s\.[\s.]*)\d+\s*$")
 
 # A numbered section heading, e.g. "7.2.4.  Sending the Request" or
 # "7.  Performing Connectivity Checks". Captures the dotted section number.
@@ -258,13 +267,20 @@ def cmd_fetch(args: argparse.Namespace) -> None:
         numbers = [int(n) for n in args.numbers]
 
     any_fetched = False
+    errors = 0
     for number in numbers:
         number, status = fetch_one(number, force=args.force)
         print(f"RFC {number}: {status}")
         if status == "fetched":
             any_fetched = True
+        elif status.startswith("error"):
+            errors += 1
     if any_fetched or args.force:
         rebuild_index()
+    if errors:
+        # A run that only printed its errors left the next command to work
+        # with whatever arrived.
+        sys.exit(f"{errors} of {len(numbers)} RFC(s) could not be fetched (see above).")
 
 
 def cmd_list(args: argparse.Namespace) -> None:
@@ -279,17 +295,39 @@ def cmd_list(args: argparse.Namespace) -> None:
         print(f"RFC {e.number:<6} {e.lines:>5} lines  {e.title}{note_suffix}")
 
 
+def _first_line_of_a_wrapped_entry(lines: list[str], i: int) -> bool:
+    """Whether line `i` opens an entry too long for one line: RFC 5389
+    prints such a title in column 0 without its page number, which follows
+    on the next line, indented."""
+    for follow in lines[i + 1 :]:
+        if not follow.strip() or is_boilerplate(follow):
+            continue
+        return follow.startswith(" ") and _LEADER_RE.search(follow) is not None
+    return False
+
+
 def toc_lines(lines: list[str]) -> list[str] | None:
     """The table of contents: every line between its heading and the first
     heading of the body, blank lines and page headers and footers dropped.
-    None when the RFC has no "Table of Contents" heading."""
+    None when the RFC has no "Table of Contents" heading.
+
+    A numbered line in column 0 ends the table unless it is an entry. It is
+    one when it ends with its page number (RFC 5389's entries are flush
+    left), or, once such an entry has been seen, when it opens a wrapped
+    one."""
     start = next((i for i, line in enumerate(lines) if line.rstrip() == _TOC_TITLE), None)
     if start is None:
         return None
-    end = next(
-        (i for i in range(start + 1, len(lines)) if _HEADING_RE.match(lines[i])),
-        len(lines),
-    )
+    flush_left = False
+    end = len(lines)
+    for i in range(start + 1, len(lines)):
+        if not _HEADING_RE.match(lines[i]):
+            continue
+        if _LEADER_RE.search(lines[i]):
+            flush_left = True
+        elif not (flush_left and _first_line_of_a_wrapped_entry(lines, i)):
+            end = i
+            break
     return [
         line.rstrip()
         for line in lines[start + 1 : end]
@@ -362,11 +400,6 @@ def cmd_search(args: argparse.Namespace) -> None:
         print(f"No matches for {args.pattern!r} in {len(numbers)} cached RFC(s).")
 
 
-def _section_depth_and_prefix(section_id: str) -> tuple[int, str]:
-    depth = section_id.count(".") + 1
-    return depth, section_id + "."
-
-
 def cmd_section(args: argparse.Namespace) -> None:
     path = require_cached(args.number)
     lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
@@ -377,7 +410,8 @@ def cmd_section(args: argparse.Namespace) -> None:
     if start is None:
         sys.exit(f"Section {section_id} not found in RFC {args.number}.")
 
-    _, own_prefix = _section_depth_and_prefix(section_id)
+    # The sub-sections of this one, "7.2.4.1." of "7.2.4", do not end it.
+    own_prefix = section_id + "."
     end = len(lines)
     for i in range(start + 1, len(lines)):
         m = _HEADING_RE.match(lines[i])

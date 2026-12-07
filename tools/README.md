@@ -33,29 +33,33 @@ the gitignored, re-fetchable download cache plus an auto-generated
 `index.json`. Add a new RFC by appending an entry to the manifest, then
 `fetch --all` (or fetch just that number) to pull it in.
 
-`toc` prints the table of contents as the RFC lays it out. Three layouts
+`toc` prints the table of contents as the RFC lays it out. Four layouts
 are in use: RFC 7675, 7983 and 8445 follow each title with `. . . . 40`
-leaders, RFC 8489 runs the dots together against the page number, and RFC
-8656 prints bare entries (RFC 8838 does too, and wraps one title over two
-lines). The table is taken as the block between its heading and the first
-section of the body, so all three read the same; an RFC with no table, or an
-empty one, is reported with exit 1 rather than printed as nothing.
-`tools/test_rfc_tool.py` has a fixture per layout and, where the cache
-exists, checks every cached RFC's table against the headings of its body.
-Two things an RFC does itself are known to it: RFC 4122's table leaves out
-four headings of its section 4.2.1 (they are named in the test, and no
-other heading may go missing), and it labels its appendices by letter
-(`A. Appendix A - Sample Implementation`, where the heading is
-`Appendix A.  Appendix A - Sample Implementation`).
+leaders, RFC 8489 runs the dots together against the page number, RFC 8656
+prints bare entries (RFC 8838 does too, and wraps one title over two
+lines), and RFC 5389 prints its entries flush left with the dots run
+together, so that only the page number at the end of an entry tells it
+from the first heading of the body. The table is taken as the block
+between its heading and the first section of the body; an RFC with no
+table (RFC 2202), or an empty one, is reported with exit 1 rather than
+printed as nothing.
+`tools/test_rfc_tool.py` has a fixture per layout and reads every cached
+RFC's table against the headings of its document. Three things an RFC does
+itself are known to the test: five RFCs (4122, 3986, 4291, 6335, 8839) set
+sub-subsections as headings that their own tables leave out (they are
+named in `UNLISTED_HEADINGS`, and no other heading may go missing), two
+(4122, 3986) label their appendices by letter (`A. Appendix A - Sample
+Implementation`, where the heading is `Appendix A.  Appendix A - Sample
+Implementation`), and RFC 2202 has no table.
 
 ```sh
 python3 tools/test_rfc_tool.py
 ```
 
-CI runs the suite on every push (`tools` job). There the last test is
-skipped, the cache being local, so it covers the fixtures and the
-comparison that check makes, not the cached RFCs themselves; a change to
-the reader should also be run by hand where the cache exists.
+CI runs the suite on every push (`tools` job), after `fetch --all` has
+cached the whole manifest, and fails on a skipped test, so the check of
+the cached RFCs runs there and not only where a developer has a cache.
+`fetch` exits 1 when a download fails, for the same job.
 
 # The constant-time gate
 
@@ -64,7 +68,7 @@ fold that takes the same time wherever the inputs differ. Whether the
 *compiled* code really does is a property of the optimized machine code: an
 XOR-fold and `std::equal` are functionally identical, so no unit test can
 tell a regression from the real thing (a `std::equal` mutation passed every
-unit test). Four tools check it instead:
+unit test). Five tools check it instead:
 
 | Tool | Role |
 |---|---|

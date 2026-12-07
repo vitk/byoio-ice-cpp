@@ -3,8 +3,9 @@
 # Jobs (all commands mirror the ones documented in README.md):
 #   format    - clang-format enforcement over the library/tests/examples sources.
 #               The tree is clean under clang-format 18 and 21 with this config.
-#   tools     - tests of the repository's own tools that need no external
-#               fixture (tools/test_rfc_tool.py).
+#   tools     - tests of the repository's own tools: the RFC tool's suite,
+#               run on a cache of the whole manifest fetched from
+#               rfc-editor.org. A skipped test fails the job.
 #   release-check - a consumer's view of the pushed commit: the documented
 #               install, a consumer built through pkg-config, find_package
 #               and FetchContent, and the version agreeing wherever it is
@@ -59,11 +60,13 @@ jobs:
           \( -name '*.hpp' -o -name '*.cpp' \) -print0
           | xargs -0 clang-format --dry-run --Werror
 
-  # rfc_tool's table-of-contents reader, one fixture per layout: no network,
-  # no compiler. Its check of every cached RFC against the headings of its
-  # body is skipped here (the cache is gitignored), so that part still only
-  # runs on a machine that has the cache. The comparison that check makes
-  # has tests of its own on a small table, and those do run here.
+  # rfc_tool's table-of-contents reader: one fixture per layout, plus its
+  # check of every cached RFC against the headings of its body. No compiler;
+  # the one external thing it needs is the RFC Editor, which the job fetches
+  # the whole manifest from, since a fresh runner has no cache. A failed
+  # download exits 1, and a skipped test fails the step: a check that passes
+  # by not having run covers nothing. `shell: bash` gives the pipeline
+  # pipefail, so the suite's own exit status is the step's.
   tools:
     name: tools (rfc_tool tests)
     runs-on: ubuntu-latest
@@ -71,7 +74,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: rfc_tool tests
-        run: python3 tools/test_rfc_tool.py
+        shell: bash
+        run: |
+          python3 tools/rfc_tool.py fetch --all
+          python3 tools/test_rfc_tool.py -v 2>&1 | tee rfc_tool_tests.log
+          ! grep -q "skipped" rfc_tool_tests.log
 
   # A consumer's view of the pushed commit: the documented install, a
   # consumer built through pkg-config, find_package and FetchContent, and
