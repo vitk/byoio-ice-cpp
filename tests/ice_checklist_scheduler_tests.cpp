@@ -99,6 +99,29 @@ TEST_SUITE("Checklist ordinary check selection (RFC 8445 §6.1.4.2)") {
         CHECK(cl.pair(*idx).state == CandidatePairState::InProgress);
     }
 
+    TEST_CASE("of two Waiting pairs with the same priority the lower component ID goes first") {
+        // RFC 8445 §6.1.4.2 step 3: the agent picks "the highest-priority
+        // candidate pair (if there are multiple pairs with the same priority,
+        // the pair with the lowest component ID is picked)". The selector took
+        // whichever of the two stood first in the list.
+        // Each pair has a foundation of its own, so each starts Waiting.
+        const auto component_checked_first = [](std::vector<CandidatePair> pairs) {
+            Checklist cl;
+            cl.initialize(std::move(pairs));
+            const auto idx = cl.next_check();
+            REQUIRE(idx.has_value());
+            return cl.pair(*idx).local.component;
+        };
+        const auto rtp = [] { return make_test_pair("F1", "f1", kComponentRtp, 100); };
+        const auto rtcp = [] { return make_test_pair("F2", "f2", kComponentRtcp, 100); };
+        CHECK(component_checked_first({rtcp(), rtp()}) == kComponentRtp);
+        CHECK(component_checked_first({rtp(), rtcp()}) == kComponentRtp);
+        // The component ID only breaks a tie: a Waiting pair of the lower
+        // component with the lower priority still waits.
+        CHECK(component_checked_first({make_test_pair("F1", "f1", kComponentRtp, 50), rtcp()}) ==
+              kComponentRtcp);
+    }
+
     TEST_CASE("unfreezes per-foundation: one active check per foundation (§6.1.4.2 step 2)") {
         Checklist cl;
         std::vector<CandidatePair> pairs;

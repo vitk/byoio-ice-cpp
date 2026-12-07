@@ -104,7 +104,7 @@ unit/integration tests; gaps are noted explicitly.
 | Non-symmetric transport address (remote *and* local address, on active, consent and retired transactions) | §7.2.5.2.1 | deliberate deviation: the RFC has the pair set to Failed; here the response is discarded before it is integrity-checked, so an unauthenticated datagram cannot fail a pair. A pair whose responses are all non-symmetric fails when its transaction times out, and a symmetric response that arrives later is still accepted | M7 |
 | `CheckClientTransaction`: per-pair check with retransmission (reuses `RetxPolicy`/`RetxState`) | §7.2 | covered | M7 |
 | Checklist initial state computation (frozen algorithm, foundation grouping) | §6.1.2.6 | covered | M8 |
-| Ordinary check selection (Waiting-first, then per-foundation unfreezing: a foundation's next Frozen pair only once no pair of that foundation is Waiting/In-Progress) + triggered-check queue | §6.1.4.2/§7.2.5.4 | covered | M8 |
+| Ordinary check selection (the highest-priority `Waiting` pair, the lowest component ID when two share a priority; then per-foundation unfreezing: a foundation's next Frozen pair only once no pair of that foundation is Waiting/In-Progress) + triggered-check queue | §6.1.4.2/§7.2.5.4 | covered | M8 |
 | Success-triggered unfreezing of same-foundation pairs | §7.2.5.3.3 | covered (within one checklist; cross-checklist propagation is the caller's job — see `unfreeze_foundation()`) | M8 |
 | `IceAgent`: Ta pacing, per-pair check dispatch | §6.1.4.2/§14.2 | covered | M8 |
 | Server-side inbound check processing (validate, respond) | §7.3.1 | covered | M8 |

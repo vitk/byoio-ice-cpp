@@ -235,6 +235,11 @@ people reading the history -- not a compatibility promise.
   above the range can still arrive in a received check's PRIORITY
   attribute, so the formula now takes it as 2^31 - 1. Three tests; each
   failed before the fix.
+- **Of two `Waiting` pairs with the same priority, the one with the lower
+  component ID is checked first.** RFC 8445 §6.1.4.2 step 3: "if there
+  are multiple pairs with the same priority, the pair with the lowest
+  component ID is picked". The selector took whichever of them stood
+  first in the list. One test; it failed before the fix.
 
 ## [0.17.0] — 2026-12-06
 

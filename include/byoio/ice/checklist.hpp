@@ -169,11 +169,13 @@ public:
     }
 
     // RFC 8445 §6.1.4.2 "Performing Connectivity Checks": the next pair to send
-    // a check on -- the front of the triggered-check queue if non-empty,
-    // else the highest-priority Waiting pair, else the highest-priority
-    // Frozen pair (unfrozen on the spot). Returns std::nullopt once nothing
-    // is left to check (see state() to tell Completed from Failed). Moves
-    // the chosen pair to InProgress.
+    // a check on -- the front of the triggered-check queue if non-empty, else
+    // the highest-priority Waiting pair, the lowest component ID breaking a
+    // tie (step 3), else -- when nothing is Waiting -- the first Frozen pair,
+    // in priority order, whose foundation has no pair Waiting or InProgress
+    // (step 2). Returns std::nullopt once nothing is left to check (see
+    // state() to tell Completed from Failed). Moves the chosen pair to
+    // InProgress.
     [[nodiscard]] std::optional<std::size_t> next_check() {
         if (auto idx = pop_triggered()) return idx;
         if (auto idx = highest_priority_in_state(CandidatePairState::Waiting)) {
@@ -316,9 +318,19 @@ private:
         std::optional<std::size_t> best;
         for (std::size_t i = 0; i < pairs_.size(); ++i) {
             if (pairs_[i].state != wanted) continue;
-            if (!best || pairs_[i].priority > pairs_[*best].priority) best = i;
+            if (!best || outranks(pairs_[i], pairs_[*best])) best = i;
         }
         return best;
+    }
+
+    // RFC 8445 §6.1.4.2 step 3: the agent picks "the highest-priority
+    // candidate pair (if there are multiple pairs with the same priority,
+    // the pair with the lowest component ID is picked)". The priority comes
+    // first here; in the initial state computation (§6.1.2.6 step 4) it is
+    // the component ID that does.
+    static bool outranks(const CandidatePair& a, const CandidatePair& b) noexcept {
+        if (a.priority != b.priority) return a.priority > b.priority;
+        return a.local.component < b.local.component;
     }
 
     std::vector<CandidatePair> pairs_;
