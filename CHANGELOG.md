@@ -44,6 +44,27 @@ people reading the history -- not a compatibility promise.
   receiver is told to ignore. MD5 and SHA-256 take no parameters, so their
   four-byte values decode as before; this changes what a malformed value does.
   Found by a re-review of 0.18.0.
+- **Documentation only, with tests: three leniencies a re-review of 0.18.0
+  asked to turn into errors are kept, and the code says why.** `StreamDecoder`
+  drops a frame in the reserved channel range, 0x5000 through 0xFFFF, by its
+  complete padded length and keeps the stream: RFC 8656 §12.6 says such a
+  message is "silently discarded". `decode_channel_data()` reads the frame at
+  the start of a datagram and ignores what follows the payload and its
+  padding: over UDP that padding is optional (§12.5), no rule refuses a
+  longer datagram, and the STUN decoder reads the same way. A connectivity
+  check with neither role attribute is answered: RFC 8445 §7.1.3 binds the
+  sender, and §7.3.1.1 prescribes an outcome for each attribute only when it
+  is present. No behaviour changed. The first two were kept against a
+  review of 0.16.1 as well. Each of the three had a test before this entry,
+  and none of the three said why it is kept; that is what changed, in a
+  comment where the review looked. The tests also cover the cases the review
+  named: first bytes 0x80 to 0xFF, and more bytes after a payload than its
+  padding.
+- **Tests: a STUN URI port cannot wrap.** The re-review of 0.18.0 reported
+  the port's digits as accumulating in 32 bits ahead of the range check. The
+  check follows every digit, so the value never passes 655359. A new case
+  pins that with 2^32 + 64 and 2^33, which would read as ports 64 and 0 with
+  the check moved after the loop. No code changed.
 
 ## [0.18.0] — 2026-12-07
 

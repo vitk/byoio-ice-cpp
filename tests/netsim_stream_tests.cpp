@@ -118,6 +118,52 @@ TEST_CASE("TURN framing handles every split, padding and coalesced reserved fram
     byoio::turn::StreamDecoder bad;
     CHECK_FALSE(bad.feed(to_span(stun), [](ByteSpan) -> result<void, Error> { return {}; }));
 }
+TEST_CASE("a frame in the reserved channel range is dropped whole and the stream goes on") {
+    // RFC 8656 §12.6: a ChannelData message on a channel number in the
+    // reserved range, 0x5000 through 0xFFFF, is "silently discarded". The
+    // range reaches the top of the 16 bits, so a first byte of 0x80 or above
+    // -- neither STUN nor a channel -- is dropped by the frame's padded
+    // length and does not end the stream. Pinned so that a change is a
+    // decision, not an accident.
+    Bytes stun(20);
+    stun[4] = std::byte{0x21};
+    stun[5] = std::byte{0x12};
+    stun[6] = std::byte{0xa4};
+    stun[7] = std::byte{0x42};
+    Bytes channel(8, std::byte{0xab});
+    channel[0] = std::byte{0x40};
+    channel[1] = std::byte{0};
+    channel[2] = std::byte{0};
+    channel[3] = std::byte{4};
+    for (const unsigned first : {0x50u, 0x7fu, 0x80u, 0xbfu, 0xc0u, 0xffu}) {
+        for (const unsigned len : {0u, 1u, 2u, 5u}) {
+            CAPTURE(first);
+            CAPTURE(len);
+            Bytes reserved((4 + len + 3) & ~3u, std::byte{0xcc});
+            reserved[0] = static_cast<std::byte>(first);
+            reserved[1] = std::byte{0};
+            reserved[2] = std::byte{0};
+            reserved[3] = static_cast<std::byte>(len);
+            Bytes stream = reserved;
+            stream.insert(stream.end(), channel.begin(), channel.end());
+            stream.insert(stream.end(), stun.begin(), stun.end());
+            byoio::turn::StreamDecoder decoder;
+            Bytes delivered_first, delivered_second;
+            int delivered = 0;
+            REQUIRE(decoder.feed(to_span(stream), [&](ByteSpan b) -> result<void, Error> {
+                (++delivered == 1 ? delivered_first : delivered_second).assign(b.begin(), b.end());
+                return {};
+            }));
+            // Nothing of the reserved frame reaches the callback. The
+            // ChannelData frame and the STUN message behind it do, whole.
+            REQUIRE(delivered == 2);
+            CHECK(delivered_first == channel);
+            CHECK(delivered_second == stun);
+            CHECK(decoder.buffered() == 0);
+            REQUIRE(decoder.finish());
+        }
+    }
+}
 TEST_CASE("write queue retains tails and bounds storage") {
     byoio::turn::StreamWriteQueue queue(4);
     REQUIRE(queue.push(Bytes(4, std::byte{1})));

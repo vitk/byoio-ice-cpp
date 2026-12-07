@@ -111,6 +111,12 @@ struct InboundCheck {
 // (known from signaling, not discovered from the packet). Returns an error
 // if it isn't a Binding request, USERNAME doesn't match, or
 // MESSAGE-INTEGRITY fails to verify against `local.pwd`.
+//
+// A request with neither role attribute is accepted. RFC 8445 §7.3.1.1 has
+// the agent "examine the Binding request for either the ICE-CONTROLLING or
+// ICE-CONTROLLED attribute" and says what to do about each only when it is
+// present; §7.1.3, which has the sender include one, binds the sender. A
+// role conflict needs an attribute to act on, and none is signalled.
 template <class CP>
 [[nodiscard]] result<InboundCheck, Error> parse_inbound_check(ByteSpan datagram,
                                                               const IceCredentials& local,

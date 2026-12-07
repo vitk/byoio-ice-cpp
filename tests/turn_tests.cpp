@@ -345,6 +345,27 @@ TEST_SUITE("ChannelData message") {
             CHECK(r.value().data == cd.data);
         }
     }
+    TEST_CASE("bytes after the payload and its padding are ignored") {
+        // RFC 8656 §12.5: over UDP the padding "is not required but MAY be
+        // included". The frame at the datagram's start is read, and nothing
+        // refuses what follows it: no padding, some, or bytes no rule
+        // accounts for. Pinned so that a change is a decision, not an
+        // accident.
+        ChannelData cd;
+        cd.channel = 0x4321;
+        cd.data = from_hex("010203");  // 3 bytes -> 1 byte of padding
+        const auto frame = unwrap(encode_channel_data(cd));
+        CHECK(to_hex(to_span(frame)) == "4321000301020300");
+        for (const std::size_t extra : {std::size_t{0}, std::size_t{2}, std::size_t{9}}) {
+            CAPTURE(extra);
+            Bytes datagram = frame;
+            datagram.resize(datagram.size() + extra, std::byte{0x5a});
+            const auto r = decode_channel_data(to_span(datagram));
+            REQUIRE(r);
+            CHECK(r.value().channel == cd.channel);
+            CHECK(r.value().data == cd.data);
+        }
+    }
     TEST_CASE("framing fields are big-endian and length is unpadded") {
         ChannelData cd;
         cd.channel = 0x4077;

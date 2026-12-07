@@ -119,6 +119,11 @@ inline bool is_channel_data(ByteSpan buf) noexcept {
            byoio::stun::DemuxType::ChannelData;
 }
 
+// Reads the ChannelData message at the start of a datagram. What follows
+// the payload and its padding, if anything does, is ignored: RFC 8656 §12.5
+// makes the padding optional over UDP, §12.6 has a datagram too short for
+// the claimed length discarded and says nothing of a longer one, and the
+// STUN decoder reads past a message's length the same way.
 inline result<ChannelData, Error> decode_channel_data(ByteSpan buf) {
     if (buf.size() < 4) {
         return Error{ErrorCategory::Buffer, 0, "ChannelData shorter than 4 bytes"};

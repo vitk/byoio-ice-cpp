@@ -33,7 +33,12 @@ public:
             if (!channel_ && (partial_[4] != std::byte{0x21} || partial_[5] != std::byte{0x12} ||
                               partial_[6] != std::byte{0xa4} || partial_[7] != std::byte{0x42}))
                 return fail("invalid STUN cookie");
-            // Reserved channels still occupy a complete, padded frame.
+            // A frame in the reserved channel range, 0x5000 through 0xFFFF,
+            // is dropped by its complete, padded length: not delivered, and
+            // not an error that ends the stream, because RFC 8656 §12.6 says
+            // such a message is "silently discarded". The range reaches the
+            // top of the 16 bits, so a first byte of 0x80 or above, which is
+            // neither STUN nor a channel, is dropped the same way.
             if (!channel_ || u16(0) <= 0x4fff) {
                 auto r = deliver(core::to_span(partial_));
                 if (!r) {

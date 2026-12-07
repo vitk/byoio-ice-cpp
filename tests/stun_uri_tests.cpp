@@ -96,6 +96,18 @@ TEST_SUITE("StunUri parser") {
         CHECK(!r);
     }
 
+    TEST_CASE("a long port is out of range and never a wrapped one") {
+        // The range check follows every digit, so the digits never leave 32
+        // bits. With the check moved after the loop, 2^32 + 64 would read as
+        // port 64 and 2^33 as port 0.
+        for (const std::string_view uri :
+             {"stun:example.org:4294967360", "stun:example.org:8589934592"}) {
+            auto r = parse_stun_uri(uri);
+            REQUIRE_FALSE(r);
+            CHECK(r.error().message.value_or("") == "URI port out of range");
+        }
+    }
+
     TEST_CASE("rejects an empty port after colon") {
         auto r = parse_stun_uri("stun:example.org:");
         CHECK(!r);
