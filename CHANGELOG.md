@@ -215,6 +215,15 @@ people reading the history -- not a compatibility promise.
   Whether an attribute is unsupported is now one function that both the
   scan and the list ask. Two tests cover the list; each failed before
   the fix.
+- **A simulated socket is never bound to port 0.** `AddressPool`'s port
+  counter handed out 49152-65535 and then went on to 0 and the
+  well-known ports: after 16,384 binds on one segment, a socket asking
+  for an ephemeral port was bound to port 0. The counter now starts
+  over at 49152 (RFC 6335's dynamic/private range), and a bind that
+  names a host but no port takes the next free port of the range
+  instead of the next one whether or not it is taken. The `NatBox` and
+  stream counters already had the guard. Two tests cover the counter
+  and the bind; each failed before the fix.
 
 ## [0.17.0] — 2026-12-06
 

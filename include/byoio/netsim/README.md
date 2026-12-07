@@ -90,6 +90,11 @@ A `SimNetwork` is a forest of named `Segment`s (e.g. `"alice-lan"`,
   NAT's WAN address is, after all, just one address within its uplink's
   address space.
 
+A segment's pool hands out host addresses `.1`-`.254` and, to a bind that
+asks for none, ports: 49152-65535, RFC 6335's dynamic/private range, the
+counter starting over at 49152 after 65535. A bind that names a host but
+no port gets the next free one; when every port is taken, the bind throws.
+
 A segment with no parent is a tree root (the real public Internet, in this
 model). Chaining `attach_nat()` calls models a double-NAT/NAT444 topology:
 

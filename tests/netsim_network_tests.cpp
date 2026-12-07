@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "byoio/core/bytes.hpp"
 #include "byoio/core/transport_address.hpp"
@@ -408,6 +409,60 @@ TEST_SUITE("SimNetwork topology and allocation hardening") {
             threw = true;
         }
         CHECK(threw);
+    }
+
+    TEST_CASE("the port counter stays inside 49152-65535 and starts over at 49152") {
+        AddressPool pool{Ipv4{{192, 0, 2, 0}}};
+        // The whole range in order, 49152 through 65535 ...
+        bool in_order = true;
+        for (std::uint32_t port = 49152u; port <= 65535u; ++port) {
+            in_order = in_order && pool.allocate_port() == port;
+        }
+        CHECK(in_order);
+        // ... then the first one again: not 0, and not the well-known ports.
+        CHECK(pool.allocate_port() == 49152);
+        CHECK(pool.allocate_port() == 49153);
+    }
+
+    TEST_CASE(
+        "a fixed host asking for an ephemeral port never gets port 0 and finds a freed port or its "
+        "own") {
+        SimNetwork net;
+        const SegmentId lan = net.add_segment("lan", Ipv4{{192, 0, 2, 0}});
+        const Ipv4 host{203, 0, 113, 7};
+        const auto ask = [&] {
+            return net.bind(net.create_endpoint(lan), TransportAddress::ipv4(host.octets, 0));
+        };
+        // Every port of the range, each held by a live endpoint of the one host.
+        std::vector<EndpointId> holders;
+        bool in_order = true;
+        for (std::uint32_t port = 49152u; port <= 65535u; ++port) {
+            const EndpointId id = net.create_endpoint(lan);
+            in_order =
+                in_order && net.bind(id, TransportAddress::ipv4(host.octets, 0)).port == port;
+            holders.push_back(id);
+        }
+        CHECK(in_order);
+        // Nothing is free: the next bind fails instead of handing out port 0.
+        bool threw = false;
+        try {
+            (void)ask();
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        CHECK(threw);
+        // A port released in the middle of the range is the one the next bind
+        // takes, although the counter starts over at 49152.
+        net.destroy_endpoint(holders[50000u - 49152u]);
+        const EndpointId second = net.create_endpoint(lan);
+        const auto reused = net.bind(second, TransportAddress::ipv4(host.octets, 0));
+        CHECK(reused.port == 50000);
+        CHECK(std::get<Ipv4>(reused.ip) == host);
+        // Every other port is taken again. The endpoint that holds 50000 may
+        // bind again and keeps it: an address is in use only for a different
+        // endpoint.
+        const auto again = net.bind(second, TransportAddress::ipv4(host.octets, 0));
+        CHECK(again.port == 50000);
     }
 
     TEST_CASE("self-parent and segment cycles are rejected at construction") {

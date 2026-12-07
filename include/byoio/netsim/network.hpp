@@ -51,6 +51,12 @@ using byoio::core::TransportAddress;
 using SegmentId = std::size_t;
 using EndpointId = std::size_t;
 
+// RFC 6335's dynamic/private port range, where a segment's auto-assigned
+// ports come from.
+inline constexpr std::uint16_t kEphemeralPortLo = 49152;
+inline constexpr std::uint16_t kEphemeralPortHi = 65535;
+inline constexpr std::size_t kEphemeralPortCount = 16384;
+
 // ---- Address pools ----
 //
 // Deliberately simple (not real CIDR math): each segment owns a /24-ish IPv4
@@ -77,12 +83,21 @@ public:
         return ip;
     }
 
-    [[nodiscard]] std::uint16_t allocate_port() noexcept { return next_port_++; }
+    // The next port of the range: 49152 through 65535, then 49152 again --
+    // never 0 or a well-known port. A counter, not a search: after a wrap a
+    // port it hands out may be in use, and SimNetwork::bind() is what looks
+    // past those.
+    [[nodiscard]] std::uint16_t allocate_port() noexcept {
+        const std::uint16_t port = next_port_;
+        next_port_ =
+            port == kEphemeralPortHi ? kEphemeralPortLo : static_cast<std::uint16_t>(port + 1);
+        return port;
+    }
 
 private:
     Ipv4 base_;
-    std::uint8_t next_host_ = 1;        // .0 reserved (network address)
-    std::uint16_t next_port_ = 49152u;  // RFC 6335 dynamic/private range start
+    std::uint8_t next_host_ = 1;  // .0 reserved (network address)
+    std::uint16_t next_port_ = kEphemeralPortLo;
 };
 
 // Per-edge impairment applied to every packet crossing a `connect()`/
@@ -180,9 +195,21 @@ public:
         if (requested && requested->port != 0 && has_nonzero_host(*requested)) {
             addr = *requested;
         } else if (requested && has_nonzero_host(*requested)) {
-            // Fixed host, ephemeral port.
+            // Fixed host, ephemeral port: the next port of the range. After a
+            // wrap the next ones may belong to live endpoints, so each port
+            // of the range is tried once before giving up: one released
+            // anywhere is found, even with the ports before it still taken.
             addr = *requested;
-            addr.port = seg.pool.allocate_port();
+            bool free = false;
+            for (std::size_t tries = 0; tries < kEphemeralPortCount && !free; ++tries) {
+                addr.port = seg.pool.allocate_port();
+                const auto existing = address_table_.find(addr);
+                free = existing == address_table_.end() || existing->second == id;
+            }
+            if (!free) {
+                throw std::invalid_argument(
+                    "SimNetwork::bind: no free port in the ephemeral range");
+            }
         } else if (requested && requested->port != 0) {
             // Wildcard host, specific port (real bind(INADDR_ANY, port)):
             // auto-allocate the host, keep the requested port. The old code
