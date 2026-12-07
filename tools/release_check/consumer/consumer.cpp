@@ -1,21 +1,29 @@
 // A consumer of byoio-ice-cpp: the headers its README names, built and run
 // against the installed package. One object of every kind the README's
-// `target_link_libraries` line links.
+// `target_link_libraries` line links; for TURN, the client and the server
+// driven against each other.
 //
 // It checks what it computes, and exits non-zero when an expectation fails: a
 // program that only prints is not a check. BYOIO_CONSUMER_EXPECT overrides
 // the HMAC sum it must see, so that release-check.sh can prove this exit
 // status exists.
+#include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
+#include <variant>
 #include <vector>
 
 #include "byoio/crypto/openssl_crypto.hpp"
 #include "byoio/ice/agent.hpp"
+#include "byoio/stun/auth.hpp"
 #include "byoio/stun/codec.hpp"
 #include "byoio/turn/client.hpp"
+#include "byoio/turn/codec.hpp"
 #include "byoio/turn/server.hpp"
 
 namespace {
@@ -40,6 +48,55 @@ unsigned expected_sum() {
     const unsigned long value = std::strtoul(env, &end, 10);
     if (end != env && *end == '\0') return static_cast<unsigned>(value);
     return kExpectedSum;
+}
+
+// ---- TURN: client and server in one process ----
+
+// The server's credential policy: one user, one password.
+class Creds : public byoio::turn::CredentialPolicy {
+public:
+    [[nodiscard]] std::optional<byoio::core::Bytes> long_term_key(
+        std::string_view username, std::string_view realm) const override {
+        byoio::crypto::OpenSSLCrypto crypto;
+        return byoio::stun::long_term_key_md5(username, realm, "secret", crypto);
+    }
+};
+
+// The datagram a machine has queued for the wire, or empty when it has none.
+template <class Machine>
+byoio::core::Bytes queued_by(Machine& machine) {
+    if (auto outbound = machine.poll_write()) return std::move(outbound->bytes);
+    return {};
+}
+
+// The method of a datagram, or 0 when it does not decode as a TURN message.
+std::uint16_t method_of(const byoio::core::Bytes& datagram) {
+    const auto message = byoio::turn::decode(byoio::core::to_span(datagram));
+    return message ? message.value().method : 0;
+}
+
+// Whether a datagram carries an attribute of the given type.
+bool carries(const byoio::core::Bytes& datagram, std::uint16_t type) {
+    const auto message = byoio::turn::decode(byoio::core::to_span(datagram));
+    if (!message) return false;
+    const auto& attributes = message.value().attrs;
+    return std::any_of(attributes.begin(), attributes.end(),
+                       [type](const auto& attribute) { return attribute.type == type; });
+}
+
+// The ERROR-CODE a datagram carries, or 0 when it carries none.
+std::uint16_t error_code_of(const byoio::core::Bytes& datagram) {
+    const auto message = byoio::turn::decode(byoio::core::to_span(datagram));
+    if (!message) return 0;
+    for (const auto& attribute : message.value().attrs) {
+        if (attribute.type != byoio::turn::kAttrErrorCode) continue;
+        if (const auto* stun_attribute = std::get_if<byoio::stun::AttrValue>(&attribute.value)) {
+            if (const auto* error = std::get_if<byoio::stun::ErrorCode>(stun_attribute)) {
+                return error->code;
+            }
+        }
+    }
+    return 0;
 }
 
 }  // namespace
@@ -70,10 +127,69 @@ int main() {
     byoio::ice::IceAgent<> agent{cfg};
     expect(!agent.poll_timeout().has_value(), "a default agent has no timer armed");
 
+    // byoio::turn: an allocation. Each datagram is handed from one machine to
+    // the other as an adapter would over a socket: the unsigned Allocate, the
+    // server's challenge, the signed re-issue, the relay socket the server
+    // asks its adapter for, and the address the client ends on.
+    const auto server_address = byoio::core::TransportAddress::ipv4({203, 0, 113, 1}, 3478);
+    const auto client_address = byoio::core::TransportAddress::ipv4({192, 0, 2, 1}, 40000);
+    const auto relayed = byoio::core::TransportAddress::ipv4({203, 0, 113, 1}, 50000);
+    Creds creds;
+    byoio::turn::TurnServerAgent<> turn_server{&creds};
+    byoio::turn::TurnClient<> turn_client{server_address, {"alice", "example.org", "secret", ""}};
+
+    byoio::turn::TurnClientCmd allocate;
+    allocate.kind = byoio::turn::TurnClientCmd::Kind::Allocate;
+    (void)turn_client.handle_write(allocate);
+    const auto first = queued_by(turn_client);
+    expect(method_of(first) == byoio::turn::kMethodAllocate &&
+               !carries(first, byoio::turn::kAttrMessageIntegrity),
+           "the TURN client queues an unsigned Allocate");
+
+    (void)turn_server.handle_read({client_address, first});
+    const auto challenge = queued_by(turn_server);
+    expect(error_code_of(challenge) == 401, "the TURN server challenges it with 401");
+
+    (void)turn_client.handle_read({server_address, challenge});
+    const auto signed_request = queued_by(turn_client);
+    expect(method_of(signed_request) == byoio::turn::kMethodAllocate &&
+               carries(signed_request, byoio::turn::kAttrMessageIntegrity),
+           "the TURN client re-issues the Allocate with MESSAGE-INTEGRITY");
+
+    (void)turn_server.handle_read({client_address, signed_request});
+    std::uint32_t operation = 0;
+    bool asks_for_a_relay_socket = false;
+    if (auto action = turn_server.poll_read()) {
+        asks_for_a_relay_socket =
+            action->kind == byoio::turn::ServerAction::Kind::AllocateRelaySocket &&
+            action->client == client_address;
+        operation = action->operation;
+    }
+    expect(asks_for_a_relay_socket, "the TURN server asks for a relay socket");
+
+    byoio::turn::TurnServerEvent bound{};
+    bound.kind = byoio::turn::TurnServerEvent::Kind::RelaySocketBound;
+    bound.client = client_address;
+    bound.relayed = relayed;
+    bound.operation = operation;
+    (void)turn_server.handle_event(bound);
+    const auto granted = queued_by(turn_server);
+    expect(method_of(granted) == byoio::turn::kMethodAllocate && error_code_of(granted) == 0,
+           "the TURN server grants the allocation");
+
+    (void)turn_client.handle_read({server_address, granted});
+    bool allocated = false;
+    if (auto event = turn_client.poll_read()) {
+        allocated = event->kind == byoio::turn::TurnClientEvent::Kind::Allocated &&
+                    event->relayed == relayed;
+    }
+    expect(allocated, "the TURN client is allocated on the relayed address");
+
     std::printf(
-        "consumer: hmac-sha256 sum %u, stun request decodes: %s, "
-        "agent timers armed: %s\n",
-        sum, decoded ? "yes" : "no", agent.poll_timeout() ? "yes" : "no");
+        "consumer: hmac-sha256 sum %u, stun request decodes: %s, agent timers "
+        "armed: %s, turn allocation: %s\n",
+        sum, decoded ? "yes" : "no", agent.poll_timeout() ? "yes" : "no",
+        allocated ? "allocated" : "not allocated");
     if (failures != 0) {
         std::fprintf(stderr, "consumer: %d expectation(s) failed\n", failures);
         return 1;

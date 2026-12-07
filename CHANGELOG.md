@@ -175,6 +175,14 @@ people reading the history -- not a compatibility promise.
   `fetch` exits 1 when a download fails. The manifest gains RFC 4787,
   5245 and 6335, which the tree cites, and RFC 3489's note no longer
   calls STUN a "legacy pre-STUN protocol".
+- **The release check's consumer builds TURN objects.** It included
+  `turn/client.hpp` and `turn/server.hpp` and never made a `TurnClient`
+  or a `TurnServerAgent`, so the only CI job that installs the library
+  did not instantiate a line of TURN. The consumer now runs an
+  allocation with the two machines against each other: the unsigned
+  Allocate, the server's 401, the signed re-issue, the relay socket the
+  server asks its adapter for, and the relayed address the client ends
+  on, each with an expectation.
 
 ## [0.17.0] — 2026-12-06
 
