@@ -364,13 +364,14 @@ inline result<void, Error> TurnServerAgent<CP>::handle_indication(const TurnMess
         }
     }
     if (!got_peer || !got_data) return {};
-    // Use-time permission check on the client->peer path too.
+    // RFC 8656 §11.2: the server checks that a permission is installed for
+    // the peer's IP address and discards the indication if there is none; a
+    // Send indication never refreshes the permission.  As on the other
+    // client->peer paths, the check compares the expiry at use time.
     if (!permission_live(it->second.permissions, permission_key(peer), now())) return {};
     // RFC 8656 §11.2: a Send indication carrying DONT-FRAGMENT is
     // silently discarded when the server cannot honor DF.
     if (df && !df_supported_) return {};
-    // RFC 8656 §11.1: relay only if a permission is installed for the peer.
-    if (it->second.permissions.count(permission_key(peer)) == 0) return {};
     emit_action(act(ServerAction::Kind::SendToPeer, src, it->second.relayed, peer, 0, 0,
                     std::move(data), 0, df));
     return {};

@@ -196,10 +196,10 @@ public:
     using StunTxn = byoio::stun::StunClientTransaction<CP>;
     using TurnClientT = byoio::turn::TurnClient<CP>;
 
-    // P3-3 handoff: after gathering, move the (interface, server)'s
-    // TurnClient out so the application can keep driving that allocation
-    // (permissions, channels, data) -- e.g. through ice::RelayBridge --
-    // instead of the gatherer silently dropping its DataFromPeer events.
+    // After gathering, move the (interface, server)'s TurnClient out so the
+    // application can keep driving that allocation (permissions, channels,
+    // data) -- e.g. through ice::RelayBridge -- instead of the gatherer
+    // silently dropping its DataFromPeer events.
     // Returns nullopt if no such allocation exists, it already moved, or
     // its Allocate is still in flight: an unresolved slot must stay in the
     // gatherer's bookkeeping, or its eventual outcome would be nobody's

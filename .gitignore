@@ -16,7 +16,6 @@ compile_commands.json
 .codex/
 .agents/
 .aws/
-.cache/
 *.user
 CMakeUserPresets.json
 

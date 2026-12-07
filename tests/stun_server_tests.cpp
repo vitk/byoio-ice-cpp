@@ -140,12 +140,6 @@ std::string issued_nonce(Agent& agent, TransportAddress source) {
 
 using RealServer = StunServerAgent<byoio::crypto::OpenSSLCrypto>;
 
-struct RealTestAccess {
-    // Servers have per-instance clocks; construct then set_now(t). Kept for
-    // call-shape compatibility: a no-op that documents the migration.
-    static void set_now(TimePoint) {}
-};
-
 // Credential policy: returns ha1 = MD5("alice:example.org:secret") for alice.
 class TestCreds : public CredentialPolicy {
 public:

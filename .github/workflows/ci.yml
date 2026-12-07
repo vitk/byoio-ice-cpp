@@ -22,7 +22,7 @@
 #               detecting -- on either compiler, on any shape -- can't pass
 #               vacuously.
 #   build     - gcc/clang matrix x {base, ASan+UBSan, examples} + a clang
-#               libFuzzer smoke job (the 4 fuzzers run 2s regression passes
+#               libFuzzer smoke job (the 7 fuzzers run 2s regression passes
 #               via ctest, see fuzz/CMakeLists.txt).
 #   tsan      - ThreadSanitizer build + full ctest (clang). The asan/ubsan
 #               jobs cannot see data races; this job can. Any race fails it
@@ -30,7 +30,7 @@
 #   clang-tidy- blocking lint pass (--warnings-as-errors=* on the CLI).
 #   coverage  - Clang source-based coverage; uploads the HTML report artifact.
 #   msvc      - MSVC build+test on windows-latest (floating toolchain), blocking.
-#   coturn   - Boost.Asio TCP/TLS streams against a provisioned coturn.
+#   coturn-interop - Boost.Asio TCP/TLS streams against a provisioned coturn.
 name: CI
 
 on:

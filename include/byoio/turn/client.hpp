@@ -70,8 +70,6 @@ using byoio::stun::kAttrMessageIntegrity;
 using byoio::stun::kAttrMessageIntegritySha256;
 using byoio::stun::kAttrNonce;
 using byoio::stun::kAttrRealm;
-using byoio::stun::kAttrUsername;
-using byoio::stun::kAttrXorMappedAddress;
 using byoio::stun::kDefaultRetxPolicy;
 using byoio::stun::kMethodAllocate;
 using byoio::stun::kMethodBinding;
@@ -83,11 +81,8 @@ using byoio::stun::kMethodSend;
 using byoio::stun::MsgClass;
 using byoio::stun::RetxPolicy;
 using byoio::stun::RetxState;
-using byoio::stun::TextAttr;
 using byoio::stun::TimePoint;
 using byoio::stun::TxnId;
-using byoio::stun::verify_message_integrity;
-using byoio::stun::verify_message_integrity_sha256;
 
 // ---- Types pushed in by the adapter / application ----
 

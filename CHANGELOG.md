@@ -140,6 +140,26 @@ people reading the history -- not a compatibility promise.
   names pointed at a file comment that did not exist: the missing scenario,
   a Symmetric NAT client reaching a public peer, is a test now. Bare `§`
   references in two test files name their RFC.
+- **Leftovers: unused includes, dead code and stale notes.** No behaviour
+  changes. Sixteen includes that nothing in the file uses are gone
+  (`<cstdio>` in six TURN server test files, `<string_view>` in eight test
+  and example files, `<cstring>` in two examples); `turn_echo.cpp` now
+  includes `<cerrno>` for the `errno` it reads. Dead code removed: a
+  transaction and a command that were never driven in
+  `blocking_udp_clock_test.cpp` (and a bound socket next to them that
+  nothing used), a `std::byte tmp[8]` that the TURN client's Allocate
+  builder stored and never read, a no-op `RealTestAccess` in
+  `stun_server_tests.cpp`, and a permission check in the TURN server's
+  Send-indication handler that no input can reach: the line above it
+  returns unless a live permission exists. That check's comment cited
+  RFC 8656 §11.1, the client's rule; the server's is §11.2, which the
+  surviving check now carries. Three `using`-declarations that appeared
+  twice in `turn/client.hpp` appear once, and the two integrity verifiers
+  that only `turn/server.hpp` uses are declared there alone. A
+  review-finding id ("P3-3") is out of the gatherer's comment and
+  `poll_peers`, a function that does not exist, is out of the echo
+  example's. The CI header says seven fuzzers and names the job by its
+  id, and `.gitignore` lists `.cache/` once.
 
 ## [0.17.0] — 2026-12-06
 

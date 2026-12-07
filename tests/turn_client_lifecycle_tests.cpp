@@ -2,7 +2,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <string_view>
 #include <vector>
 
 #include "byoio/core/bytes.hpp"
@@ -307,7 +306,8 @@ TEST_CASE("RFC 8656 §12: five-minute quarantine on rebinding an expired channel
     }
     REQUIRE(saw_expired);
 
-    // Same number to a different peer: forbidden for 5 minutes (§12).
+    // Same number to a different peer: forbidden for 5 minutes
+    // (RFC 8656 §12.2).
     CHECK(!bind(0x4100, other).has_value());
     // Same peer to a different number: also forbidden.
     CHECK(!bind(0x4101, peer).has_value());

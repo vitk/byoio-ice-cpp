@@ -30,10 +30,10 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <future>
 #include <map>
 #include <optional>
@@ -89,7 +89,8 @@ private:
 // back; SendToPeer transmits from the relay socket; FreeRelaySocket closes it.
 // Permissions/channels are policy-only (enforced in core), so the adapter is a
 // no-op for them.  Incoming peer datagrams on a relay socket are fed back to
-// the agent as PeerDatagram events (done in poll_peers, not execute).
+// the agent as PeerDatagram events by the server loop below
+// (run_blocking_turn_server), not by execute().
 class RelayAdapter {
 public:
     std::map<TransportAddress, UdpSocket> relays;
@@ -127,11 +128,6 @@ public:
                 break;  // policy-only; enforced in core
         }
     }
-
-    // Feed any peer datagrams that arrived on relay sockets back to the agent.
-    // Called from the server loop's relay-poll section (which polls all relay
-    // fds together via ::poll); NOT a standalone method.  Each relay socket is
-    // blocking, so wait_readable(0) must guard every recvfrom to avoid hanging.
 };
 
 // Drive the TURN server agent + relay adapter over a blocking listening socket

@@ -25,22 +25,9 @@ int fail(const char* msg) {
 
 int main() {
     try {
-        UdpSocket sock;
-        sock.open(Family::IPv4);
-        sock.bind(TransportAddress::ipv4({127, 0, 0, 1}, 0));
         // Nothing listens here: the request is sent but no response will
         // ever arrive, so run_blocking_client runs until `deadline`.
         const TransportAddress unreachable = TransportAddress::ipv4({127, 0, 0, 1}, 1);
-
-        StunClientTransaction<> client;
-        // Simulate a long-idle process: the static injectable clock is 10s
-        // stale relative to the real clock at the moment this transaction
-        // starts (run_blocking_client has not run yet, so nothing has
-        // resynced it since process start / the last use).
-        client.set_now(Clock::now() - std::chrono::seconds(10));
-
-        StunClientCmd cmd;
-        cmd.server = unreachable;
 
         // Fast policy so the wire behavior is assertable in bounded time:
         // with a 60ms RTO and a 50ms run only the initial request may be
@@ -51,6 +38,10 @@ int main() {
                               .backoff_factor = 1.0,
                               .final_wait_multiplier = 1.0};
         StunClientTransaction<> timed{StunClientCmd{}, fast};
+        // Simulate a long-idle process: the transaction's own clock is 10s
+        // stale relative to the real clock at the moment this transaction
+        // starts (run_blocking_client has not run yet, so nothing has
+        // resynced it).
         timed.set_now(Clock::now() - std::chrono::seconds(10));
         StunClientCmd timed_cmd;
         timed_cmd.server = unreachable;

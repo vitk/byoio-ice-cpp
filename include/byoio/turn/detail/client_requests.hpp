@@ -30,8 +30,6 @@ inline result<void, Error> TurnClient<CP>::start_allocate(const TurnClientCmd& c
         m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{*cmd.lifetime}}});
     }
     if (cmd.reservation_token) {
-        std::byte tmp[8];
-        byoio::core::store_be64(byoio::core::as_u8(tmp), *cmd.reservation_token);
         m.attrs.push_back(
             {kAttrReservationToken, TurnAttrValue{ReservationToken{*cmd.reservation_token}}});
     }
