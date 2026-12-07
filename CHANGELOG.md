@@ -224,6 +224,17 @@ people reading the history -- not a compatibility promise.
   instead of the next one whether or not it is taken. The `NatBox` and
   stream counters already had the guard. Two tests cover the counter
   and the bind; each failed before the fix.
+- **A candidate line with a priority outside 1 to 2^31 - 1, or a
+  foundation that is not 1 to 32 ice-chars, is refused.** RFC 8839 §5.1
+  defines the priority as "a positive integer between 1 and (2**31 - 1)
+  inclusive" and the foundation as `1*32ice-char`; the parser took any
+  priority that fit in 32 bits and checked only the foundation's length.
+  The range matters beyond conformance: in the pair-priority formula,
+  2^32 times a priority that large runs out of 64 bits, and two
+  candidates at 4294967295 ranked below two at priority 1. A priority
+  above the range can still arrive in a received check's PRIORITY
+  attribute, so the formula now takes it as 2^31 - 1. Three tests; each
+  failed before the fix.
 
 ## [0.17.0] — 2026-12-06
 

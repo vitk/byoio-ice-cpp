@@ -73,6 +73,24 @@ TEST_SUITE("ICE pair priority (RFC 8445 §6.1.2.3)") {
         CHECK(compute_pair_priority(100, 50) != compute_pair_priority(50, 100));
     }
 
+    TEST_CASE("a priority above 2^31 - 1 ranks as 2^31 - 1 and the formula does not wrap") {
+        // RFC 8445 §5.1.2 keeps every candidate priority in [1, 2^31 - 1], and
+        // the SDP parser refuses the rest. A received check's PRIORITY attribute
+        // is 32 bits on the wire and can still carry more; a peer-reflexive
+        // candidate learned from that check then holds it. Inside the formula
+        // two such values made 2^32*MIN + 2*MAX run past 64 bits, and the pair
+        // came out below one made from the smallest legal priorities.
+        constexpr std::uint32_t top = 0x7FFFFFFFu;
+        CHECK(compute_pair_priority(0xFFFFFFFFu, 0xFFFFFFFFu) == compute_pair_priority(top, top));
+        CHECK(compute_pair_priority(0xFFFFFFFFu, 1u) == compute_pair_priority(top, 1u));
+        CHECK(compute_pair_priority(1u, 0xFFFFFFFFu) == compute_pair_priority(1u, top));
+        CHECK(compute_pair_priority(0xFFFFFFFFu, 0xFFFFFFFFu) > compute_pair_priority(1u, 1u));
+        // Inside the range the formula is exact, at the top as at the bottom:
+        // 2^32*top + 2*top, and 2^32 + 2.
+        CHECK(compute_pair_priority(top, top) == (std::uint64_t{top} << 32) + 2ull * top);
+        CHECK(compute_pair_priority(1u, 1u) == (std::uint64_t{1} << 32) + 2);
+    }
+
     TEST_CASE("update_priority uses local as G when controlling, D when controlled") {
         CandidatePair p;
         p.local.priority = 100;

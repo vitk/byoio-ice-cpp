@@ -22,5 +22,6 @@
   { "number": 4122, "note": "UUID: the version 4 bit layout of generated mDNS candidate names (include/byoio/ice/mdns.hpp, mDNS candidates draft §3.1.1 step 3)" },
   { "number": 4787, "note": "NAT behavioral requirements for unicast UDP: the mapping and filtering behavior axes that include/byoio/netsim's NatBox models and docs/conformance.md reports against" },
   { "number": 5245, "note": "ICE, obsoleted by 8445. Cited for aggressive nomination, which RFC 8445 deprecates (docs/conformance.md), and as the source of section numbers that older text cites under RFC 8445's name" },
-  { "number": 6335, "note": "The port-number registry: the Dynamic (Private or Ephemeral) Ports, 49152-65535, that include/byoio/netsim draws ephemeral ports from" }
+  { "number": 6335, "note": "The port-number registry: the Dynamic (Private or Ephemeral) Ports, 49152-65535, that include/byoio/netsim draws ephemeral ports from" },
+  { "number": 5234, "note": "ABNF and its core rules (Appendix B.1): ALPHA and DIGIT, which RFC 8839 §5.1 builds its ice-char on (include/byoio/ice/sdp_candidate.hpp)" }
 ]

@@ -163,6 +163,41 @@ TEST_SUITE("SDP candidate-attribute parsing (RFC 8839 §5.1)") {
                         .has_value());
     }
 
+    TEST_CASE("rejects a foundation with a character outside ice-char") {
+        // RFC 8839 §5.1: "foundation = 1*32ice-char", and
+        // "ice-char = ALPHA / DIGIT / \"+\" / \"/\"". The length was all the
+        // parser checked.
+        const auto legal =
+            parse_candidate_attribute("candidate:Az09+/ 1 UDP 1 10.0.0.1 1 typ host");
+        REQUIRE(legal);
+        CHECK(legal.value().foundation == "Az09+/");
+        for (const char bad : {'-', '_', '.', ':', '~', '='}) {
+            const std::string foundation = std::string("ab") + bad + "cd";
+            CAPTURE(foundation);
+            CHECK_FALSE(parse_candidate_attribute("candidate:" + foundation +
+                                                  " 1 UDP 1 10.0.0.1 1 typ host")
+                            .has_value());
+        }
+    }
+
+    TEST_CASE("rejects a priority outside 1 to 2^31 - 1") {
+        // RFC 8839 §5.1: the priority "is a positive integer between 1 and
+        // (2**31 - 1) inclusive"; RFC 8445 §5.1.2 says the same of every
+        // candidate. The parser took anything that fit in 32 bits.
+        const auto lowest = parse_candidate_attribute("candidate:1 1 UDP 1 10.0.0.1 1 typ host");
+        const auto highest =
+            parse_candidate_attribute("candidate:1 1 UDP 2147483647 10.0.0.1 1 typ host");
+        REQUIRE(lowest);
+        REQUIRE(highest);
+        CHECK(highest.value().priority == 2147483647u);
+        CHECK_FALSE(
+            parse_candidate_attribute("candidate:1 1 UDP 0 10.0.0.1 1 typ host").has_value());
+        CHECK_FALSE(parse_candidate_attribute("candidate:1 1 UDP 2147483648 10.0.0.1 1 typ host")
+                        .has_value());
+        CHECK_FALSE(parse_candidate_attribute("candidate:1 1 UDP 4294967295 10.0.0.1 1 typ host")
+                        .has_value());
+    }
+
     TEST_CASE("rejects non-numeric component, priority, and port fields") {
         CHECK_FALSE(
             parse_candidate_attribute("candidate:1 abc UDP 1 10.0.0.1 1 typ host").has_value());

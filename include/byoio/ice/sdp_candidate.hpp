@@ -80,6 +80,24 @@ namespace detail {
     return true;
 }
 
+// RFC 8839 §5.1: "ice-char = ALPHA / DIGIT / \"+\" / \"/\"". RFC 8839 §5 builds
+// its syntax on the ABNF of RFC 5234, whose core rules (Appendix B.1) make
+// ALPHA the 52 ASCII letters and DIGIT the ten digits.
+[[nodiscard]] inline bool is_ice_char(char c) noexcept {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' ||
+           c == '/';
+}
+
+// RFC 8839 §5.1: "foundation = 1*32ice-char". The length is checked by
+// the caller.
+[[nodiscard]] inline bool is_ice_chars(std::string_view s) noexcept {
+    if (s.empty()) return false;
+    for (const char c : s) {
+        if (!is_ice_char(c)) return false;
+    }
+    return true;
+}
+
 template <class T>
 [[nodiscard]] result<T, Error> parse_uint(std::string_view s, T max_value) {
     if (s.empty()) return Error{ErrorCategory::Parse, 0, "expected a number"};
@@ -316,7 +334,7 @@ struct ParsedConnectionAddress {
     }
 
     const std::string_view foundation = tok[0];
-    if (foundation.empty() || foundation.size() > 32) {
+    if (foundation.size() > 32 || !detail::is_ice_chars(foundation)) {
         return Error{ErrorCategory::Parse, 0, "invalid foundation"};
     }
     auto component = detail::parse_uint<std::uint32_t>(tok[1], 256);
@@ -325,8 +343,11 @@ struct ParsedConnectionAddress {
     if (!detail::equals_ci(tok[2], "UDP")) {
         return Error{ErrorCategory::Parse, 0, "unsupported transport (only UDP is supported)"};
     }
-    auto priority = detail::parse_uint<std::uint32_t>(tok[3], 0xFFFFFFFFu);
+    // RFC 8839 §5.1: the priority "is a positive integer between 1 and
+    // (2**31 - 1) inclusive".
+    auto priority = detail::parse_uint<std::uint32_t>(tok[3], kMaxCandidatePriority);
     if (!priority) return priority.error();
+    if (priority.value() < 1) return Error{ErrorCategory::Parse, 0, "priority must be >= 1"};
     auto port = detail::parse_uint<std::uint32_t>(tok[5], 65535);
     if (!port) return port.error();
     const auto port_value = static_cast<std::uint16_t>(port.value());

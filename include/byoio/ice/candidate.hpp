@@ -55,6 +55,11 @@ enum class CandidateType : std::uint8_t {
 inline constexpr std::uint16_t kComponentRtp = 1;
 inline constexpr std::uint16_t kComponentRtcp = 2;
 
+// RFC 8445 §5.1.2: each candidate's priority "MUST be a positive integer
+// between 1 and (2**31 - 1)". compute_priority() stays below it; the SDP
+// parser refuses a candidate line whose priority is outside the range.
+inline constexpr std::uint32_t kMaxCandidatePriority = 0x7FFFFFFFu;
+
 // RFC 8445 §5.1.2.1 "Recommended Formula":
 //   priority = (2^24)*(type preference) + (2^8)*(local preference)
 //              + (2^0)*(256 - component ID)
@@ -69,6 +74,10 @@ inline constexpr std::uint16_t kComponentRtcp = 2;
     const std::uint32_t comp = component_id > 256 ? 256u : static_cast<std::uint32_t>(component_id);
     return (type_pref << 24) + (static_cast<std::uint32_t>(local_preference) << 8) + (256u - comp);
 }
+
+// The formula's largest value -- host candidate, local preference 65535,
+// component 1 -- is inside the range.
+static_assert(compute_priority(CandidateType::Host, 65535, 1) <= kMaxCandidatePriority);
 
 // RFC 8445 §5.1.1: one candidate. `base` is the local address the candidate
 // was derived from (itself, for a host candidate; the local socket used to

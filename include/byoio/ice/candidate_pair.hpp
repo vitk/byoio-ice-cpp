@@ -27,12 +27,21 @@ enum class IceRole : std::uint8_t { Controlling, Controlled };
 //   pair priority = 2^32*MIN(G,D) + 2*MAX(G,D) + (G>D ? 1 : 0)
 // where G is the controlling agent's candidate priority and D is the
 // controlled agent's candidate priority for this pair. The 2^32 term is why
-// this must be 64-bit: MIN/MAX are each up to ~2^31 (candidate priorities
-// fit in 32 bits), so 2^32*MIN alone can approach 2^63.
+// this must be 64-bit: RFC 8445 §5.1.2 keeps each priority at or below
+// 2^31 - 1, so 2^32*MIN alone can approach 2^63.
+//
+// A priority above that is taken as 2^31 - 1. The SDP parser refuses one,
+// but a received check's PRIORITY attribute is "a 32-bit unsigned
+// integer" on the wire (§16.1), and a peer-reflexive candidate learned
+// from that check holds whatever it carried. Left as it is, the sum runs
+// past 64 bits: a pair of two 4294967295s came out below a pair of two 1s.
 [[nodiscard]] constexpr std::uint64_t compute_pair_priority(
     std::uint32_t controlling_priority, std::uint32_t controlled_priority) noexcept {
-    const auto g = static_cast<std::uint64_t>(controlling_priority);
-    const auto d = static_cast<std::uint64_t>(controlled_priority);
+    const auto capped = [](std::uint32_t p) {
+        return static_cast<std::uint64_t>(p < kMaxCandidatePriority ? p : kMaxCandidatePriority);
+    };
+    const auto g = capped(controlling_priority);
+    const auto d = capped(controlled_priority);
     const std::uint64_t lo = g < d ? g : d;
     const std::uint64_t hi = g < d ? d : g;
     return (lo << 32) + (hi << 1) + (g > d ? 1u : 0u);

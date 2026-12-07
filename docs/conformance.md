@@ -91,10 +91,10 @@ unit/integration tests; gaps are noted explicitly.
 | Feature | Section | Status | Milestone |
 | --- | --- | --- | --- |
 | Candidate model (type/address/base/related-address/component/foundation) | §5.1.1 | covered | M6 |
-| Priority formula (type pref × 2^24 + local pref × 2^8 + (256-component)) | §5.1.2.1 | covered | M6 |
+| Priority formula (type pref × 2^24 + local pref × 2^8 + (256-component)); the range 1 to 2^31 − 1, which the SDP parser enforces | §5.1.2, §5.1.2.1 | covered | M6 |
 | Foundation assignment (`FoundationTable`, keyed by type+base+server) | §5.1.1.3 | covered | M6 |
 | Forming candidate pairs (component + address-family match) | §6.1.2.2 | covered | M6 |
-| Pair priority formula (2^32·MIN(G,D) + 2·MAX(G,D) + tiebreak) | §6.1.2.3 | covered | M6 |
+| Pair priority formula (2^32·MIN(G,D) + 2·MAX(G,D) + tiebreak); a priority above 2^31 − 1 (a received check's PRIORITY attribute can still carry one) is taken as 2^31 − 1 | §6.1.2.3 | covered | M6 |
 | Pruning redundant pairs (per-component shared local base + remote candidate, via the shared form_pairs/prune_pairs/cap_pairs pipeline IceAgent also uses) | §6.1.2.4 | covered | M6 |
 | Redundant srflx candidates (mapping == base) eliminated at gather | §5.1.3 | covered | — |
 | PRIORITY, USE-CANDIDATE, ICE-CONTROLLED, ICE-CONTROLLING STUN attributes | §7.1.1–§7.1.3 | covered | M7 |
@@ -156,7 +156,7 @@ unit/integration tests; gaps are noted explicitly.
 
 | Feature | Status | Milestone |
 | --- | --- | --- |
-| `candidate-attribute` parsing/formatting (foundation, component, transport, priority, address, port, type) | covered (`parse_candidate_attribute()`/`format_candidate_attribute()`) | M9 |
+| `candidate-attribute` parsing/formatting (foundation, component, transport, priority, address, port, type) | covered (`parse_candidate_attribute()`/`format_candidate_attribute()`); refused: a priority outside 1 to 2^31 − 1, a foundation that is not 1 to 32 ice-chars | M9 |
 | `raddr`/`rport` (related address) | covered | M9 |
 | IPv4 literal connection-address | covered | M9 |
 | IPv6 literal connection-address (`::` compression) | covered; no embedded IPv4 tail (e.g. `::ffff:192.0.2.1`) | M9 |
