@@ -15,16 +15,16 @@
 //     (only an exact (addr, port) the internal host has sent to before).
 //   * Port assignment (§4.2.1), mapping refresh (§4.3), and hairpinning
 //     (§6), each independently configurable too.
-// The classic RFC 3489 "Full Cone / Restricted Cone / Port-Restricted Cone /
-// Symmetric" names are specific (mapping, filtering) combinations, exposed
+// The classic RFC 3489 names -- Full Cone, Restricted Cone, Port-Restricted
+// Cone and Symmetric -- are specific (mapping, filtering) combinations, exposed
 // below as presets -- but any combination is representable, including
 // unusual real-world-observed ones RFC 4787 explicitly anticipates (e.g.
 // symmetric mapping with endpoint-independent filtering).
 //
-// See README.md (this directory), "Finding: the precise symmetric-vs-
-// symmetric mechanism", for why the common "the peer's check arrives at a
-// port with no mapping at all" explanation of the classic symmetric-vs-
-// symmetric ICE failure is imprecise -- and what NatBox::peek_internal() /
+// See README.md (this directory), `Finding: the precise symmetric-vs-
+// symmetric mechanism`, for why the common explanation of the classic
+// symmetric-vs-symmetric ICE failure -- that the peer's check arrives at a
+// port with no mapping at all -- is imprecise, and what NatBox::peek_internal() /
 // NatBox::permits() actually do about it, together with SimNetwork::send().
 #pragma once
 

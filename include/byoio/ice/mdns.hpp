@@ -16,7 +16,7 @@
 // supports mDNS resolves it back to the real address itself (§3.2.1), while
 // the signaling channel (and anyone relaying it) never sees the literal IP.
 //
-// Publishing that name (registering "<name>.local -> real address" so
+// Publishing that name (registering `<name>.local -> real address` so
 // on-link peers can resolve it) and resolving one (the receiving side
 // turning a ".local" name from a remote candidate back into a usable
 // address) both touch a real mDNS responder/multicast socket, so -- like
@@ -101,9 +101,10 @@ inline std::string uuid_v4_string(std::array<std::byte, 16> raw) {
 
 }  // namespace detail
 
-// Generates a random "<uuid>.local" name using the supplied RNG. The draft's
-// §3.1.1 step 3: "The unique name MUST consist of a version 4 UUID as
-// defined in [RFC4122], followed by ".local"." This RNG overload exists so
+// Generates a random "<uuid>.local" name using the supplied RNG. The mDNS
+// candidates draft (draft-ietf-mmusic-mdns-ice-candidates-03) says, §3.1.1
+// step 3: "The unique name MUST consist of a version 4 UUID as defined in
+// [RFC4122], followed by '.local'." This RNG overload exists so
 // tests can seed it for reproducibility, and for callers that already hold a
 // suitable generator. For security-relevant use prefer the CryptoProvider
 // overload below: the draft's obfuscation is only as good as the name's

@@ -12,10 +12,11 @@
 
 using namespace byoio::ice;
 
-// ---- Shape the draft requires (§3.1.1, step 3) ----
+// ---- The shape the mDNS candidates draft requires
+// (draft-ietf-mmusic-mdns-ice-candidates-03, §3.1.1 step 3) ----
 //
 // "The unique name MUST consist of a version 4 UUID as defined in
-// [RFC4122], followed by ".local"." A version 4 UUID is 8-4-4-4-12 lowercase
+// [RFC4122], followed by '.local'." A version 4 UUID is 8-4-4-4-12 lowercase
 // hex digits with the version in the high nibble of the third group and the
 // variant in the first digit of the fourth. Names used to be 32 hex digits
 // with no hyphens: not a UUID, so not what a browser generates or expects.

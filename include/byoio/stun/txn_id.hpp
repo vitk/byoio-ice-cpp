@@ -13,8 +13,8 @@
 // production it is the CSPRNG of the injected backend (RAND_bytes for
 // OpenSSLCrypto). There is deliberately NO provider-free overload: the old
 // zero-argument generator used std::random_device, and the standard lets an
-// implementation that cannot produce nondeterministic numbers "employ a
-// random number engine" behind it -- so a conforming implementation may be
+// implementation that cannot produce nondeterministic numbers 'employ a
+// random number engine' behind it -- so a conforming implementation may be
 // predictable, and an insecure default sitting next to the secure path is
 // exactly what gets called by accident.
 //

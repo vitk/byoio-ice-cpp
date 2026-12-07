@@ -165,7 +165,7 @@ TEST_SUITE("SDP candidate-attribute parsing (RFC 8839 §5.1)") {
 
     TEST_CASE("rejects a foundation with a character outside ice-char") {
         // RFC 8839 §5.1: "foundation = 1*32ice-char", and
-        // "ice-char = ALPHA / DIGIT / \"+\" / \"/\"". The length was all the
+        // `ice-char = ALPHA / DIGIT / "+" / "/"`. The length was all the
         // parser checked.
         const auto legal =
             parse_candidate_attribute("candidate:Az09+/ 1 UDP 1 10.0.0.1 1 typ host");

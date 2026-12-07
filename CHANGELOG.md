@@ -41,9 +41,8 @@ people reading the history -- not a compatibility promise.
   `turn/detail/server_relay.hpp` without its include of `turn/server.hpp`
   passes the full build and all 25 suites with g++ and with clang++ -- and
   fails for the consumer who includes it by itself. `tools/check_headers.py`
-  compiles each
-  header with nothing before its `#include` and with the project's warning
-  flags. Its selftest covers every verdict it must give, a mutation test
+  compiles each header with nothing before its `#include` and with the
+  project's warning flags. Its selftest covers every verdict it must give, a
   requires that selftest to notice each of eleven breaks of the check, and a
   negative control adds two broken headers to a copy of `include/` and
   requires the check to fail on exactly those. CI's `tools` job runs all of
@@ -52,6 +51,14 @@ people reading the history -- not a compatibility promise.
 
 ### Fixed
 
+- **Documentation only: double quotes are for what the document wrote.** In
+  comments and documents that cite an RFC, 32 phrases in double quotes were
+  not the RFC's words: terms, names, section titles, schematics and ABNF --
+  a test's name, how `USERNAME` is composed, the NAT classes of RFC 3489,
+  the `ice-char` rule of RFC 8839. They are in backticks or single quotes
+  now, which mark a mention. Three places credited RFC 4122 with a sentence
+  that is the mDNS candidates draft's -- 'The unique name MUST consist of a
+  version 4 UUID' -- and now name the draft. No code changed.
 - **Documentation only: citations name the section that holds the rule.**
   The ICE module cited RFC 8445 with RFC 5245's section numbers: ICE-lite as
   "§4.2" in eleven places (it is §2.5), the 65535 local preference as
@@ -78,8 +85,8 @@ people reading the history -- not a compatibility promise.
 - **Documentation only: quotations the RFCs never wrote are gone.** Fourteen
   quotations of nine sentences are not in the text they are attributed to
   -- thirteen from an RFC, one from the C++ standard. Three places quoted a
-  cancelled check (RFC 8445 §7.3.1.4) as one that "retains the ability to
-  accept its response until the transaction times out"; the section says
+  cancelled check (RFC 8445 §7.3.1.4) as one that 'retains the ability to
+  accept its response until the transaction times out'; the section says
   the agent "will wait the duration of the transaction timeout for a
   response". Two more, in the README and `ice/README.md`, described the
   livelock that retiring the superseded check removed in 0.5.0 as if the
@@ -87,7 +94,7 @@ people reading the history -- not a compatibility promise.
   retired check does. So does the comment on the relay path's retransmission
   policy in `tests/ice_nat_sim_tests.cpp`, which says the policy is not
   needed for convergence -- measured, the policy itself is unchanged. An
-  ICE restart was set against a "run old and new checklists side by side"
+  ICE restart was set against a 'run old and new checklists side by side'
   model that RFC 8445 does not describe: §9
   flushes the previous state (the roles excepted) and §12.1 keeps the
   previous selected pair in service, which is what `restart_ice()` leaves
@@ -141,16 +148,16 @@ people reading the history -- not a compatibility promise.
   sent the reader to "the ICE plan" for a decision; no plan is in the
   repository, so they now point at the README's "Conformance notes".
 - **Tests: names and comments that said something else.** No product code
-  changes. A TURN server test was named "unsigned Allocate with unknown
-  attributes is challenged (401), not 420" while asserting 420, and no test
+  changes. A TURN server test was named 'unsigned Allocate with unknown
+  attributes is challenged (401), not 420' while asserting 420, and no test
   with credentials covered the 401. It is renamed to what it asserts and the
   missing case is added (RFC 8489 §6.3 runs the 420 scan "once the
   authentication checks are done"); proven red by moving the scan first.
-  Two tests claimed to "stop on response" without ever delivering one. Two
+  Two tests claimed to 'stop on response' without ever delivering one. Two
   ChannelBind tests in one executable shared a name for different inputs,
   and a third was a verbatim copy of one in a sibling file (removed). A
   comment said 500 s where the assertion pins the next refresh at 440 s. The
-  ICE-lite "no wake-up" comment sat above a test that asserts a wake-up. A
+  ICE-lite 'no wake-up' comment sat above a test that asserts a wake-up. A
   comment described the relayed address while the assertion checked only the
   client's own socket; both are asserted now. `ice_nat_sim_tests.cpp`'s file
   comment said a gathered relay candidate's base is the physical interface
@@ -192,7 +199,7 @@ people reading the history -- not a compatibility promise.
   The CI job fetches the manifest first and fails on a skipped test, and
   `fetch` exits 1 when a download fails. The manifest gains RFC 4787,
   5245 and 6335, which the tree cites, and RFC 3489's note no longer
-  calls STUN a "legacy pre-STUN protocol".
+  calls STUN a 'legacy pre-STUN protocol'.
 - **The release check's consumer builds TURN objects.** It included
   `turn/client.hpp` and `turn/server.hpp` and never made a `TurnClient`
   or a `TurnServerAgent`, so the only CI job that installs the library
@@ -495,10 +502,11 @@ people reading the history -- not a compatibility promise.
   asserted the whole address was a default-constructed sentinel; its
   assertions now say the IP part is all-zero and the port is the real
   one.
-- **Generated mDNS names were not UUIDs.** The mDNS candidates draft's
-  §3.1.1 step 3 has the name be "a version 4 UUID as defined in
-  [RFC4122], followed by ".local"". `generate_mdns_name()` produced 32
-  hex digits: no hyphens, and no version or variant bits. Both
+- **Generated mDNS names were not UUIDs.** The mDNS candidates draft
+  (draft-ietf-mmusic-mdns-ice-candidates-03) §3.1.1 step 3 has the name be
+  "a version 4 UUID as defined in [RFC4122], followed by '.local'."
+  `generate_mdns_name()` produced 32 hex digits: no hyphens, and no version
+  or variant bits. Both
   overloads now return a lowercase version 4 UUID string with `.local`.
   Behavior change for anything that matched the old shape: the name is
   42 characters, not 38. Whether a browser refuses the old shape was not

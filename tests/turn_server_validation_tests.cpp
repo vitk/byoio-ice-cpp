@@ -449,8 +449,8 @@ TEST_CASE("Send indication with a present zero-length DATA relays an empty datag
 // one configuration in which an unsigned request reaches the 420 scan at
 // all (RFC 8489 §6.3 runs it "once the authentication checks are done").
 // With credentials the same request is answered 401 first: that is
-// turn_server_auth_tests.cpp, "with credentials, an unsigned Allocate with
-// unknown attributes is challenged (401), not 420".
+// turn_server_auth_tests.cpp, `with credentials, an unsigned Allocate with
+// unknown attributes is challenged (401), not 420`.
 TEST_CASE("TURN: no credential policy, Allocate with unknown attributes gets 420") {
     TestAccess::set_now(TimePoint{});
     Harness h;  // no creds: auth is a no-op, so the 420 path stays reachable

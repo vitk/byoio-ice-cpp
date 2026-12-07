@@ -178,7 +178,7 @@ TEST_SUITE("StunClientTransaction: Binding flow") {
         CHECK(txn2 != txn);
 
         // The re-issued request must carry bare USERNAME (RFC 8489 §9.2.2),
-        // not "alice:example.org" — the realm is carried separately in REALM.
+        // not `alice:example.org` — the realm is carried separately in REALM.
         {
             auto r = decode(to_span(out2.bytes));
             REQUIRE(r);

@@ -330,8 +330,8 @@ changelog applies to all of them.
 
 - `IceAgentConfig::peer_is_lite`: the both-lite assertion (RFC 8445 §6.2)
   is now an explicit opt-in. Setting only `lite = true` always means
-  Controlled regardless of `role` — the "ICE-lite server facing a full
-  peer" default works again.
+  Controlled regardless of `role` — the ICE-lite server facing a full peer
+  default works again.
 - Committed seed corpora for the two stateful fuzz targets
   (`fuzz/seeds/`): each seed walks one full authenticated session
   (401 → signed Allocate → tokened relay callback → permission →

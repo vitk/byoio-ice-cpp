@@ -29,7 +29,7 @@
 //     all-zero sentinel until the application resolves it (see mdns.hpp).
 //     The port is real and is kept, so the candidate formats back with the
 //     port it arrived with. Any other FQDN is rejected as unsupported, and
-//     so is a name with more than one dot ("printer.example.local"): the
+//     so is a name with more than one dot (`printer.example.local`): the
 //     draft has it processed as an ordinary candidate, which here is a
 //     non-literal. Whether the name has the §3.1 UUID shape is not
 //     checked; §3.2.2 leaves that to the agent doing the resolving.
@@ -39,7 +39,7 @@
 //     address: an mDNS name in raddr is rejected even when `allow_mdns` is
 //     set.
 //   * The IPv6 literal parser supports "::" compression but not an embedded
-//     IPv4 tail (e.g. "::ffff:192.0.2.1") -- rare in practice for candidates.
+//     IPv4 tail (e.g. `::ffff:192.0.2.1`) -- rare in practice for candidates.
 //   * Unknown extension attributes (anything after `raddr`/`rport`) are
 //     accepted and ignored, per the *(SP name SP value) grammar tail.
 #pragma once
@@ -80,7 +80,7 @@ namespace detail {
     return true;
 }
 
-// RFC 8839 §5.1: "ice-char = ALPHA / DIGIT / \"+\" / \"/\"". RFC 8839 §5 builds
+// RFC 8839 §5.1: `ice-char = ALPHA / DIGIT / "+" / "/"`. RFC 8839 §5 builds
 // its syntax on the ABNF of RFC 5234, whose core rules (Appendix B.1) make
 // ALPHA the 52 ASCII letters and DIGIT the ten digits.
 [[nodiscard]] inline bool is_ice_char(char c) noexcept {

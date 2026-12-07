@@ -5,8 +5,8 @@
 // StunClientTransaction/TurnClient machinery rather than duplicating protocol
 // logic; it does not itself touch a socket or the OS interface list -- that's
 // the adapter's job via the InterfaceEnumerator concept below, following the
-// exact same "sans-IO core emits a request event, adapter does the real I/O,
-// pushes the result back" shape as StunDiscovery/DnsResolver
+// exact same shape as StunDiscovery/DnsResolver: the sans-IO core emits a
+// request event, the adapter does the real I/O, and pushes the result back
 // (byoio/stun/uri.hpp).
 //
 // See README.md (this directory), "Candidate gathering", for the full

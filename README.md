@@ -826,8 +826,8 @@ is the committed, curated list of RFCs this project cares about.
   from another address fail it. A pair whose responses are all non-symmetric still
   fails when its transaction times out; a symmetric response that arrives later is
   still accepted.
-- **Symmetric-vs-symmetric NAT traversal failure** is often summarized as "the peer's
-  check arrives at a port with no mapping at all" -- tracing it precisely through
+- **Symmetric-vs-symmetric NAT traversal failure** is often summarized as the peer's
+  check arriving at a port with no mapping at all -- tracing it precisely through
   `byoio::netsim`'s NAT model (see [docs/conformance.md](docs/conformance.md)'s RFC 4787
   section) shows that's not quite right: the destination's mapping is usually still
   live (the lookup succeeds), but its *filtering* rejects the packet, because the
@@ -838,8 +838,8 @@ is the committed, curated list of RFCs this project cares about.
 - **Routing ICE checks through a TURN relay candidate needs adapter bridging —
   `byoio::ice::RelayBridge` ([relay_bridge.hpp](include/byoio/ice/relay_bridge.hpp))
   ships it.** A gathered Relay candidate has `base == address` (RFC 8445 §4, "Base"; see
-  [docs/conformance.md](docs/conformance.md)'s "Relay candidate bases and adapter
-  routing"). `IceOutboundDatagram::local` carries the relay address for a relay pair,
+  [docs/conformance.md](docs/conformance.md)'s section *Relay candidate bases and
+  adapter routing*). `IceOutboundDatagram::local` carries the relay address for a relay pair,
   so a generic adapter that sends every datagram as a plain `sendto()` from the
   candidate's base cannot serve relay pairs. `RelayBridge` is the reusable sans-IO
   translation: agent outbounds with a relay-local base become `SendTo` (or

@@ -15,7 +15,7 @@
 //   argv[1] = "0" (controlled) or "1" (controlling); we always spawn it as
 //   controlled ("0") so this test's IceAgent is controlling.
 //   On stdout, after gathering, it prints a full SDP document followed by
-//   "Copy the following line to remote client:" and a base64-encoded
+//   `Copy the following line to remote client:` and a base64-encoded
 //   one-line copy of that same SDP.
 //   On stdin, it expects a single line: a base64-encoded SDP containing our
 //   ice-ufrag/ice-pwd/candidate attributes.

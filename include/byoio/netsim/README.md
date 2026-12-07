@@ -192,8 +192,8 @@ single "NAT type" label:
 | Mapping refresh | §4.3 | Outbound-only / outbound-and-inbound |
 | Hairpinning | §6 | on / off |
 
-The classic RFC 3489 "Full Cone / Restricted Cone / Port-Restricted Cone /
-Symmetric" names are specific `(mapping, filtering)` combinations, exposed
+The classic RFC 3489 names -- Full Cone, Restricted Cone, Port-Restricted
+Cone and Symmetric -- are specific `(mapping, filtering)` combinations, exposed
 as `NatPresets::{full_cone,restricted_cone,port_restricted_cone,symmetric}`
 -- but any combination is representable via `NatBoxConfig` directly,
 including unusual real-world-observed ones RFC 4787 explicitly anticipates

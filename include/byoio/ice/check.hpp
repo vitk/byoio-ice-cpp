@@ -45,7 +45,7 @@ struct IceCredentials {
     std::string pwd;
 };
 
-// RFC 8445 §7.2.2 "Forming Credentials": USERNAME = "<peer-ufrag>:<local-ufrag>".
+// RFC 8445 §7.2.2 `Forming Credentials`: USERNAME = `<peer-ufrag>:<local-ufrag>`.
 [[nodiscard]] inline std::string check_username(std::string_view peer_ufrag,
                                                 std::string_view local_ufrag) {
     return std::string{peer_ufrag} + ":" + std::string{local_ufrag};
@@ -89,7 +89,7 @@ template <class CP>
 }
 
 // One inbound connectivity check, parsed and authenticated (RFC 8445
-// §7.3.1): USERNAME must equal "<local-ufrag>:<peer-ufrag>" and
+// §7.3.1): USERNAME must equal `<local-ufrag>:<peer-ufrag>` and
 // MESSAGE-INTEGRITY must verify against *this* agent's own password (the
 // requester signs with what it believes is this agent's password).
 struct InboundCheck {

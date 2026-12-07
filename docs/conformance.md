@@ -175,7 +175,7 @@ unit/integration tests; gaps are noted explicitly.
 | Port assignment (Preservation / no preservation / the non-conformant "port overloading") | §4.2.1 | covered (simulated), including a REQ-3-violating `PortOverloading` mode kept specifically to demonstrate the demux ambiguity it causes | M12b |
 | Mapping refresh direction (outbound-only vs. outbound-and-inbound) | §4.3 | covered (simulated) | M12b |
 | Hairpinning | §6 | covered (simulated): a packet addressed to one's own NAT's sibling internal host loops back internally only when enabled | M12b |
-| RFC 3489 "Full Cone / Restricted Cone / Port-Restricted Cone / Symmetric" presets | — | covered: `NatPresets::{full_cone,restricted_cone,port_restricted_cone,symmetric}` as specific (mapping, filtering) combinations | M12b |
+| RFC 3489's Full Cone / Restricted Cone / Port-Restricted Cone / Symmetric presets | — | covered: `NatPresets::{full_cone,restricted_cone,port_restricted_cone,symmetric}` as specific (mapping, filtering) combinations | M12b |
 
 **Finding: the precise mechanism behind the classic symmetric-vs-symmetric ICE
 failure.** It's commonly summarized as "the peer's connectivity check arrives at

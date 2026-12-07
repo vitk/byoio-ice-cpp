@@ -121,8 +121,8 @@ USE-CANDIDATE (§7.3.1.5). `maybe_conclude()` only ever reports
 `Completed`/`Failed` once every active check has resolved one way or
 another -- an in-flight nomination check doesn't change a pair's
 `CandidatePairState` (it's already `Succeeded`), so the checklist can't
-otherwise tell "waiting on a nomination response" apart from "nothing left
-to try".
+otherwise tell 'waiting on a nomination response' apart from 'nothing left
+to try'.
 
 A check whose request cannot be built is treated as one that failed. The
 request carries the peer's ufrag in USERNAME, and nothing bounds its

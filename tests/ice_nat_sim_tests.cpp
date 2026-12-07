@@ -27,8 +27,8 @@
 // to end. The TURN-rescue scenario predates both and does the same by
 // hand: its `RelayPeer` owns a standalone `TurnClient` next to its
 // `IceAgent` and moves the datagrams between them itself. The routing
-// contract is in docs/conformance.md, "Relay candidate bases and adapter
-// routing".
+// contract is in docs/conformance.md, `Relay candidate bases and adapter
+// routing`.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <algorithm>
 #include <chrono>
@@ -75,8 +75,8 @@ RetxPolicy fast_retx() {
         .rto = std::chrono::milliseconds(30), .max_retrans = 3, .final_wait_multiplier = 1.0};
 }
 
-// A relay round trip costs several hops' worth of "schedule now, deliver on
-// the next advance()" latency (client -> server -> peer's relay socket ->
+// A relay round trip costs several hops' worth of 'schedule now, deliver on
+// the next advance()' latency (client -> server -> peer's relay socket ->
 // peer's client, and back), typically ~120-200ms of virtual time even with
 // zero configured link latency. RFC 8445 §7.3.1.4 has the *receiving* side
 // re-trigger a pair whenever another copy of a peer's request arrives for
