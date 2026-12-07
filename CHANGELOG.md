@@ -106,6 +106,17 @@ people reading the history -- not a compatibility promise.
   (30 ms, three retransmissions), and the scenario still fails when a
   superseded check is discarded again, as it did with the old policy. No
   product code changed.
+- **`AGENTS.md` says how quotations, drafts and the repository's checks are
+  verified.** The agent rules gain, in their RFC section, that a document
+  is an RFC's number or a draft's file name, that a section number belongs
+  to the document that printed it, and the convention on double quotes with
+  the gate that holds the tree to it; and, in their verification section,
+  six rules the round after v0.17.0 taught: evidence belongs to the tree it
+  was taken on, a check that found nothing says what it looked at, a
+  behaviour change updates every place that described the old one, an
+  exact-match edit takes its anchor from a fresh read, a formatter is given
+  files by extension, and where the repository's own checks are. No code,
+  test or other document changed.
 - **Documentation only: citations name the section that holds the rule.**
   The ICE module cited RFC 8445 with RFC 5245's section numbers: ICE-lite as
   "§4.2" in eleven places (it is §2.5), the 65535 local preference as
