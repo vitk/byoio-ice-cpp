@@ -29,13 +29,6 @@ inline udp::endpoint endpoint(const TransportAddress& a) {
         return {asio::ip::address_v4(std::get<byoio::core::Ipv4>(a.ip).octets), a.port};
     return {asio::ip::address_v6(std::get<byoio::core::Ipv6>(a.ip).octets), a.port};
 }
-inline unsigned short port(const char* text) {
-    std::size_t used = 0;
-    const auto value = std::stoul(text, &used);
-    if (text[used] != '\0' || value == 0 || value > 65535)
-        throw std::invalid_argument("invalid port");
-    return static_cast<unsigned short>(value);
-}
 
 // Example adapter, not installed library API. All calls and completions must run
 // on one thread. Under the value-clock model each machine tracks its own time,

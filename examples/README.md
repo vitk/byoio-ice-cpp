@@ -27,6 +27,12 @@ ctest --test-dir build --output-on-failure
 | `ice_echo` | Two `IceAgent`s each gather a host candidate via `CandidateGatherer` from a real loopback socket, exchange candidates/credentials in-process, and converge to `Completed` over real loopback UDP | Yes |
 | `ice_nice_interop_test` | Spawns libnice's `sdp-example` binary as an external interop partner and converges with our `IceAgent` via an SDP exchange, on the host's first non-loopback IPv4 address (libnice skips loopback when gathering; loopback only if there is none) | No -- needs libnice (see below) |
 
+## Exit status
+
+Every example exits `0` on success and `1` on any failure, a wrong usage
+included. The one exception is the `77` the two interop tests return when
+their external dependency is missing, which `ctest` reports as a skip.
+
 ## Interop tests: environment and skip behavior
 
 Both interop tests skip cleanly (`ctest` exit code 77, reported as

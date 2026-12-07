@@ -1,6 +1,6 @@
 // stun-server — a minimal blocking STUN Binding server.
 //
-// Usage: stun-server [port=3478] [family=4|6]
+// Usage: stun-server [port=3478] [4|6]
 //
 // Binds a UDP socket, runs byoio::stun::StunServerAgent over the blocking-UDP
 // loop, and answers Binding requests with XOR-MAPPED-ADDRESS = the request's
@@ -11,22 +11,24 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
+#include <stdexcept>
 #include <string>
 
 #include "byoio/core/transport_address.hpp"
 #include "byoio/stun/server.hpp"
 #include "byoio/transport/blocking_udp.hpp"
+#include "example_args.hpp"
 
 using namespace byoio::core;
 using namespace byoio::stun;
 using namespace byoio::transport;
 
 int main(int argc, char** argv) {
-    const std::uint16_t port = argc >= 2 ? static_cast<std::uint16_t>(std::atoi(argv[1])) : 3478;
-    const Family fam = (argc >= 3 && argv[2][0] == '6') ? Family::IPv6 : Family::IPv4;
-
     try {
+        if (argc > 3) throw std::invalid_argument("usage: stun-server [port=3478] [4|6]");
+        const std::uint16_t port = argc > 1 ? example_args::port(argv[1]) : 3478;
+        const Family fam = example_args::family(argc > 2 ? argv[2] : "4");
+
         UdpSocket sock;
         sock.open(fam);
         const TransportAddress bind_addr =

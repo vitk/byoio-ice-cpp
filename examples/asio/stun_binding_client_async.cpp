@@ -1,5 +1,6 @@
 #include <iostream>
 
+#include "../example_args.hpp"
 #include "async_udp.hpp"
 #include "byoio/stun/client.hpp"
 
@@ -9,7 +10,7 @@ int main(int argc, char** argv) {
             std::cerr << "usage: stun_binding_client_async <host> <port> [4|6]\n";
             return 1;
         }
-        const auto service = std::to_string(async_example::port(argv[2]));
+        const auto service = std::to_string(example_args::port(argv[2]));
         const std::string family = argc == 4 ? argv[3] : "4";
         if (family != "4" && family != "6") throw std::invalid_argument("family must be 4 or 6");
         using namespace async_example;

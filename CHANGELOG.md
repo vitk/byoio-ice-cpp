@@ -261,6 +261,16 @@ people reading the history -- not a compatibility promise.
   `initialize()` leaves only the topmost pair of each foundation
   `Waiting`, was bypassed for the pairs that trickled in later. Five
   tests; three of them failed before the fix.
+- **The STUN examples share one argument contract and exit status.** The
+  blocking `stun_binding_client` exited 2 on a usage error, took any
+  number of arguments, read a port with no digits as 0 and wrapped one
+  past 65535, and printed a 300's ALTERNATE-SERVER on stdout with exit 0;
+  the blocking `stun_server` accepted any port and family text. Both now
+  behave like their asynchronous twins: exit 1 for a wrong usage, a port
+  that is digits from 1 to 65535 and a family that is `4` or `6`, and a
+  300 reported on stderr as the failure it is. The four programs parse
+  their arguments with one helper, `examples/example_args.hpp`, and
+  `examples/README.md` states the exit-status convention.
 
 ## [0.17.0] — 2026-12-06
 

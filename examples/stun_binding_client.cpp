@@ -1,37 +1,40 @@
 // stun-binding-client — send a STUN Binding request to a server and print the
 // server-reflexive address returned in XOR-MAPPED-ADDRESS.
 //
-// Usage: stun-binding-client <host> <port> [family=4|6]
+// Usage: stun-binding-client <host> <port> [4|6]
 //
 // A thin adapter over byoio::stun::StunClientTransaction: resolve the server,
 // open a UDP socket, run one Binding transaction (with FINGERPRINT) over the
 // blocking-UDP loop, and print the result.  No protocol logic here — the
 // state machine owns retransmission, response correlation, and decoding.
+// Exit status 0 for a server-reflexive address, 1 for anything else, a wrong
+// usage included: the contract of examples/asio/stun_binding_client_async.cpp.
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <string>
 #include <utility>
 
 #include "byoio/core/transport_address.hpp"
 #include "byoio/stun/client.hpp"
 #include "byoio/transport/blocking_udp.hpp"
+#include "example_args.hpp"
 
 using namespace byoio::core;
 using namespace byoio::stun;
 using namespace byoio::transport;
 
 int main(int argc, char** argv) {
-    if (argc < 3) {
-        std::fprintf(stderr, "usage: %s <host> <port> [family=4|6]\n", argv[0]);
-        return 2;
+    if (argc < 3 || argc > 4) {
+        std::fprintf(stderr, "usage: %s <host> <port> [4|6]\n", argv[0]);
+        return 1;
     }
-    const std::string host = argv[1];
-    const std::uint16_t port = static_cast<std::uint16_t>(std::atoi(argv[2]));
-    const Family fam = (argc >= 4 && argv[3][0] == '6') ? Family::IPv6 : Family::IPv4;
 
     try {
+        const std::string host = argv[1];
+        const std::uint16_t port = example_args::port(argv[2]);
+        const Family fam = example_args::family(argc == 4 ? argv[3] : "4");
+
         const TransportAddress server = resolve(host, port, fam);
         UdpSocket sock;
         sock.open(server.family);
@@ -52,8 +55,14 @@ int main(int argc, char** argv) {
                 std::printf("srflx = %s\n", format_address(result->srflx).c_str());
                 return 0;
             case StunClientEvent::Kind::AlternateServer:
-                std::printf("alternate-server = %s\n", format_address(result->alternate).c_str());
-                return 0;
+                // A 300 ends the transaction without an address: RFC 8489
+                // §6.3.4 has the client "SHOULD consider the transaction as
+                // failed unless the ALTERNATE-SERVER extension (Section 10)
+                // is being used". This client does not follow a redirect, so
+                // the offer is an error message, not a result.
+                std::fprintf(stderr, "alternate-server = %s\n",
+                             format_address(result->alternate).c_str());
+                return 1;
             case StunClientEvent::Kind::Error:
                 std::fprintf(stderr, "error: STUN error %u\n", result->error_code);
                 return 1;
