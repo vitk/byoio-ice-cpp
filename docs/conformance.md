@@ -44,7 +44,7 @@ unit/integration tests; gaps are noted explicitly.
 | ChannelData framing (0x4000–0x4FFF, 4-byte header, 4-byte padding); five-minute rebinding quarantine after a channel binding expires (same number→different peer and vice versa rejected; exact re-pair = refresh) | §12.2/§12.4 | covered | M2.5 |
 | TurnClient: Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data; method-aware terminal recovery (failed Allocate → Idle, failed/timed-out Delete → Allocated, reliable integrity failure → Idle) | §7–§12 | covered | M3 |
 | Client treats 437 as allocation-gone: delete answered by 437 succeeds (§8.3); other requests close the allocation; terminal Allocate errors return to Idle | §5/§8.2/§8.3 | covered | — |
-| Long-term auth retry on 401/438; 300 Try Alternate | §5/§7.4 | partial: challenge retries bounded; 401 requires credential change, 438 preserves realm; 300 restores reusable Allocate state; automatic alternate-server retry remains absent | M3 |
+| Long-term auth retry on 401/438; 300 Try Alternate | §5/§7.4 | partial: challenge retries bounded; 401 requires credential change, 438 preserves realm; 300 restores reusable Allocate state and names its server through `TurnClient::alternate_server()` (RFC 8489 §10); automatic alternate-server retry remains absent | M3 |
 | Permission (300s) / channel (600s) / allocation refresh+expiry timers | §8/§9/§12 | covered on client and server; client emits resource-expiry events and rejects expired ChannelData | M3 |
 | Send indications omit integrity; present zero-length DATA relays an empty UDP datagram | §11.1/§11.2 | covered | — |
 | Data indication vs ChannelData receive; prefer channels after bind | §11–§12 | covered | M3 |

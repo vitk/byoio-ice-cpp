@@ -129,6 +129,119 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         CHECK(h.tc.poll_write().has_value());
     }
 
+    TEST_CASE("A 300 names the alternate server until the next Allocate goes out") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        CHECK_FALSE(h.tc.alternate_server().has_value());
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        const auto out = h.drain_one();
+        const auto txn = turn_txn_of(to_span(out.bytes));
+
+        TransportAddress alt = TransportAddress::ipv4({203, 0, 113, 9}, 3478);
+        h.deliver(make_alternate(kMethodAllocate, txn, alt));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        REQUIRE(ev->kind == TurnClientEvent::Kind::Error);
+        REQUIRE(ev->error.code == 300);
+        // The application reads it after the Error event, whenever it gets to it.
+        CHECK(h.tc.alternate_server() == alt);
+        CHECK_FALSE(h.poll_event().has_value());
+        CHECK(h.tc.alternate_server() == alt);
+
+        // A request the client refuses is not an attempt on another server.
+        CHECK(!h.tc.handle_write(make_cmd(TurnClientCmd::Kind::Refresh)).has_value());
+        CHECK(!h.tc.poll_write().has_value());
+        CHECK(h.tc.alternate_server() == alt);
+
+        // The next Allocate is one: what the 300 named was another server for
+        // the request it answered.
+        CHECK(h.tc.handle_write(make_cmd(TurnClientCmd::Kind::Allocate)));
+        const auto again = h.drain_one();
+        REQUIRE(turn_txn_of(to_span(again.bytes)) != txn);
+        CHECK_FALSE(h.tc.alternate_server().has_value());
+        // The allocation it wins carries no trace of the redirect. As on any
+        // server, the attempt is challenged before it succeeds.
+        h.deliver(make_error(turn_txn_of(to_span(again.bytes)), kMethodAllocate, 401,
+                             "Unauthenticated", "example.org", "nonce123"));
+        const auto out2 = h.drain_one();
+        TransportAddress relayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
+        h.deliver(sign(make_alloc_success(turn_txn_of(to_span(out2.bytes)), relayed,
+                                          TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600)));
+        const auto allocated = h.poll_event();
+        REQUIRE(allocated.has_value());
+        REQUIRE(allocated->kind == TurnClientEvent::Kind::Allocated);
+        CHECK(h.tc.relayed_address() == relayed);
+        CHECK_FALSE(h.tc.alternate_server().has_value());
+    }
+
+    TEST_CASE("A 300 that names no server leaves the one named before unreported") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        const auto first = turn_txn_of(to_span(h.drain_one().bytes));
+        TransportAddress alt = TransportAddress::ipv4({203, 0, 113, 9}, 3478);
+        h.deliver(make_alternate(kMethodAllocate, first, alt));
+        const auto first_ev = h.poll_event();
+        REQUIRE(first_ev.has_value());
+        REQUIRE(first_ev->error.code == 300);
+        REQUIRE(h.tc.alternate_server() == alt);
+
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        const auto second = turn_txn_of(to_span(h.drain_one().bytes));
+        h.deliver(make_alternate(kMethodAllocate, second));
+        const auto second_ev = h.poll_event();
+        REQUIRE(second_ev.has_value());
+        REQUIRE(second_ev->error.code == 300);
+        // To send the application to `alt` now would be this 300's word, not
+        // the last one's.
+        CHECK_FALSE(h.tc.alternate_server().has_value());
+    }
+
+    TEST_CASE("Of two ALTERNATE-SERVER attributes a 300 names the first") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        const auto txn = turn_txn_of(to_span(h.drain_one().bytes));
+        // RFC 8489 §10: the address family of the request comes first, and
+        // the other family, when offered, after it.
+        TransportAddress same_family = TransportAddress::ipv4({203, 0, 113, 9}, 3478);
+        TransportAddress other_family = TransportAddress::ipv6(
+            {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9}, 3478);
+        h.deliver(make_alternate(kMethodAllocate, txn, same_family, other_family));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        REQUIRE(ev->error.code == 300);
+        CHECK(h.tc.alternate_server() == same_family);
+    }
+
+    TEST_CASE("Requests on a live allocation leave the server a 300 named in place") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        allocate_ok(h);
+        TransportAddress peer = TransportAddress::ipv4({203, 0, 113, 30}, 4000);
+        h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+        const auto perm = turn_txn_of(to_span(h.drain_one().bytes));
+        // A 300 answering another request names a server the same way, and
+        // leaves the allocation as it was.
+        TransportAddress alt = TransportAddress::ipv4({203, 0, 113, 9}, 3478);
+        h.deliver(sign(make_alternate(kMethodCreatePermission, perm, alt)));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        REQUIRE(ev->error.code == 300);
+        REQUIRE(h.tc.alternate_server() == alt);
+        REQUIRE(h.tc.allocated());
+
+        // Another request goes out and is answered: only an Allocate is a new
+        // attempt at a server.
+        h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+        const auto again = turn_txn_of(to_span(h.drain_one().bytes));
+        h.deliver(sign(make_createperm_success(again)));
+        const auto ok = h.poll_event();
+        REQUIRE(ok.has_value());
+        CHECK(ok->kind == TurnClientEvent::Kind::PermissionOk);
+        CHECK(h.tc.alternate_server() == alt);
+    }
+
     TEST_CASE("Allocate timeout gives up and emits Error") {
         TurnClientTestAccess::set_now(TimePoint{});
         // Use a time-based give-up so the test doesn't need ~33s of fake-clock advance.

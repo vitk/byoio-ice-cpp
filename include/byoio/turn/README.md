@@ -208,11 +208,15 @@ zero-length DATA attribute is relayed as an empty UDP datagram.
 
 A 300 response terminates the transaction and restores a failed Allocate to an
 idle, reusable state, and is reported as an `Error` event with code 300. The
-ALTERNATE-SERVER it carries is not reported with it: an application that wants
-to follow the redirect has to decode the response itself, in its adapter, and
-choose the client and transport for that server. Automatic redirect following
-remains outside the core. A rejected Delete preserves the existing allocation
-rather than leaving the client in the deleting state.
+server it names is read with `alternate_server()`: the first ALTERNATE-SERVER
+of the response, held until the next Allocate goes out, and empty when the 300
+carried none. RFC 8489 §10 has a server that offers a second address, of the
+other family, put it after the one of the request's own family, so the first
+is the one this library reports. Automatic redirect following remains
+outside the core: RFC 8656 §7.4 has the client try the alternate server
+before any other, and that is left to the application, with the client and
+transport it picks for that server. A rejected Delete preserves the existing
+allocation rather than leaving the client in the deleting state.
 
 `TurnClient` builds a request before it arms a transaction. One that cannot
 be encoded, or has no room left for MESSAGE-INTEGRITY because the challenged

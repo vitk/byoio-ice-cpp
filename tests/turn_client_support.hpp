@@ -139,6 +139,28 @@ inline Bytes make_error(TxnId txn, std::uint16_t method, std::uint16_t code, std
     return unwrap(byoio::turn::encode(m));
 }
 
+// Build a canned 300 (Try Alternate) response to a request of `method`: `alt`
+// is its ALTERNATE-SERVER, `also` a second one after it, and neither builds a
+// 300 that names no server.
+inline Bytes make_alternate(std::uint16_t method, TxnId txn,
+                            std::optional<TransportAddress> alt = {},
+                            std::optional<TransportAddress> also = {}) {
+    TurnMessage m;
+    m.method = method;
+    m.cls = MsgClass::Error;
+    m.txn_id = txn;
+    m.attrs.push_back(shared_attr(kAttrErrorCode, AttrValue{ErrorCode{300, "Try Alternate"}}));
+    if (alt) {
+        m.attrs.push_back(
+            shared_attr(byoio::stun::kAttrAlternateServer, AttrValue{MappedAddr{*alt}}));
+    }
+    if (also) {
+        m.attrs.push_back(
+            shared_attr(byoio::stun::kAttrAlternateServer, AttrValue{MappedAddr{*also}}));
+    }
+    return unwrap(byoio::turn::encode(m));
+}
+
 // Build a canned CreatePermission success response (no attrs).
 inline Bytes make_createperm_success(TxnId txn) {
     TurnMessage m;

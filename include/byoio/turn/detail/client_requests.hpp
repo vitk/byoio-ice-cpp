@@ -37,6 +37,9 @@ inline result<void, Error> TurnClient<CP>::start_allocate(const TurnClientCmd& c
     // signed leaves the client idle, with no transaction to answer.
     auto built = build_request(m, creds_);
     if (!built) return built.error();
+    // A new attempt leaves an earlier 300 behind: the server it named was
+    // the one to try instead of the request it answered.
+    alternate_server_.reset();
     auto& p = arm_pending(m.txn_id, kMethodAllocate, {}, 0, cmd);
     state_ = State::Allocating;
     send_request(p, std::move(built).value());

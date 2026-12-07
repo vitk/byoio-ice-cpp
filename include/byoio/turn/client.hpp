@@ -344,6 +344,17 @@ public:
         return {};
     }
 
+    // The server a 300 (Try Alternate) named: the first ALTERNATE-SERVER of
+    // that response. RFC 8489 §10 has the server name the address family of
+    // the request first and the other family, when offered, after it. Held
+    // from the response until the next Allocate goes out, and empty when the
+    // 300 named none. The client does not follow the redirect itself: RFC
+    // 8656 §7.4 has it try the alternate server before any other, and that
+    // is left to the application, after the Error event.
+    [[nodiscard]] std::optional<TransportAddress> alternate_server() const noexcept {
+        return alternate_server_;
+    }
+
     // ---- introspection (for tests) ----
     [[nodiscard]] bool allocated() const noexcept { return state_ == State::Allocated; }
     [[nodiscard]] bool closed() const noexcept { return state_ == State::Closed; }
@@ -474,6 +485,7 @@ private:
     std::vector<ExpiredBinding> expired_bindings_;
     std::deque<Outbound> outbound_;
     std::deque<TurnClientEvent> results_;
+    // Set by handle_300(), read by alternate_server(), cleared by start_allocate().
     std::optional<TransportAddress> alternate_server_;
     // Timers (absolute clock deadlines).
     std::optional<TimePoint> alloc_refresh_at_;

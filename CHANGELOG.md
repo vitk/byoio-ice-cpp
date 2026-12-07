@@ -71,6 +71,17 @@ people reading the history -- not a compatibility promise.
   requires the gate to report exactly those. CI's `tools` job runs all of
   it on every push. The tree holds 132 quotations in 107 citing blocks, all
   in their documents today.
+- **`TurnClient::alternate_server()`: the server a 300 named.** A 300 (Try
+  Alternate) answer to an Allocate is an `Error` event with code 300, and the
+  address it carried went nowhere: `TurnClient` kept the last
+  ALTERNATE-SERVER of the response and nothing could read it. The accessor
+  returns the first one, from the response until the next Allocate goes out.
+  RFC 8489 §10 has the server name the address family of the request first
+  and the other family after it, so of two the last is the other family's. A
+  300 that names no server leaves it empty instead of pointing at the one
+  before. Four tests cover it; the 300 test that was there is unchanged. The
+  client still does not follow a redirect: RFC 8656 §7.4 leaves choosing the
+  client and the transport to the application.
 
 ### Fixed
 
@@ -132,9 +143,10 @@ people reading the history -- not a compatibility promise.
   §5.1.1.3 quoted as one sentence, and a `std::random_device` sentence the
   C++ standard does not contain.
 - **Documentation only: statements about things the code does not do.**
-  Each was checked against the code before it was rewritten. TURN: there is
-  no `alternate_server()` accessor (a 300 is an `Error` event with code 300,
-  and the ALTERNATE-SERVER it carries is not reported), `SendDataChannel`
+  Each was checked against the code before it was rewritten. TURN:
+  `TurnClient` had no `alternate_server()` accessor (a 300 is an `Error`
+  event with code 300, and the ALTERNATE-SERVER it carried went unreported;
+  it has one since), `SendDataChannel`
   never falls back to a Send indication, and there is a provisioning
   timeout: a pending Allocate is failed with 508 after 40 seconds. ICE:
   initial pairing does form every same-component pair before pruning and

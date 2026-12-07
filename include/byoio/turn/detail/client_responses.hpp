@@ -440,7 +440,11 @@ inline result<void, Error> TurnClient<CP>::handle_300(Pending& p, const TurnMess
         if (a.type == byoio::stun::kAttrAlternateServer) {
             if (const auto* sv = std::get_if<AttrValue>(&a.value)) {
                 if (const auto* ma = std::get_if<byoio::stun::MappedAddr>(sv)) {
+                    // The first one, and then stop. A server that offers a
+                    // second address, of the other family, puts it after the
+                    // one of the request's own family (RFC 8489 §10).
                     alternate_server_ = ma->addr;
+                    break;
                 }
             }
         }
