@@ -32,6 +32,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.18.0] — 2026-12-07
+
 ### Added
 
 - **The header check: every public header compiled in a translation unit of
@@ -247,8 +251,9 @@ people reading the history -- not a compatibility promise.
   returns unless a live permission exists. That check's comment cited
   RFC 8656 §11.1, the client's rule; the server's is §11.2, which the
   surviving check now carries. Three `using`-declarations that appeared
-  twice in `turn/client.hpp` appear once, and the two integrity verifiers
-  that only `turn/server.hpp` uses are declared there alone. A
+  twice in `turn/client.hpp` appear once; the two integrity verifiers that
+  left that header in the same commit are back in it (the entry on
+  `byoio::turn::verify_message_integrity` says why). A
   review-finding id ("P3-3") is out of the gatherer's comment and
   `poll_peers`, a function that does not exist, is out of the echo
   example's. The CI header says seven fuzzers and names the job by its
