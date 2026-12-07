@@ -308,11 +308,21 @@ inline result<AttrValue, Error> decode_attr_value(std::uint16_t type, ByteSpan v
             // RFC 8489 §14.12: Algorithm (2 bytes) + Algorithm Parameters
             // Length (2 bytes) + the parameters, padded. MD5 and SHA-256 take
             // no parameters, so 4 bytes is the shortest well-formed value. The
-            // parameters of an algorithm that has any are not interpreted.
+            // parameters of an algorithm that has any are not interpreted, but
+            // the value must hold as many of them as it announces, and may
+            // hold up to three bytes more, their padding, which the receiver
+            // ignores. The length used to be read by nothing.
             if (val.size() < 4) {
                 return Error{ErrorCategory::Parse, 0, "PASSWORD-ALGORITHM too short"};
             }
-            return PwdAlgorithm{byoio::core::load_be16(byoio::core::as_u8(val.data()))};
+            const auto* p = byoio::core::as_u8(val.data());
+            const std::size_t held = val.size() - 4;
+            const std::size_t announced = byoio::core::load_be16(p + 2);
+            if (held < announced || held > announced + 3) {
+                return Error{ErrorCategory::Parse, 0,
+                             "PASSWORD-ALGORITHM parameters do not match their length"};
+            }
+            return PwdAlgorithm{byoio::core::load_be16(p)};
         }
         case kAttrUnknownAttributes: {
             if (val.size() % 2 != 0) {
@@ -428,7 +438,8 @@ inline result<void, Error> encode_attr_value(Writer& w, std::uint16_t type, cons
             return {};
         }
         case kAttrPasswordAlgorithm: {
-            // RFC 8489 §14.12: value = algorithm(2) + reserved(2, zero).
+            // RFC 8489 §14.12: value = algorithm(2) + Algorithm Parameters
+            // Length(2), which is 0: PwdAlgorithm carries no parameters.
             const auto& a = std::get<PwdAlgorithm>(v);
             w.write_be16(a.algorithm);
             w.write_be16(0);

@@ -1055,6 +1055,44 @@ TEST_SUITE("PASSWORD-ALGORITHM length (RFC 8489 §14.12)") {
         REQUIRE(r2);
         CHECK(std::get<PwdAlgorithm>(r2.value()).algorithm == 0x0042);
     }
+
+    TEST_CASE("the parameters the length announces must be in the value") {
+        // Used to decode whatever the length said: nothing read it. The first
+        // announces 65535 parameter bytes and holds none.
+        const Bytes none{std::byte{0x00}, std::byte{0x02}, std::byte{0xFF}, std::byte{0xFF}};
+        // Two announced, one present.
+        const Bytes part{std::byte{0x00}, std::byte{0x42}, std::byte{0x00}, std::byte{0x02},
+                         std::byte{0xAA}};
+        for (const auto& value : {none, part}) {
+            CHECK(!decode_attr_value(kAttrPasswordAlgorithm, to_span(value), TxnId{}).has_value());
+            CHECK(!decode(to_span(stun_msg_with_attr(kAttrPasswordAlgorithm, to_span(value))))
+                       .has_value());
+        }
+    }
+
+    TEST_CASE("padding may follow the parameters and nothing else may") {
+        // RFC 8489 §14.12 has the receiver ignore the padding, so up to three
+        // bytes past the parameters are read and dropped. A fourth is not
+        // padding, and neither are four bytes after an algorithm that takes
+        // no parameters.
+        const Bytes head{std::byte{0x00}, std::byte{0x42}, std::byte{0x00}, std::byte{0x02}};
+        const Bytes two{std::byte{0xAA}, std::byte{0xBB}};
+        for (std::size_t pad = 0; pad <= 3; ++pad) {
+            Bytes value = head;
+            value.insert(value.end(), two.begin(), two.end());
+            value.resize(value.size() + pad, std::byte{0});
+            auto r = decode_attr_value(kAttrPasswordAlgorithm, to_span(value), TxnId{});
+            REQUIRE(r);
+            CHECK(std::get<PwdAlgorithm>(r.value()).algorithm == 0x0042);
+        }
+        Bytes beyond = head;
+        beyond.insert(beyond.end(), two.begin(), two.end());
+        beyond.resize(beyond.size() + 4, std::byte{0});
+        CHECK(!decode_attr_value(kAttrPasswordAlgorithm, to_span(beyond), TxnId{}).has_value());
+        const Bytes stray{std::byte{0x00}, std::byte{0x02}, std::byte{0x00}, std::byte{0x00},
+                          std::byte{0xAA}, std::byte{0xBB}, std::byte{0xCC}, std::byte{0xDD}};
+        CHECK(!decode_attr_value(kAttrPasswordAlgorithm, to_span(stray), TxnId{}).has_value());
+    }
 }
 
 TEST_CASE("security attribute appends refuse to wrap the 16-bit message length") {

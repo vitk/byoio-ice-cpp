@@ -32,7 +32,18 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **`PASSWORD-ALGORITHM` refuses a value that does not hold the parameters its
+  length announces.** RFC 8489 §14.12 puts an algorithm number, the length of
+  the algorithm's parameters and the parameters in the value. The decoder read
+  the algorithm and nothing else: a value that announced 65535 parameter bytes
+  and held none decoded as SHA-256, and so did one with any number of stray
+  bytes after the algorithm. A value must now hold at least the parameters it
+  announces, and at most three bytes past them, which is the padding the
+  receiver is told to ignore. MD5 and SHA-256 take no parameters, so their
+  four-byte values decode as before; this changes what a malformed value does.
+  Found by a re-review of 0.18.0.
 
 ## [0.18.0] — 2026-12-07
 

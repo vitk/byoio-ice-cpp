@@ -15,7 +15,7 @@ unit/integration tests; gaps are noted explicitly.
 | ERROR-CODE (300/400/401/420/438/500/508), UNKNOWN-ATTRIBUTES; ERROR-CODE range-validated (class 3-6, number 0-99 on decode; 300-699 on encode) | §14.8, §14.13 | covered | M1 |
 | MESSAGE-INTEGRITY (HMAC-SHA1), length-clamp subtlety | §9.2.3/§14.5 | covered | M1 |
 | MESSAGE-INTEGRITY-SHA256 (16..32 B, multiple of 4), FINGERPRINT (CRC-32 ⊕ 0x5354554E) | §14.5–14.7 | covered | M1 |
-| USERHASH, PASSWORD-ALGORITHMS, PASSWORD-ALGORITHM | §14.3–14.12 | covered | M1 |
+| USERHASH, PASSWORD-ALGORITHMS, PASSWORD-ALGORITHM | §14.3–14.12 | covered; a PASSWORD-ALGORITHM value holds the parameters its length announces and at most their padding after them | M1 |
 | Short-term credentials (key = OpaqueString(password)) | §9.1.1 | covered: the key is the password's bytes as given. Nothing in this library applies OpaqueString (RFC 8265); the caller supplies username, realm and password already normalised, for the long-term key too | M1 |
 | Long-term credentials (MD5 ha1, bounded 401/438 challenges, source-bound expiring server nonces, base64url-encoded to fit §14.10's <128-character NONCE budget) | §9.2/§14.10 | partial: legacy challenge flow covered; PASSWORD-ALGORITHMS negotiation remains unsupported | M1 |
 | RFC 5769 test vectors decoded + re-encoded byte-exact | — | covered | M1 |

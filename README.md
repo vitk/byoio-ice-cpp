@@ -798,8 +798,9 @@ is the committed, curated list of RFCs this project cares about.
   §14.5) and clamped to `0xFFFF`, this library's own bound on a 16-bit field.
 - **MESSAGE-INTEGRITY-SHA256** uses the body-length (excluding the 20-byte header)
   convention, confirmed against the erratum-corrected RFC 8489 B.1 vector.
-- **PASSWORD-ALGORITHM** value is 4 bytes (algorithm + reserved) per RFC 8489 §14.12 — a
-  detail the original B.1 vector got wrong.
+- **PASSWORD-ALGORITHM** value is 4 bytes for MD5 and SHA-256 (algorithm, then a
+  parameters length of 0) per RFC 8489 §14.12 — a detail the original B.1 vector
+  got wrong.
 - **ICMP** attribute (RFC 8656 §18.13) wire layout is
   `Reserved(2) + ICMP Type(1) + ICMP Code(1) + Error Data(var)` — the byte order was
   caught by a full-text RFC read, not by self-consistent round-trip tests alone.
