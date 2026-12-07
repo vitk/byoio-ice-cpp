@@ -63,6 +63,11 @@ using byoio::stun::kAttrXorMappedAddress;
 using byoio::stun::MappedAddr;
 using byoio::stun::TextAttr;
 using byoio::stun::XorMappedAddr;
+// For a consumer that includes this header alone: nothing else it includes
+// brings these two into byoio::turn. The library names them through
+// byoio::stun, or through turn/server.hpp, which declares both itself.
+using byoio::stun::verify_message_integrity;
+using byoio::stun::verify_message_integrity_sha256;
 // Retransmission primitives (relocated to byoio::stun so both layers share them).
 using byoio::stun::Clock;
 using byoio::stun::Duration;

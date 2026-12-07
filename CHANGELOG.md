@@ -117,6 +117,15 @@ people reading the history -- not a compatibility promise.
   exact-match edit takes its anchor from a fresh read, a formatter is given
   files by extension, and where the repository's own checks are. No code,
   test or other document changed.
+- **`byoio::turn::verify_message_integrity` is visible through
+  `byoio/turn/client.hpp` again.** A consumer that included that header alone
+  could name it and `verify_message_integrity_sha256` in `byoio::turn` until
+  0.17.0; 3070ee7 took both `using` lines for dead code, because the library
+  itself calls them through `byoio::stun` or through `turn/server.hpp`. Found
+  while checking, for this release, that nothing a consumer compiles is
+  removed. `tests/turn_client_names.cpp` includes the header and nothing else
+  of the library and names five of the names it exports; the build stops if
+  one goes again.
 - **Documentation only: citations name the section that holds the rule.**
   The ICE module cited RFC 8445 with RFC 5245's section numbers: ICE-lite as
   "§4.2" in eleven places (it is §2.5), the 65535 local preference as

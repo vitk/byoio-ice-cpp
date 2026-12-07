@@ -34,7 +34,8 @@ byoio_coverage_track(byoio_turn_tests)
 # the cases file by file in alphabetical order (--order-by=file, its default).
 add_executable(byoio_turn_client_tests
     turn_client_tests.cpp turn_client_delete_tests.cpp turn_client_relay_tests.cpp
-    turn_client_auth_tests.cpp turn_client_lifecycle_tests.cpp)
+    turn_client_auth_tests.cpp turn_client_lifecycle_tests.cpp
+    turn_client_names.cpp)
 target_link_libraries(byoio_turn_client_tests PRIVATE byoio::turn byoio::crypto::openssl byoio_doctest)
 target_compile_features(byoio_turn_client_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_turn_client_tests COMMAND byoio_turn_client_tests)

@@ -47,7 +47,7 @@ change done.
 | `stun_server_tests.cpp` | [`stun`](../include/byoio/stun/README.md) | `StunServerAgent`: Binding handling, retransmission idempotency, errors | M2 |
 | `stun_uri_tests.cpp` | [`stun`](../include/byoio/stun/README.md) | `parse_stun_uri()`, `StunDiscovery` with a fake `DnsResolver` | M2.5 |
 | `turn_tests.cpp` | [`turn`](../include/byoio/turn/README.md) | TURN message/attribute codec, ChannelData framing | M3-prereq |
-| `turn_client_tests.cpp` (+4 files) | [`turn`](../include/byoio/turn/README.md) | `TurnClient`: Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data, timers | M3 |
+| `turn_client_tests.cpp` (+5 files) | [`turn`](../include/byoio/turn/README.md) | `TurnClient`: Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data, timers | M3 |
 | `turn_server_tests.cpp` (+4 files) | [`turn`](../include/byoio/turn/README.md) | `TurnServerAgent`: deferred relay bind, all error codes, relay/expiry | M4 |
 | `ice_candidate_tests.cpp` | [`ice`](../include/byoio/ice/README.md) | Candidate priority/foundation math, pairing/pruning | M6 |
 | `ice_check_tests.cpp` | [`ice`](../include/byoio/ice/README.md) | Connectivity-check message build/parse, role-conflict resolution | M7 |
@@ -78,7 +78,7 @@ with the same cases -- and the fixtures the files share live in a
 
 | Executable | Files |
 | --- | --- |
-| `byoio_turn_client_tests` | `turn_client_tests.cpp` (Allocate; Refresh and an in-flight Delete), `turn_client_delete_tests.cpp` (suspended maintenance and resume around a Delete), `turn_client_relay_tests.cpp` (permissions, channels, data, their timers), `turn_client_auth_tests.cpp` (438, response validation, HMAC keys), `turn_client_lifecycle_tests.cpp` (reliable transport, expiry, reuse after failure); fixtures in `turn_client_support.hpp` |
+| `byoio_turn_client_tests` | `turn_client_tests.cpp` (Allocate; Refresh and an in-flight Delete), `turn_client_delete_tests.cpp` (suspended maintenance and resume around a Delete), `turn_client_relay_tests.cpp` (permissions, channels, data, their timers), `turn_client_auth_tests.cpp` (438, response validation, HMAC keys), `turn_client_lifecycle_tests.cpp` (reliable transport, expiry, reuse after failure), `turn_client_names.cpp` (no case: it includes `byoio/turn/client.hpp` alone and names what the header exports into `byoio::turn`); fixtures in `turn_client_support.hpp` |
 | `byoio_turn_server_tests` | `turn_server_tests.cpp` (Allocate, CreatePermission, ChannelBind, data both ways), `turn_server_refresh_tests.cpp` (Refresh and timers, retransmission idempotency), `turn_server_auth_tests.cpp` (authentication, SHA1/SHA256, request dispatch and validation), `turn_server_validation_tests.cpp` (ownership, nonces, lifetimes, request validation), `turn_server_expiry_tests.cpp` (expiry, quotas, relay callbacks, DONT-FRAGMENT); fixtures in `turn_server_support.hpp` |
 | `byoio_ice_agent_tests` | `ice_agent_tests.cpp` (the RFC scenario suites), `ice_agent_check_tests.cpp` (checks, caps, failure), `ice_agent_nomination_tests.cpp` (nomination and the pair cap), `ice_agent_lite_tests.cpp` (ICE-lite, empty checklists, timers); fixtures in `ice_agent_support.hpp` |
 
