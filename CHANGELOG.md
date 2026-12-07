@@ -56,6 +56,21 @@ people reading the history -- not a compatibility promise.
   `section`, `toc` and `search` read it. The manifest gains the draft. The
   running header of a draft is dropped from `section` and `grep` output the
   way an RFC's is.
+- **The quotation gate: a phrase quoted next to an RFC citation is in that
+  RFC.** A comment that cites an RFC and puts a phrase in double quotes
+  claims those are its words, and nothing checked the claim: the self-review
+  after v0.17.0 found fourteen quotations the RFCs never wrote.
+  `tools/check_rfc_quotes.py` reads the comments and prose of the tree,
+  finds each quoted phrase in a block that cites an RFC or a draft, and
+  requires the phrase to be in that document's text. It forgives the RFC's
+  layout (line wraps, page breaks, hyphens), an elision, the case of a
+  quotation's first letter and a full stop that ends it; no other
+  difference. Its selftest has 47 scenarios, a mutation test requires it to
+  notice each of 26 breaks of the gate, and a negative control breaks three
+  accepted quotations in a copy of the tree, each in its own way, and
+  requires the gate to report exactly those. CI's `tools` job runs all of
+  it on every push. The tree holds 132 quotations in 107 citing blocks, all
+  in their documents today.
 
 ### Fixed
 

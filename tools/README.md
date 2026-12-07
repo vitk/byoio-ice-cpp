@@ -142,6 +142,39 @@ and a symbol without a definition, are not this check's to find (the build
 and the tests are). GCC and Clang only. `transport/tls_stream.hpp` includes
 OpenSSL's headers, so the check needs them too (`libssl-dev`).
 
+# The quotation gate
+
+A comment or a paragraph that cites an RFC and puts a phrase in double quotes
+claims those are the RFC's words. The self-review after v0.17.0 found fourteen
+that were not. `tools/check_rfc_quotes.py` reads the tree's comments and
+prose, finds each quoted phrase that sits in a block citing an RFC or a
+draft, and requires the phrase to be in that document's text, word for word.
+
+| Command | Role |
+|---|---|
+| `check [--root DIR] [--cache DIR] [--min N] [-v]` | The gate. A quotation is text in double quotes, three words or more, in a C++ comment (a run of `//` lines, or a `/* */` block), a Python comment or docstring, a `#` comment of a YAML, shell or CMake file, or Markdown prose (a paragraph, list item, table row, heading or blockquote). The block must name an RFC (`RFC 8445`, across a line wrap too) or a draft by its file name; a bare section reference (`§6.1.2`) sends the gate to every cached document. Exit 0: every quotation found. Exit 1: one was not, each reported as `path:line` with what helps fix it. Exit 2: the run proved nothing -- a cited document is not cached, there is no cache, or fewer quotations than `--min` were checked. |
+| `selftest` | 47 scenarios on a cache and files it writes: what is found and what is forgiven (line wraps, page breaks, hyphens, an inner quote marked another way, a first letter's case, a closing full stop, an elision); what is reported (a wrong word, case, a missing piece); what attributes a quotation; what is not a comment (literals, raw strings, code, inline code); and what the run must refuse (an uncached RFC, `--min`). |
+| `control` | A copy of the tree with three accepted quotations broken, one per kind of block -- a Markdown paragraph that ends at a blank line, a C++ comment, a Python docstring -- and one way each: a word inserted, a letter's case changed, a piece hidden behind an elision. The gate must report exactly those three, at their lines; a gate that reads too little of the tree to find the three is caught by that too. |
+| `mutation_test_rfc_quotes.py` | Breaks the gate one rule at a time (26 mutants: the verdict, what is forgiven, what is read as a comment, the line reported) and requires the selftest to notice each; and puts the control to every mutant: under each one that could let a broken quotation through, or that reads the tree differently, the control must fail. A comment-only control must survive both. `--selftest` judges the harness on outcomes that are known; CI runs it first. Needs the RFC cache. |
+
+```sh
+python3 tools/check_rfc_quotes.py check
+python3 tools/check_rfc_quotes.py selftest
+python3 tools/mutation_test_rfc_quotes.py --selftest
+python3 tools/mutation_test_rfc_quotes.py
+python3 tools/check_rfc_quotes.py control
+```
+
+CI runs all of it in the `tools` job on every push, on the cache the RFC
+tool fetched: `check --min 100`, then the negative control.
+
+It forgives the RFC's layout and the sentence a quotation sits in, and
+nothing else: case is letter for letter (`MUST` and `must` are different
+requirements). It does not check that the section cited is the one holding
+the phrase; `rfc_tool.py section` does that by hand. By convention a phrase
+the gate should not read as a quotation -- a test's name, what an old comment
+said, a term, ABNF -- is in backticks or single quotes.
+
 # The release check
 
 `tools/release_check/release-check.sh` looks at a commit the way a consumer

@@ -55,7 +55,10 @@ is on by default — new warnings break the build.
 5. **RFC citations**: when a change is grounded in an RFC requirement,
    quote the exact clause in the code comment or PR description — use
    `tools/rfc_tool.py section <NNNN> <id>` to get verbatim text, and add
-   any newly-needed RFC to `tools/rfcs/manifest.json`.
+   any newly-needed RFC to `tools/rfcs/manifest.json`. Double quotes are
+   for the document's own words, checked over the whole tree
+   (`python3 tools/check_rfc_quotes.py`; CI runs it); mark a mention -- a
+   test's name, what an old comment said -- with single quotes or backticks.
 6. **Sibling implementations**: if you fix a bug in one of several parallel
    implementations (e.g. the same validation in the STUN client, TURN
    client and ICE checks), grep for the siblings and fix them all — see

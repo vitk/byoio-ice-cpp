@@ -724,7 +724,9 @@ runs the gcc/clang build matrix, sanitizer, fuzz-smoke, and coverage jobs, and
 the tests of the repository's own tools under `tools/`). Every public header
 is compiled there in a translation unit of its own, with g++ and clang++, so
 that a header can be included alone (`tools/check_headers.py`; see
-[tools/README.md](tools/README.md)).
+[tools/README.md](tools/README.md)). Every phrase in double quotes next to
+an RFC citation is checked against the cached text of that RFC
+(`tools/check_rfc_quotes.py`).
 clang-tidy runs in CI as a blocking job (`--warnings-as-errors=*` on the
 command line; `.clang-tidy` itself keeps the advisory defaults for local
 runs).

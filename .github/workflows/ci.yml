@@ -4,10 +4,11 @@
 #   format    - clang-format enforcement over the library/tests/examples sources.
 #               The tree is clean under clang-format 18 and 21 with this config.
 #   tools     - tests of the repository's own tools: the RFC tool's suite,
-#               run on a cache of the whole manifest fetched from
-#               rfc-editor.org, and the header check: every public header
-#               compiled in a translation unit of its own, with g++ and
-#               clang++. A skipped test fails the job.
+#               run on a cache of the whole manifest; the header check: every
+#               public header compiled in a translation unit of its own, with
+#               g++ and clang++; and the quotation gate: every phrase quoted
+#               next to an RFC citation is in that RFC. A skipped test fails
+#               the job.
 #   release-check - a consumer's view of the pushed commit: the documented
 #               install, a consumer built through pkg-config, find_package
 #               and FetchContent, and the version agreeing wherever it is
@@ -73,6 +74,14 @@ jobs:
   # by not having run covers nothing. `shell: bash` gives the pipeline
   # pipefail, so the suite's own exit status is the step's.
   #
+  # The quotation gate (tools/check_rfc_quotes.py): a comment or a paragraph
+  # that cites an RFC and puts a phrase in double quotes claims those are the
+  # RFC's words. It reads the comments and prose of the tree, and requires
+  # each such phrase to be in the cited document's cached text, word for
+  # word. In the same order. Its control breaks three accepted quotations in
+  # a copy of the tree, each in its own way; the mutation test puts that
+  # control to every mutant of the gate.
+  #
   # The header check (tools/check_headers.py) compiles every public header
   # in a translation unit that holds nothing but its #include, with the
   # project's warning flags. A header that compiles only because another one
@@ -84,7 +93,7 @@ jobs:
   tools:
     name: tools (the repository's own checks)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - name: Install dependencies
@@ -129,6 +138,31 @@ jobs:
         run: |
           python3 tools/check_headers.py control
           python3 tools/check_headers.py control --cxx clang++
+      - name: The quotation gate's own tests
+        # On a cache and files it writes itself: every verdict the gate must
+        # give -- what is a quotation, what attributes it to a document, what
+        # is forgiven and what is not, what is read as a comment and what is
+        # not, and what the run must refuse.
+        run: python3 tools/check_rfc_quotes.py selftest
+      - name: Mutation-test the gate's selftest, and put its control to every mutant
+        # The selftest is the only thing that says the gate can report, and
+        # it is code too. The control is a check as well: under every mutant
+        # that would let a broken quotation through, or read the tree
+        # differently, it must fail. --selftest first judges the harness on
+        # outcomes that are known. The cache is the rfc_tool step's.
+        run: |
+          python3 tools/mutation_test_rfc_quotes.py --selftest
+          python3 tools/mutation_test_rfc_quotes.py
+      - name: Every quotation is in the RFC it is attributed to
+        # --min 100: a run that finds fewer quotations than this lost its
+        # tree or its cache, and is not a cleaner tree.
+        run: python3 tools/check_rfc_quotes.py check --min 100
+      - name: NEGATIVE control - the gate must FAIL on broken quotations
+        # A copy of the tree with three accepted quotations broken: a word
+        # inserted in a Markdown paragraph, a letter's case changed in a C++
+        # comment, a piece hidden behind an elision in a docstring. The gate
+        # must report exactly those three, at their lines.
+        run: python3 tools/check_rfc_quotes.py control
 
   # A consumer's view of the pushed commit: the documented install, a
   # consumer built through pkg-config, find_package and FetchContent, and
