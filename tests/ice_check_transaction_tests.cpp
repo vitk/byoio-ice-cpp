@@ -12,23 +12,14 @@
 #include "byoio/ice/check_transaction.hpp"
 #include "byoio/stun/attr.hpp"
 #include "byoio/stun/codec.hpp"
+#include "common_support.hpp"
 #include "doctest.h"
 
 using namespace byoio::core;
 using namespace byoio::crypto;
 using namespace byoio::stun;
 using namespace byoio::ice;
-
-namespace {
-
-// The checked encoders return result<Bytes, Error>; every test-built message
-// is known-small, so unwrap once here.
-template <class T>
-T unwrap(byoio::core::result<T, byoio::core::Error> r) {
-    REQUIRE(r.has_value());
-    return std::move(r.value());
-}
-}  // namespace
+using namespace byoio::test;
 
 namespace {
 
@@ -93,12 +84,6 @@ CheckCmd make_cmd(TransportAddress target = remote, bool use_candidate = false) 
     return cmd;
 }
 
-TxnId txn_of(ByteSpan bytes) {
-    auto r = byoio::stun::decode(bytes);
-    REQUIRE(r);
-    return r.value().txn_id;
-}
-
 }  // namespace
 
 TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
@@ -114,7 +99,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
             Harness h;
             h.send(make_cmd());
             const auto out = h.drain_one();
-            const auto txn = txn_of(to_span(out.bytes));
+            const auto txn = stun_txn_of(to_span(out.bytes));
             StunMessage response;
             response.method = kMethodBinding;
             response.cls = MsgClass::Success;
@@ -147,7 +132,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         OpenSSLCrypto crypto;
         const auto mapped = TransportAddress::ipv4({203, 0, 113, 9}, 54321);
         auto resp =
-            build_check_success_response(txn_of(to_span(out.bytes)), mapped, "bobpwd", crypto);
+            build_check_success_response(stun_txn_of(to_span(out.bytes)), mapped, "bobpwd", crypto);
         REQUIRE(resp);
         h.deliver(remote, resp.value());
 
@@ -171,7 +156,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         OpenSSLCrypto crypto;
         const auto mapped = TransportAddress::ipv4({203, 0, 113, 9}, 1);
         auto resp =
-            build_check_success_response(txn_of(to_span(out.bytes)), mapped, "bobpwd", crypto);
+            build_check_success_response(stun_txn_of(to_span(out.bytes)), mapped, "bobpwd", crypto);
         REQUIRE(resp);
         h.deliver(other, resp.value());  // wrong source address
 
@@ -206,7 +191,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         auto out = h.drain_one();
 
         OpenSSLCrypto crypto;
-        auto resp = build_role_conflict_response(txn_of(to_span(out.bytes)), "bobpwd", crypto);
+        auto resp = build_role_conflict_response(stun_txn_of(to_span(out.bytes)), "bobpwd", crypto);
         REQUIRE(resp);
         h.deliver(remote, resp.value());
 
@@ -226,7 +211,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         StunMessage m;
         m.method = kMethodBinding;
         m.cls = MsgClass::Error;
-        m.txn_id = txn_of(to_span(out.bytes));
+        m.txn_id = stun_txn_of(to_span(out.bytes));
         m.attrs.push_back(Attr{kAttrErrorCode, ErrorCode{400, "Bad Request"}});
         Bytes encoded = unwrap(encode(m));
         OpenSSLCrypto crypto;
@@ -284,7 +269,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         OpenSSLCrypto crypto;
         const auto mapped = TransportAddress::ipv4({203, 0, 113, 9}, 54321);
         auto resp =
-            build_check_success_response(txn_of(to_span(out.bytes)), mapped, "bobpwd", crypto);
+            build_check_success_response(stun_txn_of(to_span(out.bytes)), mapped, "bobpwd", crypto);
         REQUIRE(resp);
         h.deliver(remote, resp.value());
         REQUIRE(h.poll_event().has_value());  // consume the Success event
@@ -329,7 +314,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         StunMessage m;
         m.method = kMethodBinding;
         m.cls = MsgClass::Indication;
-        m.txn_id = txn_of(to_span(out.bytes));
+        m.txn_id = stun_txn_of(to_span(out.bytes));
         Bytes encoded = unwrap(encode(m));
         h.deliver(remote, encoded);
 
@@ -357,7 +342,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         h.tx.set_now(TimePoint{});
         h.send(make_cmd());
         auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        const auto txn = stun_txn_of(to_span(out.bytes));
 
         // Unsigned success response: a real peer always signs with FINGERPRINT
         // + MESSAGE-INTEGRITY (RFC 8445 §7.3), so this must be rejected.
@@ -405,7 +390,7 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         h.tx.set_now(TimePoint{});
         h.send(make_cmd());
         auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        const auto txn = stun_txn_of(to_span(out.bytes));
         StunMessage m;
         m.method = kMethodBinding;
         m.cls = MsgClass::Success;

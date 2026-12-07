@@ -32,20 +32,20 @@ TEST_SUITE("TurnClient sans-IO: 438 Stale Nonce and lifecycle edges") {
         Harness h;
         h.send(make_cmd(TurnClientCmd::Kind::Allocate));
         const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        const auto txn = turn_txn_of(to_span(out.bytes));
 
         // 401 challenge: learn realm + nonce, re-issue.
         h.deliver(
             make_error(txn, kMethodAllocate, 401, "Unauthenticated", "example.org", "nonce123"));
         CHECK(!h.poll_event().has_value());
         const auto out2 = h.drain_one();
-        const auto txn2 = txn_of(to_span(out2.bytes));
+        const auto txn2 = turn_txn_of(to_span(out2.bytes));
 
         // 438 Stale Nonce: refresh nonce only, re-issue again.
         h.deliver(make_error(txn2, kMethodAllocate, 438, "Stale Nonce", "example.org", "nonce456"));
         CHECK(!h.poll_event().has_value());
         const auto out3 = h.drain_one();
-        const auto txn3 = txn_of(to_span(out3.bytes));
+        const auto txn3 = turn_txn_of(to_span(out3.bytes));
         CHECK(txn3 != txn2);
 
         TransportAddress relayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
@@ -67,7 +67,7 @@ TEST_SUITE("TurnClient sans-IO: 438 Stale Nonce and lifecycle edges") {
         TransportAddress peer = TransportAddress::ipv4({203, 0, 113, 50}, 5000);
         h.send(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, 0x4100));
         const auto out2 = h.drain_one();
-        const auto txn2 = txn_of(to_span(out2.bytes));
+        const auto txn2 = turn_txn_of(to_span(out2.bytes));
         h.deliver(sign(make_channelbind_success(txn2)));
         (void)h.poll_event();
 
@@ -151,13 +151,13 @@ TEST_SUITE("TurnClient sans-IO: 438 Stale Nonce and lifecycle edges") {
         Harness h;
         h.send(make_cmd(TurnClientCmd::Kind::Allocate));
         const auto out = h.drain_one();
-        h.deliver(make_error(txn_of(to_span(out.bytes)), kMethodAllocate, 401, "Unauthenticated",
-                             "example.org", "nonce123"));
+        h.deliver(make_error(turn_txn_of(to_span(out.bytes)), kMethodAllocate, 401,
+                             "Unauthenticated", "example.org", "nonce123"));
         const auto out2 = h.drain_one();
         // Grant 30s: refresh = 30 - min(60, 15) = 15s. The old fixed -60s
         // clamped to a zero delay, firing a Refresh transaction on every
         // timer tick (a refresh storm against short-lifetime servers).
-        h.deliver(sign(make_alloc_success(txn_of(to_span(out2.bytes)),
+        h.deliver(sign(make_alloc_success(turn_txn_of(to_span(out2.bytes)),
                                           TransportAddress::ipv4({198, 51, 100, 50}, 50000),
                                           TransportAddress::ipv4({192, 0, 2, 1}, 32853), 30)));
         const auto ev = h.poll_event();
@@ -183,14 +183,14 @@ TEST_SUITE("TurnClient sans-IO: response validation") {
         Harness h;
         h.send(make_cmd(TurnClientCmd::Kind::Allocate));
         const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        const auto txn = turn_txn_of(to_span(out.bytes));
 
         // Force a challenge round so the pending Allocate becomes "signed".
         h.deliver(
             make_error(txn, kMethodAllocate, 401, "Unauthenticated", "example.org", "nonce123"));
         (void)h.poll_event();
         const auto out2 = h.drain_one();
-        const auto txn2 = txn_of(to_span(out2.bytes));
+        const auto txn2 = turn_txn_of(to_span(out2.bytes));
 
         TransportAddress relayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
         TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
@@ -214,7 +214,7 @@ TEST_SUITE("TurnClient sans-IO: response validation") {
         Harness h;
         h.send(make_cmd(TurnClientCmd::Kind::Allocate));
         const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        const auto txn = turn_txn_of(to_span(out.bytes));
 
         TurnMessage forged;
         forged.method = kMethodAllocate;
@@ -228,7 +228,7 @@ TEST_SUITE("TurnClient sans-IO: response validation") {
         h.deliver(
             make_error(txn, kMethodAllocate, 401, "Unauthenticated", "example.org", "nonce123"));
         const auto out2 = h.drain_one();
-        const auto txn2 = txn_of(to_span(out2.bytes));
+        const auto txn2 = turn_txn_of(to_span(out2.bytes));
         h.deliver(sign(make_alloc_success(txn2, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
                                           TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600)));
         const auto ev = h.poll_event();
@@ -245,13 +245,13 @@ TEST_SUITE("TurnClient sans-IO: response validation") {
         Harness h;
         h.send(make_cmd(TurnClientCmd::Kind::Allocate));
         const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        const auto txn = turn_txn_of(to_span(out.bytes));
 
         h.deliver(
             make_error(txn, kMethodAllocate, 401, "Unauthenticated", "example.org", "nonce123"));
         (void)h.poll_event();
         const auto out2 = h.drain_one();
-        const auto txn2 = txn_of(to_span(out2.bytes));
+        const auto txn2 = turn_txn_of(to_span(out2.bytes));
 
         TransportAddress relayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
         TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
@@ -267,7 +267,7 @@ TEST_SUITE("TurnClient sans-IO: response validation") {
         Harness h;
         h.send(make_cmd(TurnClientCmd::Kind::Allocate));
         const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        const auto txn = turn_txn_of(to_span(out.bytes));
 
         // A CreatePermission-success shape claiming our Allocate's txn id.
         h.deliver(sign(make_createperm_success(txn)));
@@ -277,7 +277,7 @@ TEST_SUITE("TurnClient sans-IO: response validation") {
         h.deliver(
             make_error(txn, kMethodAllocate, 401, "Unauthenticated", "example.org", "nonce123"));
         const auto out2 = h.drain_one();
-        const auto txn2 = txn_of(to_span(out2.bytes));
+        const auto txn2 = turn_txn_of(to_span(out2.bytes));
         h.deliver(sign(make_alloc_success(txn2, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
                                           TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600)));
         const auto ev = h.poll_event();
@@ -299,13 +299,13 @@ TEST_SUITE("TurnClient sans-IO: SHA256 HMAC uses the MD5-derived key (no negotia
         (void)tc.handle_write(make_cmd(TurnClientCmd::Kind::Allocate));
         auto out = tc.poll_write();
         REQUIRE(out.has_value());
-        const auto txn = txn_of(to_span(out->bytes));
+        const auto txn = turn_txn_of(to_span(out->bytes));
 
         tc.handle_read({server, make_error(txn, kMethodAllocate, 401, "Unauthenticated",
                                            "example.org", "nonce123")});
         auto out2 = tc.poll_write();
         REQUIRE(out2.has_value());
-        const auto txn2 = txn_of(to_span(out2->bytes));
+        const auto txn2 = turn_txn_of(to_span(out2->bytes));
 
         // RFC 8489 §9.2.2 (inherited via RFC 8656 §5): absent PASSWORD-ALGORITHM
         // negotiation, the key is always the MD5-derived ha1, regardless of
@@ -331,13 +331,13 @@ TEST_SUITE("TurnClient sans-IO: SHA256 HMAC uses the MD5-derived key (no negotia
         (void)tc.handle_write(make_cmd(TurnClientCmd::Kind::Allocate));
         auto out = tc.poll_write();
         REQUIRE(out.has_value());
-        const auto txn = txn_of(to_span(out->bytes));
+        const auto txn = turn_txn_of(to_span(out->bytes));
 
         tc.handle_read({server, make_error(txn, kMethodAllocate, 401, "Unauthenticated",
                                            "example.org", "nonce123")});
         auto out2 = tc.poll_write();
         REQUIRE(out2.has_value());
-        const auto txn2 = txn_of(to_span(out2->bytes));
+        const auto txn2 = turn_txn_of(to_span(out2->bytes));
 
         byoio::crypto::OpenSSLCrypto crypto;
         const Bytes wrong_key(16, std::byte{0xAA});
@@ -392,13 +392,13 @@ TEST_SUITE("TurnClient sans-IO: a request that cannot be built") {
 
         h.advance(std::chrono::seconds(60));
         const auto refresh = h.drain_one();
-        h.deliver(make_error(txn_of(to_span(refresh.bytes)), kMethodRefresh, 401, "Unauthenticated",
-                             large, "nonce-9"));
+        h.deliver(make_error(turn_txn_of(to_span(refresh.bytes)), kMethodRefresh, 401,
+                             "Unauthenticated", large, "nonce-9"));
         const auto reissued = h.drain_one();
         const auto decoded = byoio::turn::decode(to_span(reissued.bytes));
         REQUIRE(decoded.has_value());
         CHECK(text_attr_of(decoded.value(), kAttrRealm) == std::optional<std::string>{large});
-        h.deliver(make_refresh_success(txn_of(to_span(reissued.bytes)), 600));
+        h.deliver(make_refresh_success(turn_txn_of(to_span(reissued.bytes)), 600));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
         REQUIRE(ev->kind == TurnClientEvent::Kind::AllocationRefreshed);
@@ -410,7 +410,7 @@ TEST_SUITE("TurnClient sans-IO: a request that cannot be built") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;
         h.send(make_cmd(TurnClientCmd::Kind::Allocate));
-        const auto txn = txn_of(to_span(h.drain_one().bytes));
+        const auto txn = turn_txn_of(to_span(h.drain_one().bytes));
         // 65,490 bytes: the 401 itself still encodes, the signed re-issue has
         // no room left.
         h.deliver(make_error(txn, kMethodAllocate, 401, "Unauthenticated", std::string(65490, 'r'),
@@ -429,8 +429,8 @@ TEST_SUITE("TurnClient sans-IO: a request that cannot be built") {
         const auto again_decoded = byoio::turn::decode(to_span(again.bytes));
         REQUIRE(again_decoded.has_value());
         CHECK_FALSE(has_attr(again_decoded.value(), kAttrMessageIntegrity));
-        h.deliver(make_error(txn_of(to_span(again.bytes)), kMethodAllocate, 401, "Unauthenticated",
-                             "example.org", "nonce123"));
+        h.deliver(make_error(turn_txn_of(to_span(again.bytes)), kMethodAllocate, 401,
+                             "Unauthenticated", "example.org", "nonce123"));
         const auto reissued = byoio::turn::decode(to_span(h.drain_one().bytes));
         REQUIRE(reissued.has_value());
         CHECK(text_attr_of(reissued.value(), kAttrRealm) ==

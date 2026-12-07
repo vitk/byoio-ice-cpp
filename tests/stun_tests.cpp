@@ -16,50 +16,17 @@
 #include "byoio/stun/message.hpp"
 #include "byoio/stun/retx.hpp"
 #include "byoio/stun/validate.hpp"
+#include "common_support.hpp"
 #include "doctest.h"
 
 using namespace byoio::core;
 using namespace byoio::stun;
+using namespace byoio::test;
 
-namespace {
-
-// The checked encoders return result<Bytes, Error>; every test-built message
-// is known-small, so unwrap once here.
-template <class T>
-T unwrap(byoio::core::result<T, byoio::core::Error> r) {
-    REQUIRE(r.has_value());
-    return std::move(r.value());
-}
-}  // namespace
 using byoio::crypto::OpenSSLCrypto;
 
 namespace {
 
-int hexval(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return 0;
-}
-Bytes from_hex(std::string_view h) {
-    Bytes out;
-    out.reserve(h.size() / 2);
-    for (std::size_t i = 0; i + 1 < h.size(); i += 2) {
-        out.push_back(std::byte{static_cast<std::uint8_t>((hexval(h[i]) << 4) | hexval(h[i + 1]))});
-    }
-    return out;
-}
-std::string to_hex(ByteSpan b) {
-    static const char* kD = "0123456789abcdef";
-    std::string s;
-    s.resize(b.size() * 2);
-    const auto* u = as_u8(b.data());
-    for (std::size_t i = 0; i < b.size(); ++i) {
-        s[2 * i] = kD[u[i] >> 4];
-        s[2 * i + 1] = kD[u[i] & 0x0F];
-    }
-    return s;
-}
 std::string text_of(const Attr& a) {
     return std::get<TextAttr>(a.value).s;
 }

@@ -24,42 +24,12 @@
 #include "byoio/stun/codec.hpp"
 #include "byoio/stun/nonce.hpp"
 #include "byoio/stun/txn_id.hpp"
+#include "common_support.hpp"
 #include "doctest.h"
 
 using namespace byoio::core;
 using namespace byoio::crypto;
-
-namespace {
-int hexval(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return 0;
-}
-std::vector<std::byte> from_hex(const std::string& h) {
-    std::vector<std::byte> out;
-    out.reserve(h.size() / 2);
-    for (std::size_t i = 0; i + 1 < h.size(); i += 2) {
-        out.push_back(std::byte{static_cast<std::uint8_t>((hexval(h[i]) << 4) | hexval(h[i + 1]))});
-    }
-    return out;
-}
-std::string to_hex(const std::byte* p, std::size_t n) {
-    static const char* kDigits = "0123456789abcdef";
-    std::string s;
-    s.resize(n * 2);
-    const auto* u = as_u8(p);
-    for (std::size_t i = 0; i < n; ++i) {
-        s[2 * i] = kDigits[u[i] >> 4];
-        s[2 * i + 1] = kDigits[u[i] & 0x0F];
-    }
-    return s;
-}
-template <std::size_t N>
-std::string to_hex(const std::array<std::byte, N>& a) {
-    return to_hex(a.data(), N);
-}
-}  // namespace
+using namespace byoio::test;
 
 // A span longer than an int can say, as address space rather than memory: the
 // range is reserved up front and only its first page is ever committed, so a

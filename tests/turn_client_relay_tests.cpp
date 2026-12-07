@@ -34,7 +34,7 @@ TEST_SUITE("TurnClient sans-IO: permissions and channels") {
         TransportAddress peer = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
         h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
         const auto out2 = h.drain_one();
-        const auto txn2 = txn_of(to_span(out2.bytes));
+        const auto txn2 = turn_txn_of(to_span(out2.bytes));
         h.deliver(sign(make_createperm_success(txn2)));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
@@ -51,7 +51,7 @@ TEST_SUITE("TurnClient sans-IO: permissions and channels") {
         TransportAddress peer = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
         h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
         const auto out2 = h.drain_one();
-        const auto txn2 = txn_of(to_span(out2.bytes));
+        const auto txn2 = turn_txn_of(to_span(out2.bytes));
         h.deliver(
             sign(make_error(txn2, kMethodCreatePermission, 440, "Address Family not Supported")));
         const auto ev = h.poll_event();
@@ -77,7 +77,7 @@ TEST_SUITE("TurnClient sans-IO: permissions and channels") {
         const auto peer = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
         h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
         const auto out2 = h.drain_one();
-        const auto txn2 = txn_of(to_span(out2.bytes));
+        const auto txn2 = turn_txn_of(to_span(out2.bytes));
         h.deliver(sign(make_createperm_success(txn2)));
         (void)h.poll_event();  // PermissionOk
 
@@ -110,7 +110,7 @@ TEST_SUITE("TurnClient sans-IO: permissions and channels") {
         TransportAddress peer = TransportAddress::ipv4({203, 0, 113, 50}, 5000);
         h.send(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, 0x4100));
         const auto out2 = h.drain_one();
-        const auto txn2 = txn_of(to_span(out2.bytes));
+        const auto txn2 = turn_txn_of(to_span(out2.bytes));
         h.deliver(sign(make_channelbind_success(txn2)));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
@@ -148,7 +148,7 @@ TEST_SUITE("TurnClient sans-IO: data send and receive") {
         TransportAddress peer = TransportAddress::ipv4({203, 0, 113, 50}, 5000);
         h.send(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, 0x4100));
         const auto out2 = h.drain_one();
-        const auto txn2 = txn_of(to_span(out2.bytes));
+        const auto txn2 = turn_txn_of(to_span(out2.bytes));
         h.deliver(sign(make_channelbind_success(txn2)));
         (void)h.poll_event();  // ChannelBound
 
@@ -186,7 +186,7 @@ TEST_SUITE("TurnClient sans-IO: data send and receive") {
         TransportAddress peer = TransportAddress::ipv4({203, 0, 113, 50}, 5000);
         h.send(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, 0x4100));
         const auto out2 = h.drain_one();
-        const auto txn2 = txn_of(to_span(out2.bytes));
+        const auto txn2 = turn_txn_of(to_span(out2.bytes));
         h.deliver(sign(make_channelbind_success(txn2)));
         (void)h.poll_event();
 
@@ -232,7 +232,7 @@ TEST_SUITE("TurnClient sans-IO: retransmission and timers") {
         TransportAddress peer = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
         h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
         const auto out2 = h.drain_one();
-        const auto txn2 = txn_of(to_span(out2.bytes));
+        const auto txn2 = turn_txn_of(to_span(out2.bytes));
         h.deliver(sign(make_createperm_success(txn2)));
         (void)h.poll_event();
 

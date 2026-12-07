@@ -94,6 +94,28 @@ Things to know when adding a case to one of them:
   about the time.
 - `CMakeLists.txt` lists an executable's files in the table's order.
 
+## Helpers more than one executable needs
+
+Two headers hold what each test file used to define for itself. Their
+names are in `byoio::test`; a test file reaches them with
+`using namespace byoio::test;`:
+
+- `common_support.hpp`: `unwrap`, `from_hex`/`hexval`/`to_hex`, `sign`
+  and `sign_sha256` (a MESSAGE-INTEGRITY attribute computed with
+  `NullCrypto`), `shared_attr`, and `stun_txn_of` and `turn_txn_of`: the
+  transaction id of an encoded message, read with the STUN decoder and
+  with the TURN decoder, which also checks the lengths of TURN's own
+  attributes.
+- `netsim_support.hpp`: `make_public`, `LoopbackCreds` and
+  `SimRelayAdapter`, for the files that drive the protocol machines over
+  a `SimNetwork`.
+
+The three headers above include `common_support.hpp`. Helpers that only
+one executable needs stay in that executable's own files, as
+`turn_tests.cpp`'s `shared()` does. None of the shared ones has a test of
+its own; they are checked through the tests that use them, and breaking
+any one of them fails at least one executable.
+
 With `-DBYOIO_BUILD_EXAMPLES=ON`, the build additionally registers the
 integration tests under `examples/` -- see
 [`examples/README.md`](../examples/README.md) for those. With

@@ -20,6 +20,7 @@
 #include "byoio/stun/auth.hpp"
 #include "byoio/stun/codec.hpp"
 #include "byoio/stun/integrity.hpp"
+#include "common_support.hpp"
 #include "doctest.h"
 
 using namespace byoio::core;
@@ -28,14 +29,6 @@ using namespace byoio::stun;
 using namespace byoio::ice;
 
 namespace byoio::test {
-
-// The checked encoders return result<Bytes, Error>; every test-built message
-// is known-small, so unwrap once here.
-template <class T>
-T unwrap(byoio::core::result<T, byoio::core::Error> r) {
-    REQUIRE(r.has_value());
-    return std::move(r.value());
-}
 
 using Agent = IceAgent<OpenSSLCrypto>;
 

@@ -10,9 +10,11 @@
 #include "byoio/netsim/network.hpp"
 #include "byoio/netsim/socket.hpp"
 #include "doctest.h"
+#include "netsim_support.hpp"
 
 using namespace byoio::core;
 using namespace byoio::netsim;
+using namespace byoio::test;
 
 namespace {
 
@@ -260,14 +262,6 @@ TEST_SUITE("NatBox: binding timeout and mapping refresh (RFC 4787 §4.3)") {
 }
 
 // ---- NatBox wired into SimNetwork's routing (presets, hairpinning, double-NAT) ----
-
-namespace {
-
-SegmentId make_public(SimNetwork& net) {
-    return net.add_segment("public", Ipv4{{203, 0, 113, 0}});
-}
-
-}  // namespace
 
 TEST_SUITE("SimNetwork + NatBox: single-NAT scenarios") {
     TEST_CASE("Full Cone NAT: a server on the public segment is reachable with no prior contact") {

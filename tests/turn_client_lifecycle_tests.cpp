@@ -33,13 +33,13 @@ TEST_CASE("reliable transport immediately rejects unauthenticated responses exce
         auto initial = client.poll_write();
         REQUIRE(initial);
         REQUIRE(client.handle_read(
-            {server, make_error(txn_of(to_span(initial->bytes)), kMethodAllocate, 401,
+            {server, make_error(turn_txn_of(to_span(initial->bytes)), kMethodAllocate, 401,
                                 "Unauthenticated", "example.org", "nonce123")}));
         while (client.poll_read()) {
         }
         auto signed_request = client.poll_write();
         REQUIRE(signed_request);
-        const auto id = txn_of(to_span(signed_request->bytes));
+        const auto id = turn_txn_of(to_span(signed_request->bytes));
         auto response = unsigned_400 ? make_error(id, kMethodAllocate, 400, "Bad Request")
                                      : make_alloc_success(id, server, server, 600);
         REQUIRE(client.handle_read({server, std::move(response)}));
@@ -64,7 +64,8 @@ TEST_CASE("reliable connection failure fails all requests and invalidates alloca
     auto request = client.poll_write();
     REQUIRE(request);
     REQUIRE(client.handle_read(
-        {server, sign(make_alloc_success(txn_of(to_span(request->bytes)), server, server, 600))}));
+        {server,
+         sign(make_alloc_success(turn_txn_of(to_span(request->bytes)), server, server, 600))}));
     REQUIRE(client.poll_read());
     REQUIRE(client.allocated());
     const auto peer = TransportAddress::ipv4({203, 0, 113, 10}, 9000);
@@ -89,25 +90,25 @@ TEST_CASE("TURN challenges cannot indefinitely restart a pending request") {
     Harness h;
     h.send(make_cmd(TurnClientCmd::Kind::Allocate));
     auto packet = h.drain_one();
-    h.deliver(make_error(txn_of(to_span(packet.bytes)), kMethodAllocate, 401, "Unauthenticated",
-                         "example.org", "nonce0"));
+    h.deliver(make_error(turn_txn_of(to_span(packet.bytes)), kMethodAllocate, 401,
+                         "Unauthenticated", "example.org", "nonce0"));
     packet = h.drain_one();
     SUBCASE("repeated 401 with unchanged credentials") {
-        h.deliver(make_error(txn_of(to_span(packet.bytes)), kMethodAllocate, 401, "Unauthenticated",
-                             "example.org", "nonce1"));
+        h.deliver(make_error(turn_txn_of(to_span(packet.bytes)), kMethodAllocate, 401,
+                             "Unauthenticated", "example.org", "nonce1"));
     }
     SUBCASE("fresh 438 nonces are renewed only within the operation budget") {
         for (int i = 1; i <= 2; ++i) {
-            h.deliver(make_error(txn_of(to_span(packet.bytes)), kMethodAllocate, 438, "Stale Nonce",
-                                 "example.org", "nonce" + std::to_string(i)));
+            h.deliver(make_error(turn_txn_of(to_span(packet.bytes)), kMethodAllocate, 438,
+                                 "Stale Nonce", "example.org", "nonce" + std::to_string(i)));
             packet = h.drain_one();
         }
-        h.deliver(make_error(txn_of(to_span(packet.bytes)), kMethodAllocate, 438, "Stale Nonce",
-                             "example.org", "nonce3"));
+        h.deliver(make_error(turn_txn_of(to_span(packet.bytes)), kMethodAllocate, 438,
+                             "Stale Nonce", "example.org", "nonce3"));
     }
     SUBCASE("438 may not change realm") {
-        h.deliver(make_error(txn_of(to_span(packet.bytes)), kMethodAllocate, 438, "Stale Nonce",
-                             "other-realm", "nonce1"));
+        h.deliver(make_error(turn_txn_of(to_span(packet.bytes)), kMethodAllocate, 438,
+                             "Stale Nonce", "other-realm", "nonce1"));
     }
     CHECK_FALSE(h.tc.poll_write());
     CHECK_FALSE(h.tc.poll_timeout());
@@ -127,11 +128,11 @@ TEST_CASE("TURN verifies integrity when a 438 challenge supplies it") {
     auto first = client.poll_write();
     REQUIRE(first);
     REQUIRE(
-        client.handle_read({server, make_error(txn_of(to_span(first->bytes)), kMethodAllocate, 401,
-                                               "Unauthenticated", "example.org", "nonce0")}));
+        client.handle_read({server, make_error(turn_txn_of(to_span(first->bytes)), kMethodAllocate,
+                                               401, "Unauthenticated", "example.org", "nonce0")}));
     auto signed_request = client.poll_write();
     REQUIRE(signed_request);
-    auto response = make_error(txn_of(to_span(signed_request->bytes)), kMethodAllocate, 438,
+    auto response = make_error(turn_txn_of(to_span(signed_request->bytes)), kMethodAllocate, 438,
                                "Stale Nonce", "example.org", "nonce1");
     byoio::crypto::OpenSSLCrypto crypto;
     auto key = long_term_key_md5("alice", "example.org", "secret", crypto);
@@ -156,7 +157,7 @@ TEST_CASE("one TURN challenge cannot change another transaction's verification k
     REQUIRE(client.handle_write(make_cmd(TurnClientCmd::Kind::Allocate)));
     auto allocate = client.poll_write();
     REQUIRE(allocate);
-    auto allocated = make_alloc_success(txn_of(to_span(allocate->bytes)),
+    auto allocated = make_alloc_success(turn_txn_of(to_span(allocate->bytes)),
                                         TransportAddress::ipv4({198, 51, 100, 50}, 50000),
                                         TransportAddress::ipv4({203, 0, 113, 50}, 40000), 600);
     REQUIRE(add_message_integrity(allocated, to_span(old_key), crypto));
@@ -170,10 +171,10 @@ TEST_CASE("one TURN challenge cannot change another transaction's verification k
     auto refresh = client.poll_write();
     REQUIRE(refresh);
     REQUIRE(
-        client.handle_read({server, make_error(txn_of(to_span(refresh->bytes)), kMethodRefresh, 401,
-                                               "Unauthenticated", "other-realm", "nonce1")}));
+        client.handle_read({server, make_error(turn_txn_of(to_span(refresh->bytes)), kMethodRefresh,
+                                               401, "Unauthenticated", "other-realm", "nonce1")}));
     REQUIRE(client.poll_write());  // Refresh reissued with the new realm/key.
-    auto permitted = make_createperm_success(txn_of(to_span(permission->bytes)));
+    auto permitted = make_createperm_success(turn_txn_of(to_span(permission->bytes)));
     REQUIRE(add_message_integrity(permitted, to_span(old_key), crypto));
     REQUIRE(client.handle_read({server, permitted}));
     auto event = client.poll_read();
@@ -187,12 +188,12 @@ TEST_CASE("TURN permission expires once when automatic renewal fails") {
     const auto peer = TransportAddress::ipv4({203, 0, 113, 1}, 9000);
     h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
     const auto request = h.drain_one();
-    h.deliver(sign(make_createperm_success(txn_of(to_span(request.bytes)))));
+    h.deliver(sign(make_createperm_success(turn_txn_of(to_span(request.bytes)))));
     (void)h.poll_event();
     h.advance(std::chrono::seconds(240));
     const auto renewal = h.drain_one();
-    h.deliver(sign(
-        make_error(txn_of(to_span(renewal.bytes)), kMethodCreatePermission, 403, "Forbidden")));
+    h.deliver(sign(make_error(turn_txn_of(to_span(renewal.bytes)), kMethodCreatePermission, 403,
+                              "Forbidden")));
     (void)h.poll_event();
     REQUIRE(h.tc.poll_timeout().has_value());
     CHECK(*h.tc.poll_timeout() == TimePoint{} + std::chrono::seconds(300));
@@ -291,7 +292,7 @@ TEST_CASE("RFC 8656 §12: five-minute quarantine on rebinding an expired channel
     };
     REQUIRE(bind(0x4100, peer));
     const auto req = h.drain_one();
-    h.deliver(sign(make_channelbind_success(txn_of(to_span(req.bytes)))));
+    h.deliver(sign(make_channelbind_success(turn_txn_of(to_span(req.bytes)))));
     bool bound = false;
     while (auto ev = h.poll_event()) {
         bound |= ev->kind == TurnClientEvent::Kind::ChannelBound;
@@ -358,7 +359,7 @@ TEST_CASE("reliable integrity failure during Allocate returns the client to Idle
     auto first = client.poll_write();
     REQUIRE(first);
     // A response with a MAC computed over the wrong key: unverifiable.
-    auto bad = make_alloc_success(txn_of(to_span(first->bytes)),
+    auto bad = make_alloc_success(turn_txn_of(to_span(first->bytes)),
                                   TransportAddress::ipv4({198, 51, 100, 50}, 50000),
                                   TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600);
     REQUIRE(add_message_integrity(bad, to_span(short_term_key("wrong")),

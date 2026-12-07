@@ -28,115 +28,17 @@
 #include "byoio/stun/server.hpp"
 #include "byoio/turn/client.hpp"
 #include "byoio/turn/server.hpp"
+#include "common_support.hpp"
 #include "doctest.h"
+#include "netsim_support.hpp"
 
 using namespace byoio::core;
 using namespace byoio::netsim;
 using namespace byoio::stun;
 using namespace byoio::turn;
+using namespace byoio::test;
 
 namespace {
-
-SegmentId make_public(SimNetwork& net) {
-    return net.add_segment("public", Ipv4{{203, 0, 113, 0}});
-}
-
-Bytes from_hex(std::string_view h) {
-    auto hv = [](char c) {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        return 0;
-    };
-    Bytes out;
-    out.reserve(h.size() / 2);
-    for (std::size_t i = 0; i + 1 < h.size(); i += 2) {
-        out.push_back(std::byte{static_cast<std::uint8_t>((hv(h[i]) << 4) | hv(h[i + 1]))});
-    }
-    return out;
-}
-
-class LoopbackCreds : public CredentialPolicy {
-public:
-    LoopbackCreds(std::string user, std::string realm, std::string pass)
-        : user_(std::move(user)), realm_(std::move(realm)), pass_(std::move(pass)) {}
-    [[nodiscard]] std::optional<Bytes> long_term_key(std::string_view username,
-                                                     std::string_view realm) const override {
-        if (username == user_ && realm == realm_)
-            return long_term_key_md5(user_, realm_, pass_, crypto_);
-        return std::nullopt;
-    }
-
-private:
-    std::string user_, realm_, pass_;
-    byoio::crypto::OpenSSLCrypto crypto_{};
-};
-
-// Mirrors turn_echo.cpp's RelayAdapter, substituting SimSocket for UdpSocket:
-// owns one SimSocket per allocation's relay, all created on `relay_segment`
-// (normally the public segment -- a real TURN deployment's relay sockets are
-// just as publicly reachable as the server's own listening socket).
-class SimRelayAdapter {
-public:
-    explicit SimRelayAdapter(SimNetwork& net, SegmentId relay_segment)
-        : net_(net), relay_segment_(relay_segment) {}
-
-    void execute(TurnServerAgent<>& agent, const ServerAction& a) {
-        switch (a.kind) {
-            case ServerAction::Kind::AllocateRelaySocket: {
-                SimSocket sock{net_, relay_segment_};
-                const TransportAddress relayed = sock.bind();
-                relays_.emplace(relayed, std::move(sock));
-                TurnServerEvent ev{};
-                ev.kind = TurnServerEvent::Kind::RelaySocketBound;
-                ev.client = a.client;
-                ev.relayed = relayed;
-                ev.operation = a.operation;
-                (void)agent.handle_event(ev);
-                break;
-            }
-            case ServerAction::Kind::FreeRelaySocket:
-                relays_.erase(a.relayed);
-                break;
-            case ServerAction::Kind::SendToPeer: {
-                auto it = relays_.find(a.relayed);
-                if (it != relays_.end()) it->second.sendto(a.peer, to_span(a.data));
-                break;
-            }
-            case ServerAction::Kind::InstallPermission:
-            case ServerAction::Kind::RemovePermission:
-            case ServerAction::Kind::BindChannel:
-            case ServerAction::Kind::RefreshAllocation:
-            case ServerAction::Kind::AllocationExpired:
-                break;  // policy-only; enforced in core
-        }
-    }
-
-    // The segment a relay socket was bound on: the one the adapter was
-    // constructed with, for every allocation it owns.
-    [[nodiscard]] SegmentId segment_of(const TransportAddress& relayed) const {
-        return net_.segment_of(relays_.at(relayed).id());
-    }
-
-    // Feeds any datagrams that arrived on relay sockets back to the agent as
-    // PeerDatagram events. Call once per tick from the driving loop.
-    void drain_peers(TurnServerAgent<>& agent) {
-        for (auto& [relayed, sock] : relays_) {
-            while (auto pkt = sock.recvfrom()) {
-                TurnServerEvent ev{};
-                ev.kind = TurnServerEvent::Kind::PeerDatagram;
-                ev.relayed = relayed;
-                ev.peer = pkt->first;
-                ev.data = std::move(pkt->second);
-                (void)agent.handle_event(ev);
-            }
-        }
-    }
-
-private:
-    SimNetwork& net_;
-    SegmentId relay_segment_;
-    std::map<TransportAddress, SimSocket> relays_;
-};
 
 TurnClientCmd make_cmd(TurnClientCmd::Kind kind, TransportAddress peer = {},
                        std::uint16_t channel = 0, Bytes data = {}) {

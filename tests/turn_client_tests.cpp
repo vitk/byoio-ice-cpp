@@ -38,10 +38,10 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
         h.send(make_cmd(TurnClientCmd::Kind::Allocate));
         const auto out = h.drain_one();
-        h.deliver(make_error(txn_of(to_span(out.bytes)), kMethodAllocate, 401, "Unauthenticated",
-                             "example.org", "nonce123"));
+        h.deliver(make_error(turn_txn_of(to_span(out.bytes)), kMethodAllocate, 401,
+                             "Unauthenticated", "example.org", "nonce123"));
         const auto out2 = h.drain_one();
-        h.deliver(sign(make_alloc_success(txn_of(to_span(out2.bytes)), relayed, srflx, 600)));
+        h.deliver(sign(make_alloc_success(turn_txn_of(to_span(out2.bytes)), relayed, srflx, 600)));
 
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
@@ -58,7 +58,7 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         Harness h;
         h.send(make_cmd(TurnClientCmd::Kind::Allocate));
         const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        const auto txn = turn_txn_of(to_span(out.bytes));
 
         // The initial Allocate must carry no auth attrs — the nonce is unknown
         // until the 401 challenge.  Sending MESSAGE-INTEGRITY here would make a
@@ -79,7 +79,7 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         // No result yet — the client re-issues.
         CHECK(!h.poll_event().has_value());
         const auto out2 = h.drain_one();
-        const auto txn2 = txn_of(to_span(out2.bytes));
+        const auto txn2 = turn_txn_of(to_span(out2.bytes));
         CHECK(txn2 != txn);
 
         // The re-issued Allocate must carry bare USERNAME (RFC 8489 §9.2.2),
@@ -109,7 +109,7 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         Harness h;
         h.send(make_cmd(TurnClientCmd::Kind::Allocate));
         const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        const auto txn = turn_txn_of(to_span(out.bytes));
 
         TransportAddress alt = TransportAddress::ipv4({203, 0, 113, 9}, 3478);
         TurnMessage m;
@@ -149,7 +149,7 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         Harness h;
         h.send(make_cmd(TurnClientCmd::Kind::Allocate));
         const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        const auto txn = turn_txn_of(to_span(out.bytes));
         // A 403 (e.g. coturn rejecting a loopback peer, or an authz denial) is
         // not 401/438/300, so it falls through to the generic Error branch.  The
         // REASON-PHRASE from the ERROR-CODE attribute must be carried through.
@@ -171,7 +171,7 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         Harness h;
         h.send(make_cmd(TurnClientCmd::Kind::Allocate));
         const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        const auto txn = turn_txn_of(to_span(out.bytes));
         h.deliver(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
                                      TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600));
         CHECK(!h.poll_event().has_value());
@@ -181,7 +181,7 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         h.deliver(
             make_error(txn, kMethodAllocate, 401, "Unauthenticated", "example.org", "nonce123"));
         const auto out2 = h.drain_one();
-        h.deliver(sign(make_alloc_success(txn_of(to_span(out2.bytes)),
+        h.deliver(sign(make_alloc_success(turn_txn_of(to_span(out2.bytes)),
                                           TransportAddress::ipv4({198, 51, 100, 50}, 50000),
                                           TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600)));
         const auto ev = h.poll_event();
@@ -197,7 +197,7 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         Harness h;
         h.send(make_cmd(TurnClientCmd::Kind::Allocate));
         const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        const auto txn = turn_txn_of(to_span(out.bytes));
         h.deliver(sign(make_error(txn, kMethodAllocate, 403, "Forbidden IP")));
         (void)h.poll_event();  // Error
 
@@ -219,7 +219,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
 
         h.send(make_cmd(TurnClientCmd::Kind::Refresh));
         const auto out2 = h.drain_one();
-        const auto txn2 = txn_of(to_span(out2.bytes));
+        const auto txn2 = turn_txn_of(to_span(out2.bytes));
         h.deliver(sign([&] {
             TurnMessage m;
             m.method = kMethodRefresh;
@@ -249,11 +249,11 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         const auto peer = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
         h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
         const auto cp_out = h.drain_one();
-        const auto cp_txn = txn_of(to_span(cp_out.bytes));
+        const auto cp_txn = turn_txn_of(to_span(cp_out.bytes));
 
         h.send(make_cmd(TurnClientCmd::Kind::Delete));
         const auto del_out = h.drain_one();
-        const auto del_txn = txn_of(to_span(del_out.bytes));
+        const auto del_txn = turn_txn_of(to_span(del_out.bytes));
 
         // The sibling fails terminally (437) while the Delete is in flight.
         h.deliver(sign(make_error(cp_txn, kMethodCreatePermission, 403, "Forbidden")));
@@ -290,10 +290,10 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         // An ordinary Refresh is in flight when the application deletes.
         h.send(make_cmd(TurnClientCmd::Kind::Refresh));
         const auto rf_out = h.drain_one();
-        const auto rf_txn = txn_of(to_span(rf_out.bytes));
+        const auto rf_txn = turn_txn_of(to_span(rf_out.bytes));
         h.send(make_cmd(TurnClientCmd::Kind::Delete));
         const auto del_out = h.drain_one();
-        const auto del_txn = txn_of(to_span(del_out.bytes));
+        const auto del_txn = turn_txn_of(to_span(del_out.bytes));
 
         // The ordinary Refresh succeeds: it must report AllocationRefreshed,
         // not close the allocation.
@@ -338,7 +338,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         const auto peer = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
         h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
         const auto out2 = h.drain_one();
-        h.deliver(sign(make_createperm_success(txn_of(to_span(out2.bytes)))));
+        h.deliver(sign(make_createperm_success(turn_txn_of(to_span(out2.bytes)))));
         (void)h.poll_event();  // PermissionOk; expiry at +300 s
 
         // Auto-refresh fires at 240 s; let it give up (~39.5 s more).
@@ -413,7 +413,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         const auto peer = TransportAddress::ipv4({203, 0, 113, 7}, 4000);
         h.send(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, 0x4100));
         const auto cb = h.drain_one();
-        h.deliver(sign(make_channelbind_success(txn_of(to_span(cb.bytes)))));
+        h.deliver(sign(make_channelbind_success(turn_txn_of(to_span(cb.bytes)))));
         (void)h.poll_event();  // ChannelBound; binding expires at +600 s
 
         h.advance(std::chrono::seconds(540));

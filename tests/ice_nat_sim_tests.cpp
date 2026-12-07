@@ -51,12 +51,14 @@
 #include "byoio/turn/client.hpp"
 #include "byoio/turn/server.hpp"
 #include "doctest.h"
+#include "netsim_support.hpp"
 
 using namespace byoio::core;
 using namespace byoio::netsim;
 using namespace byoio::ice;
 using namespace byoio::stun;
 using namespace byoio::turn;
+using namespace byoio::test;
 
 namespace {
 
@@ -99,10 +101,6 @@ RetxPolicy relay_retx() {
 // safe, so the old 1s-workaround pacing is no longer needed.
 constexpr auto kRelayTa = std::chrono::milliseconds(50);
 
-SegmentId make_public(SimNetwork& net) {
-    return net.add_segment("public", Ipv4{{203, 0, 113, 0}});
-}
-
 // ---- STUN server helper ----
 struct StunServer {
     SimSocket sock;
@@ -119,78 +117,7 @@ struct StunServer {
     }
 };
 
-// ---- TURN server helper (mirrors netsim_turn_tests.cpp's SimRelayAdapter) ----
-class LoopbackCreds : public CredentialPolicy {
-public:
-    LoopbackCreds(std::string user, std::string realm, std::string pass)
-        : user_(std::move(user)), realm_(std::move(realm)), pass_(std::move(pass)) {}
-    [[nodiscard]] std::optional<Bytes> long_term_key(std::string_view username,
-                                                     std::string_view realm) const override {
-        if (username == user_ && realm == realm_)
-            return long_term_key_md5(user_, realm_, pass_, crypto_);
-        return std::nullopt;
-    }
-
-private:
-    std::string user_, realm_, pass_;
-    byoio::crypto::OpenSSLCrypto crypto_{};
-};
-
-class SimRelayAdapter {
-public:
-    explicit SimRelayAdapter(SimNetwork& net, SegmentId relay_segment)
-        : net_(net), relay_segment_(relay_segment) {}
-
-    void execute(TurnServerAgent<>& agent, const ServerAction& a) {
-        switch (a.kind) {
-            case ServerAction::Kind::AllocateRelaySocket: {
-                SimSocket sock{net_, relay_segment_};
-                const TransportAddress relayed = sock.bind();
-                relays_.emplace(relayed, std::move(sock));
-                TurnServerEvent ev{};
-                ev.kind = TurnServerEvent::Kind::RelaySocketBound;
-                ev.client = a.client;
-                ev.relayed = relayed;
-                ev.operation = a.operation;
-                (void)agent.handle_event(ev);
-                break;
-            }
-            case ServerAction::Kind::FreeRelaySocket:
-                relays_.erase(a.relayed);
-                break;
-            case ServerAction::Kind::SendToPeer: {
-                auto it = relays_.find(a.relayed);
-                if (it != relays_.end()) it->second.sendto(a.peer, to_span(a.data));
-                break;
-            }
-            case ServerAction::Kind::InstallPermission:
-            case ServerAction::Kind::RemovePermission:
-            case ServerAction::Kind::BindChannel:
-            case ServerAction::Kind::RefreshAllocation:
-            case ServerAction::Kind::AllocationExpired:
-                break;
-        }
-    }
-
-    void drain_peers(TurnServerAgent<>& agent) {
-        for (auto& [relayed, sock] : relays_) {
-            while (auto pkt = sock.recvfrom()) {
-                TurnServerEvent ev{};
-                ev.kind = TurnServerEvent::Kind::PeerDatagram;
-                ev.relayed = relayed;
-                ev.peer = pkt->first;
-                ev.data = std::move(pkt->second);
-                (void)agent.handle_event(ev);
-            }
-        }
-    }
-
-private:
-    SimNetwork& net_;
-    SegmentId relay_segment_;
-    std::map<TransportAddress, SimSocket> relays_;
-};
-
+// ---- TURN server helper ----
 struct TurnServer {
     LoopbackCreds creds;
     SimSocket sock;

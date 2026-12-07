@@ -17,21 +17,12 @@
 #include "byoio/stun/integrity.hpp"
 #include "byoio/stun/message.hpp"
 #include "byoio/stun/retx.hpp"
+#include "common_support.hpp"
 #include "doctest.h"
 
 using namespace byoio::core;
 using namespace byoio::stun;
-
-namespace {
-
-// The checked encoders return result<Bytes, Error>; every test-built message
-// is known-small, so unwrap once here.
-template <class T>
-T unwrap(byoio::core::result<T, byoio::core::Error> r) {
-    REQUIRE(r.has_value());
-    return std::move(r.value());
-}
-}  // namespace
+using namespace byoio::test;
 
 namespace {
 
@@ -119,31 +110,6 @@ Bytes make_alternate(TxnId txn, TransportAddress alt) {
     return unwrap(encode(m));
 }
 
-// Extract the transaction id from an encoded request.
-TxnId txn_of(ByteSpan bytes) {
-    auto r = decode(bytes);
-    REQUIRE(r);
-    return r.value().txn_id;
-}
-
-// Append MESSAGE-INTEGRITY via byoio::crypto::NullCrypto, whose HMAC ignores its inputs and
-// always returns zero bytes -- so any key "verifies", but the attribute must
-// still be *present* once the client has a key, per the fix in stun/client.hpp
-// requiring MESSAGE-INTEGRITY on responses to keyed requests.
-Bytes sign(Bytes enc) {
-    byoio::crypto::NullCrypto crypto;
-    (void)add_message_integrity(enc, to_span(Bytes{}), crypto);
-    return enc;
-}
-
-// Like sign(), but adds MESSAGE-INTEGRITY-SHA256 instead -- byoio::crypto::NullCrypto's HMAC
-// ignores its inputs and always returns zero bytes, so any key "verifies".
-Bytes sign_sha256(Bytes enc) {
-    byoio::crypto::NullCrypto crypto;
-    (void)add_message_integrity_sha256(enc, to_span(Bytes{}), crypto);
-    return enc;
-}
-
 StunClientCmd make_cmd(std::optional<std::string> username = {},
                        std::optional<std::string> password = {}, std::string realm = {},
                        bool fingerprint = false) {
@@ -163,7 +129,7 @@ TEST_SUITE("StunClientTransaction: Binding flow") {
         TestAccess::set_now(TimePoint{});
         Harness h{make_cmd()};
         const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        const auto txn = stun_txn_of(to_span(out.bytes));
 
         TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
         h.deliver(make_binding_success(txn, srflx));
@@ -187,7 +153,7 @@ TEST_SUITE("StunClientTransaction: Binding flow") {
         StunMessage response;
         response.method = kMethodBinding;
         response.cls = MsgClass::Success;
-        response.txn_id = txn_of(to_span(out.bytes));
+        response.txn_id = stun_txn_of(to_span(out.bytes));
         h.deliver(unwrap(encode(response)));
 
         const auto ev = h.poll_event();
@@ -202,13 +168,13 @@ TEST_SUITE("StunClientTransaction: Binding flow") {
         TestAccess::set_now(TimePoint{});
         Harness h{make_cmd("alice", "secret")};
         const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        const auto txn = stun_txn_of(to_span(out.bytes));
 
         h.deliver(make_error(txn, 401, "Unauthenticated", "example.org", "nonce123"));
         CHECK(!h.poll_event().has_value());  // client re-issues
 
         const auto out2 = h.drain_one();
-        const auto txn2 = txn_of(to_span(out2.bytes));
+        const auto txn2 = stun_txn_of(to_span(out2.bytes));
         CHECK(txn2 != txn);
 
         // The re-issued request must carry bare USERNAME (RFC 8489 §9.2.2),
@@ -249,7 +215,7 @@ TEST_SUITE("StunClientTransaction: Binding flow") {
         TestAccess::set_now(TimePoint{});
         Harness h{make_cmd()};
         const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        const auto txn = stun_txn_of(to_span(out.bytes));
 
         TransportAddress alt = TransportAddress::ipv4({203, 0, 113, 9}, 3478);
         h.deliver(make_alternate(txn, alt));
@@ -264,7 +230,7 @@ TEST_SUITE("StunClientTransaction: Binding flow") {
         TestAccess::set_now(TimePoint{});
         Harness h{make_cmd()};
         const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        const auto txn = stun_txn_of(to_span(out.bytes));
 
         h.deliver(make_error(txn, 500, "Server Error"));
         const auto ev = h.poll_event();
@@ -297,7 +263,7 @@ TEST_SUITE("StunClientTransaction: Binding flow") {
         rp.max_total_time = std::chrono::seconds(10);
         Harness h{make_cmd("alice", "secret"), rp};  // short-term: signed request
         const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        const auto txn = stun_txn_of(to_span(out.bytes));
         // A success response signed with the wrong password.
         auto forged = make_binding_success(txn, TransportAddress::ipv4({192, 0, 2, 1}, 32853));
         byoio::crypto::OpenSSLCrypto crypto;
@@ -321,13 +287,13 @@ TEST_SUITE("StunClientTransaction: long-term vs short-term SHA256 responses") {
         TestAccess::set_now(TimePoint{});
         Harness h{make_cmd("alice", "secret")};
         const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        const auto txn = stun_txn_of(to_span(out.bytes));
 
         h.deliver(make_error(txn, 401, "Unauthenticated", "example.org", "nonce123"));
         CHECK(!h.poll_event().has_value());  // client re-issues
 
         const auto out2 = h.drain_one();
-        const auto txn2 = txn_of(to_span(out2.bytes));
+        const auto txn2 = stun_txn_of(to_span(out2.bytes));
 
         TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
         h.deliver(sign_sha256(make_binding_success(txn2, srflx)));
@@ -345,7 +311,7 @@ TEST_SUITE("StunClientTransaction: long-term vs short-term SHA256 responses") {
         TestAccess::set_now(TimePoint{});
         Harness h{make_cmd("alice", "secret")};  // no realm -> short-term
         const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        const auto txn = stun_txn_of(to_span(out.bytes));
 
         TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
         h.deliver(sign_sha256(make_binding_success(txn, srflx)));
@@ -373,13 +339,13 @@ TEST_SUITE("StunClientTransaction: SHA256 HMAC uses the MD5-derived key (no nego
         (void)tc.handle_write(make_cmd("alice", "secret"));
         auto out = tc.poll_write();
         REQUIRE(out.has_value());
-        const auto txn = txn_of(to_span(out->bytes));
+        const auto txn = stun_txn_of(to_span(out->bytes));
 
         tc.handle_read(
             {server, make_error(txn, 401, "Unauthenticated", "example.org", "nonce123")});
         auto out2 = tc.poll_write();
         REQUIRE(out2.has_value());
-        const auto txn2 = txn_of(to_span(out2->bytes));
+        const auto txn2 = stun_txn_of(to_span(out2->bytes));
 
         // RFC 8489 §9.2.2: absent PASSWORD-ALGORITHM negotiation, the key is
         // always the MD5-derived ha1, regardless of which integrity attribute
@@ -403,13 +369,13 @@ TEST_SUITE("StunClientTransaction: SHA256 HMAC uses the MD5-derived key (no nego
         (void)tc.handle_write(make_cmd("alice", "secret"));
         auto out = tc.poll_write();
         REQUIRE(out.has_value());
-        const auto txn = txn_of(to_span(out->bytes));
+        const auto txn = stun_txn_of(to_span(out->bytes));
 
         tc.handle_read(
             {server, make_error(txn, 401, "Unauthenticated", "example.org", "nonce123")});
         auto out2 = tc.poll_write();
         REQUIRE(out2.has_value());
-        const auto txn2 = txn_of(to_span(out2->bytes));
+        const auto txn2 = stun_txn_of(to_span(out2->bytes));
 
         byoio::crypto::OpenSSLCrypto crypto;
         const Bytes wrong_key(16, std::byte{0xAA});
@@ -530,7 +496,7 @@ TEST_SUITE("StunClientTransaction: response validation") {
         TestAccess::set_now(TimePoint{});
         Harness h{make_cmd("alice", "secret")};  // short-term: request carries integrity
         const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        const auto txn = stun_txn_of(to_span(out.bytes));
 
         TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
         // Deliberately unsigned, unlike the real server's response would be.
@@ -552,7 +518,7 @@ TEST_SUITE("StunClientTransaction: response validation") {
         TestAccess::set_now(TimePoint{});
         Harness h{make_cmd()};
         const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        const auto txn = stun_txn_of(to_span(out.bytes));
 
         StunMessage forged;
         forged.method = kMethodBinding;
@@ -576,7 +542,7 @@ TEST_SUITE("StunClientTransaction: response validation") {
         TestAccess::set_now(TimePoint{});
         Harness h{make_cmd()};
         const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        const auto txn = stun_txn_of(to_span(out.bytes));
 
         // Same transaction id, Success class, but method = Allocate (0x3) --
         // must not be mistaken for the Binding transaction's own response.
@@ -602,7 +568,7 @@ TEST_SUITE("StunClientTransaction: response validation") {
         TestAccess::set_now(TimePoint{});
         Harness h{make_cmd()};
         const auto out = h.drain_one();
-        const auto txn = txn_of(to_span(out.bytes));
+        const auto txn = stun_txn_of(to_span(out.bytes));
 
         StunMessage wrong_method;
         wrong_method.method = kMethodAllocate;
@@ -644,21 +610,21 @@ TEST_CASE("unchanged credentials on 401 stop retries; fresh 438 challenges are b
     TestAccess::set_now(TimePoint{});
     Harness h(make_cmd("alice", "secret"));
     auto packet = h.drain_one();
-    h.deliver(
-        make_error(txn_of(to_span(packet.bytes)), 401, "Unauthenticated", "example.org", "nonce0"));
+    h.deliver(make_error(stun_txn_of(to_span(packet.bytes)), 401, "Unauthenticated", "example.org",
+                         "nonce0"));
     packet = h.drain_one();
     SUBCASE("another 401 changing only nonce fails") {
-        h.deliver(make_error(txn_of(to_span(packet.bytes)), 401, "Unauthenticated", "example.org",
-                             "nonce1"));
+        h.deliver(make_error(stun_txn_of(to_span(packet.bytes)), 401, "Unauthenticated",
+                             "example.org", "nonce1"));
     }
     SUBCASE("438 renewal is allowed but cannot reset retries forever") {
         for (int i = 1; i <= 2; ++i) {
-            h.deliver(make_error(txn_of(to_span(packet.bytes)), 438, "Stale Nonce", "example.org",
-                                 "nonce" + std::to_string(i)));
+            h.deliver(make_error(stun_txn_of(to_span(packet.bytes)), 438, "Stale Nonce",
+                                 "example.org", "nonce" + std::to_string(i)));
             packet = h.drain_one();
         }
-        h.deliver(
-            make_error(txn_of(to_span(packet.bytes)), 438, "Stale Nonce", "example.org", "nonce3"));
+        h.deliver(make_error(stun_txn_of(to_span(packet.bytes)), 438, "Stale Nonce", "example.org",
+                             "nonce3"));
     }
     CHECK_FALSE(h.tc.poll_write());
     CHECK_FALSE(h.tc.poll_timeout());
@@ -672,11 +638,11 @@ TEST_CASE("a completed transaction ignores duplicate terminal responses and time
     TestAccess::set_now(TimePoint{});
     Harness h(make_cmd("alice", "secret"));
     auto request = h.drain_one();
-    h.deliver(make_error(txn_of(to_span(request.bytes)), 401, "Unauthenticated", "example.org",
+    h.deliver(make_error(stun_txn_of(to_span(request.bytes)), 401, "Unauthenticated", "example.org",
                          "nonce0"));
     request = h.drain_one();
-    const auto error =
-        make_error(txn_of(to_span(request.bytes)), 401, "Unauthenticated", "example.org", "nonce1");
+    const auto error = make_error(stun_txn_of(to_span(request.bytes)), 401, "Unauthenticated",
+                                  "example.org", "nonce1");
     h.deliver(error);
     REQUIRE(h.poll_event());
     h.deliver(error);
@@ -695,11 +661,11 @@ TEST_CASE("signed nonce challenges are verified while unsigned renewal remains s
     REQUIRE(client.handle_write(make_cmd("alice", "secret")));
     auto first = client.poll_write();
     REQUIRE(first);
-    REQUIRE(client.handle_read({server, make_error(txn_of(to_span(first->bytes)), 401,
+    REQUIRE(client.handle_read({server, make_error(stun_txn_of(to_span(first->bytes)), 401,
                                                    "Unauthenticated", "example.org", "nonce0")}));
     auto signed_request = client.poll_write();
     REQUIRE(signed_request);
-    auto response = make_error(txn_of(to_span(signed_request->bytes)), 438, "Stale Nonce",
+    auto response = make_error(stun_txn_of(to_span(signed_request->bytes)), 438, "Stale Nonce",
                                "example.org", "nonce1");
     byoio::crypto::OpenSSLCrypto crypto;
     auto key = long_term_key_md5("alice", "example.org", "secret", crypto);
@@ -720,16 +686,16 @@ TEST_CASE("438 may retry an opaque nonce value again but remains bounded") {
     TestAccess::set_now(TimePoint{});
     Harness h(make_cmd("alice", "secret"));
     auto packet = h.drain_one();
-    h.deliver(make_error(txn_of(to_span(packet.bytes)), 401, "Unauthenticated", "example.org",
+    h.deliver(make_error(stun_txn_of(to_span(packet.bytes)), 401, "Unauthenticated", "example.org",
                          "same-nonce"));
     packet = h.drain_one();
     for (int i = 0; i < 2; ++i) {
-        h.deliver(make_error(txn_of(to_span(packet.bytes)), 438, "Stale Nonce", "example.org",
+        h.deliver(make_error(stun_txn_of(to_span(packet.bytes)), 438, "Stale Nonce", "example.org",
                              "same-nonce"));
         packet = h.drain_one();
     }
-    h.deliver(
-        make_error(txn_of(to_span(packet.bytes)), 438, "Stale Nonce", "example.org", "same-nonce"));
+    h.deliver(make_error(stun_txn_of(to_span(packet.bytes)), 438, "Stale Nonce", "example.org",
+                         "same-nonce"));
     auto result = h.poll_event();
     REQUIRE(result);
     CHECK(result->error.category == ErrorCategory::Auth);

@@ -195,6 +195,17 @@ people reading the history -- not a compatibility promise.
   be named: it now requires that too, and prints what was named. It
   also copies `include/` so that a symlinked tree cannot make it mutate
   the real one, and refuses to touch a copy that is the original.
+- **Tests: two shared headers replace the helpers each test file defined
+  for itself.** `tests/common_support.hpp` holds `unwrap`, the hex
+  helpers, `sign`, `shared_attr` and the two transaction-id readers, each
+  of which had been defined in two to ten files (one `from_hex` read no
+  uppercase digit); `tests/netsim_support.hpp` holds the simulated
+  network's public segment and the relay fixtures, defined in three or
+  four files each (one `SimRelayAdapter` had an accessor the other two
+  lacked). The two transaction-id readers keep their own decoders and
+  are named for them (`stun_txn_of`, `turn_txn_of`). No test was added,
+  removed or renamed: the case and suite lists of every executable are
+  identical before and after.
 
 ## [0.17.0] — 2026-12-06
 

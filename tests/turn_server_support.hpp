@@ -27,6 +27,7 @@
 #include "byoio/turn/attr.hpp"
 #include "byoio/turn/codec.hpp"
 #include "byoio/turn/server.hpp"
+#include "common_support.hpp"
 #include "doctest.h"
 
 using namespace byoio::core;
@@ -34,29 +35,6 @@ using namespace byoio::stun;
 using namespace byoio::turn;
 
 namespace byoio::test {
-
-// The checked encoders return result<Bytes, Error>; every test-built message
-// is known-small, so unwrap once here.
-template <class T>
-T unwrap(byoio::core::result<T, byoio::core::Error> r) {
-    REQUIRE(r.has_value());
-    return std::move(r.value());
-}
-
-inline int hexval(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return 0;
-}
-inline Bytes from_hex(std::string_view h) {
-    Bytes out;
-    out.reserve(h.size() / 2);
-    for (std::size_t i = 0; i + 1 < h.size(); i += 2) {
-        out.push_back(std::byte{static_cast<std::uint8_t>((hexval(h[i]) << 4) | hexval(h[i + 1]))});
-    }
-    return out;
-}
 
 // Deterministic crypto stub: HMAC/MD5/SHA256 return zeros.  This lets us build
 // integrity-protected requests with a known key and have the server verify them
@@ -95,15 +73,6 @@ inline const TransportAddress relayed = TransportAddress::ipv4({198, 51, 100, 50
 inline const TransportAddress peer = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
 inline const TransportAddress peer6 =
     TransportAddress::ipv6({0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01}, 4000);
-
-// Build a TurnAttr holding a shared STUN AttrValue (delegation).  Two-step
-// construction avoids nested-variant brace-init ambiguity.
-inline TurnAttr shared_attr(std::uint16_t type, AttrValue v) {
-    TurnAttr a;
-    a.type = type;
-    a.value = TurnAttrValue(std::in_place_type<AttrValue>, std::move(v));
-    return a;
-}
 
 // ---- canned client requests ----
 

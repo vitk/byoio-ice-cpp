@@ -18,16 +18,14 @@
 #include "byoio/stun/client.hpp"
 #include "byoio/stun/server.hpp"
 #include "doctest.h"
+#include "netsim_support.hpp"
 
 using namespace byoio::core;
 using namespace byoio::netsim;
 using namespace byoio::stun;
+using namespace byoio::test;
 
 namespace {
-
-SegmentId make_public(SimNetwork& net) {
-    return net.add_segment("public", Ipv4{{203, 0, 113, 0}});
-}
 
 // Drives one Binding transaction to a terminal event, pumping both the
 // client and server each virtual tick. With the default zero-latency links

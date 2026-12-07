@@ -17,21 +17,12 @@
 #include "byoio/turn/attr.hpp"
 #include "byoio/turn/client.hpp"
 #include "byoio/turn/codec.hpp"
+#include "common_support.hpp"
 #include "doctest.h"
 
 using namespace byoio::core;
 using namespace byoio::ice;
-
-namespace {
-
-// The checked encoders return result<Bytes, Error>; every test-built message
-// is known-small, so unwrap once here.
-template <class T>
-T unwrap(byoio::core::result<T, byoio::core::Error> r) {
-    REQUIRE(r.has_value());
-    return std::move(r.value());
-}
-}  // namespace
+using namespace byoio::test;
 
 namespace {
 TransportAddress v4(std::uint8_t a, std::uint8_t b, std::uint8_t c, std::uint8_t d,
@@ -64,20 +55,6 @@ Bytes make_binding_error(byoio::stun::TxnId txn, std::uint16_t code, std::string
     return unwrap(byoio::stun::encode(m));
 }
 
-byoio::stun::TxnId stun_txn_of(ByteSpan bytes) {
-    auto r = byoio::stun::decode(bytes);
-    REQUIRE(r);
-    return r.value().txn_id;
-}
-
-// Build a TurnAttr holding a shared STUN AttrValue (mirrors turn_client_tests.cpp).
-byoio::turn::TurnAttr shared_attr(std::uint16_t type, byoio::stun::AttrValue v) {
-    byoio::turn::TurnAttr a;
-    a.type = type;
-    a.value = byoio::turn::TurnAttrValue(std::in_place_type<byoio::stun::AttrValue>, std::move(v));
-    return a;
-}
-
 // Build a canned Allocate success response (mirrors turn_client_tests.cpp's helper).
 Bytes make_alloc_success(byoio::stun::TxnId txn, TransportAddress relayed, TransportAddress srflx,
                          std::uint32_t lifetime) {
@@ -103,12 +80,6 @@ Bytes make_alloc_error(byoio::stun::TxnId txn, std::uint16_t code, std::string r
         shared_attr(byoio::stun::kAttrErrorCode,
                     byoio::stun::AttrValue{byoio::stun::ErrorCode{code, std::move(reason)}}));
     return unwrap(byoio::turn::encode(m));
-}
-
-byoio::stun::TxnId turn_txn_of(ByteSpan bytes) {
-    auto r = byoio::turn::decode(bytes);
-    REQUIRE(r);
-    return r.value().txn_id;
 }
 
 // A fast retx policy so timeout tests don't need dozens of iterations.

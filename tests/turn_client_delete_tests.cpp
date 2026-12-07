@@ -55,7 +55,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
                 TurnMessage m;
                 m.method = kMethodRefresh;
                 m.cls = MsgClass::Success;
-                m.txn_id = txn_of(to_span(rf.bytes));
+                m.txn_id = turn_txn_of(to_span(rf.bytes));
                 m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{600}}});
                 return unwrap(byoio::turn::encode(m));
             }()));
@@ -82,7 +82,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
             const auto cp = h.drain_one();
             h.send(make_cmd(TurnClientCmd::Kind::Delete));
             (void)h.drain_one();
-            h.deliver(sign(make_createperm_success(txn_of(to_span(cp.bytes)))));
+            h.deliver(sign(make_createperm_success(turn_txn_of(to_span(cp.bytes)))));
             (void)h.poll_event();  // PermissionOk (truthful, no refresh_at)
             h.advance(std::chrono::seconds(11));
             drain_quietly(h);
@@ -106,7 +106,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
             const auto cb = h.drain_one();
             h.send(make_cmd(TurnClientCmd::Kind::Delete));
             (void)h.drain_one();
-            h.deliver(sign(make_channelbind_success(txn_of(to_span(cb.bytes)))));
+            h.deliver(sign(make_channelbind_success(turn_txn_of(to_span(cb.bytes)))));
             (void)h.poll_event();
             h.advance(std::chrono::seconds(11));
             drain_quietly(h);
@@ -168,7 +168,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
                 TurnMessage m;
                 m.method = kMethodRefresh;
                 m.cls = MsgClass::Success;
-                m.txn_id = txn_of(to_span(rf.bytes));
+                m.txn_id = turn_txn_of(to_span(rf.bytes));
                 m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{grant}}});
                 return unwrap(byoio::turn::encode(m));
             }()));
@@ -227,7 +227,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         // The pending permission succeeds; the Delete then fails. The
         // rejected Allocate must not have cleared the latch: no automatic
         // permission maintenance may follow.
-        h.deliver(sign(make_createperm_success(txn_of(to_span(cp.bytes)))));
+        h.deliver(sign(make_createperm_success(turn_txn_of(to_span(cp.bytes)))));
         (void)h.poll_event();  // PermissionOk
         h.advance(std::chrono::seconds(11));
         (void)h.poll_event();  // Delete Error
@@ -256,7 +256,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         for (auto peer : {peer_a, peer_b}) {
             h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
             const auto cp = h.drain_one();
-            h.deliver(sign(make_createperm_success(txn_of(to_span(cp.bytes)))));
+            h.deliver(sign(make_createperm_success(turn_txn_of(to_span(cp.bytes)))));
             (void)h.poll_event();
         }
         // Old B request armed at t=0 (kept alive by a 438 at t=9).
@@ -268,7 +268,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         h.advance(std::chrono::seconds(7));  // t=9
         while (h.tc.poll_write()) {
         }
-        h.deliver(sign(make_error(txn_of(to_span(cb.bytes)), kMethodCreatePermission, 438,
+        h.deliver(sign(make_error(turn_txn_of(to_span(cb.bytes)), kMethodCreatePermission, 438,
                                   "Stale Nonce", "example.org", "nonce-6")));
         const auto cb2 = h.drain_one();      // the re-armed B request (dies ~19)
         h.advance(std::chrono::seconds(4));  // t=13: Delete failed at 12
@@ -279,12 +279,12 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         }
         h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer_a));
         const auto ca = h.drain_one();
-        h.deliver(sign(make_createperm_success(txn_of(to_span(ca.bytes)))));
+        h.deliver(sign(make_createperm_success(turn_txn_of(to_span(ca.bytes)))));
         (void)h.poll_event();  // PermissionOk (A's maintenance live)
         // The old B success arrives at t=13 -- against the REISSUED
         // transaction (the 438 retired the original id, so answering the
         // pre-438 id was ignored): truthful PermissionOk, no B re-arm.
-        h.deliver(sign(make_createperm_success(txn_of(to_span(cb2.bytes)))));
+        h.deliver(sign(make_createperm_success(turn_txn_of(to_span(cb2.bytes)))));
         const auto b_event = h.poll_event();
         REQUIRE(b_event.has_value());  // the claimed B success is real
         CHECK(b_event->kind == TurnClientEvent::Kind::PermissionOk);
@@ -326,7 +326,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
             // Install B (the entry the give-up path needs).
             h2.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer_b2));
             const auto cinst = h2.drain_one();
-            h2.deliver(sign(make_createperm_success(txn_of(to_span(cinst.bytes)))));
+            h2.deliver(sign(make_createperm_success(turn_txn_of(to_span(cinst.bytes)))));
             const auto inst_ev = h2.poll_event();
             REQUIRE(inst_ev.has_value());
             CHECK(inst_ev->kind == TurnClientEvent::Kind::PermissionOk);
@@ -339,8 +339,8 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
             h2.advance(std::chrono::seconds(7));
             while (h2.tc.poll_write()) {
             }
-            h2.deliver(sign(make_error(txn_of(to_span(cbt.bytes)), kMethodCreatePermission, 438,
-                                       "Stale Nonce", "example.org", "nonce-8")));
+            h2.deliver(sign(make_error(turn_txn_of(to_span(cbt.bytes)), kMethodCreatePermission,
+                                       438, "Stale Nonce", "example.org", "nonce-8")));
             (void)h2.drain_one();                 // the reissued B request -- unanswered
             h2.advance(std::chrono::seconds(4));  // t=13: Delete failed
             (void)h2.poll_event();
@@ -349,7 +349,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
             // (queued drain before A's resume -- the recurring discipline)
             h2.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer_a2));
             const auto ca2 = h2.drain_one();
-            h2.deliver(sign(make_createperm_success(txn_of(to_span(ca2.bytes)))));
+            h2.deliver(sign(make_createperm_success(turn_txn_of(to_span(ca2.bytes)))));
             (void)h2.poll_event();  // PermissionOk (A only)
             // t=21: past the B reissue's give-up (~19). REQUIRE B's
             // PermissionError before the silence check, and drain the
@@ -413,8 +413,8 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         h.advance(std::chrono::seconds(5));  // t=18
         while (h.tc.poll_write()) {
         }  // discard queued retransmissions
-        h.deliver(sign(make_error(txn_of(to_span(rf.bytes)), kMethodRefresh, 438, "Stale Nonce",
-                                  "example.org", "nonce-7")));
+        h.deliver(sign(make_error(turn_txn_of(to_span(rf.bytes)), kMethodRefresh, 438,
+                                  "Stale Nonce", "example.org", "nonce-7")));
         const auto rf2 = h.drain_one();      // re-armed (dies ~28)
         h.advance(std::chrono::seconds(6));  // t=24: Delete 2 failed at 23
         (void)h.poll_event();                // Delete Error
@@ -426,7 +426,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
             TurnMessage m;
             m.method = kMethodRefresh;
             m.cls = MsgClass::Success;
-            m.txn_id = txn_of(to_span(rf2.bytes));
+            m.txn_id = turn_txn_of(to_span(rf2.bytes));
             m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{600}}});
             return unwrap(byoio::turn::encode(m));
         }()));
@@ -476,7 +476,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
             h.advance(std::chrono::seconds(7));
             while (h.tc.poll_write()) {
             }  // discard queued Delete retransmissions
-            h.deliver(sign(make_error(txn_of(to_span(cp.bytes)), kMethodCreatePermission, 438,
+            h.deliver(sign(make_error(turn_txn_of(to_span(cp.bytes)), kMethodCreatePermission, 438,
                                       "Stale Nonce", "example.org", "nonce-2")));
             const auto reissued = h.drain_one();  // the re-armed request
             h.advance(std::chrono::seconds(4));   // t=13: Delete failed at 12
@@ -484,11 +484,11 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
             // Explicit ALLOCATION resume at t=13.
             h.send(make_cmd(TurnClientCmd::Kind::Refresh));
             const auto rf = h.drain_one();
-            h.deliver(sign(refresh_success(txn_of(to_span(rf.bytes)))));
+            h.deliver(sign(refresh_success(turn_txn_of(to_span(rf.bytes)))));
             (void)h.poll_event();  // AllocationRefreshed
             // The old permission's success arrives at t=13 (still pending:
             // re-armed at 9, window to 19).
-            h.deliver(sign(make_createperm_success(txn_of(to_span(reissued.bytes)))));
+            h.deliver(sign(make_createperm_success(turn_txn_of(to_span(reissued.bytes)))));
             const auto pok = h.poll_event();
             CHECK(pok.has_value());  // PermissionOk reported truthfully
             bool perm_request = false;
@@ -521,18 +521,18 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
             h.advance(std::chrono::seconds(7));  // t=9
             while (h.tc.poll_write()) {
             }  // discard queued retransmissions
-            h.deliver(sign(make_error(txn_of(to_span(rf.bytes)), kMethodRefresh, 438, "Stale Nonce",
-                                      "example.org", "nonce-3")));
+            h.deliver(sign(make_error(turn_txn_of(to_span(rf.bytes)), kMethodRefresh, 438,
+                                      "Stale Nonce", "example.org", "nonce-3")));
             const auto rf2 = h.drain_one();      // re-armed Refresh (dies ~19)
             h.advance(std::chrono::seconds(4));  // t=13: Delete failed at 12
             (void)h.poll_event();                // Delete Error
             // Explicit PERMISSION resume.
             h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
             const auto cp2 = h.drain_one();
-            h.deliver(sign(make_createperm_success(txn_of(to_span(cp2.bytes)))));
+            h.deliver(sign(make_createperm_success(turn_txn_of(to_span(cp2.bytes)))));
             (void)h.poll_event();  // PermissionOk
             // The old Refresh's success: truthful outcome, no re-arm.
-            h.deliver(sign(refresh_success(txn_of(to_span(rf2.bytes)))));
+            h.deliver(sign(refresh_success(turn_txn_of(to_span(rf2.bytes)))));
             (void)h.poll_event();  // AllocationRefreshed
             bool alloc_request = false;
             for (int i = 0; i < 610; ++i) {
@@ -561,7 +561,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
             // Install the permission at t=0 (refresh_at 240, expiry 300).
             h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
             const auto cp0 = h.drain_one();
-            h.deliver(sign(make_createperm_success(txn_of(to_span(cp0.bytes)))));
+            h.deliver(sign(make_createperm_success(turn_txn_of(to_span(cp0.bytes)))));
             (void)h.poll_event();  // PermissionOk
 
             // Manual re-refresh at t=100 (armed pre-Delete).
@@ -576,7 +576,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
             h.advance(std::chrono::seconds(3));
             while (h.tc.poll_write()) {
             }  // discard queued retransmissions
-            h.deliver(sign(make_error(txn_of(to_span(cp.bytes)), kMethodCreatePermission, 438,
+            h.deliver(sign(make_error(turn_txn_of(to_span(cp.bytes)), kMethodCreatePermission, 438,
                                       "Stale Nonce", "example.org", "nonce-5")));
             (void)h.drain_one();                 // the re-armed request
             h.advance(std::chrono::seconds(7));  // t=112: Delete failed
@@ -586,7 +586,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
             }
             h.send(make_cmd(TurnClientCmd::Kind::Refresh));
             const auto rf = h.drain_one();
-            h.deliver(sign(refresh_success(txn_of(to_span(rf.bytes)))));
+            h.deliver(sign(refresh_success(turn_txn_of(to_span(rf.bytes)))));
             (void)h.poll_event();  // AllocationRefreshed
             // t=116: past the permission's give-up (~115); drain its
             // retransmissions and the PermissionError quietly.
@@ -628,7 +628,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         const auto peer = TransportAddress::ipv4({203, 0, 113, 12}, 4000);
         h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
         const auto cp = h.drain_one();
-        h.deliver(sign(make_createperm_success(txn_of(to_span(cp.bytes)))));
+        h.deliver(sign(make_createperm_success(turn_txn_of(to_span(cp.bytes)))));
         (void)h.poll_event();  // PermissionOk (refresh at +240, expiry +300)
 
         h.send(make_cmd(TurnClientCmd::Kind::Delete));
@@ -643,7 +643,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
             TurnMessage m;
             m.method = kMethodRefresh;
             m.cls = MsgClass::Success;
-            m.txn_id = txn_of(to_span(rf.bytes));
+            m.txn_id = turn_txn_of(to_span(rf.bytes));
             m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{600}}});
             return unwrap(byoio::turn::encode(m));
         }()));
@@ -671,7 +671,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         // ... and its own explicit command resumes the permission.
         h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
         const auto cp2 = h.drain_one();
-        h.deliver(sign(make_createperm_success(txn_of(to_span(cp2.bytes)))));
+        h.deliver(sign(make_createperm_success(turn_txn_of(to_span(cp2.bytes)))));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
         CHECK(ev->kind == TurnClientEvent::Kind::PermissionOk);
@@ -707,7 +707,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
             TurnMessage m;
             m.method = kMethodRefresh;
             m.cls = MsgClass::Success;
-            m.txn_id = txn_of(to_span(rf.bytes));
+            m.txn_id = turn_txn_of(to_span(rf.bytes));
             m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{600}}});
             return unwrap(byoio::turn::encode(m));
         }()));
@@ -767,7 +767,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
 
         h.send(make_cmd(TurnClientCmd::Kind::Delete));
         const auto out2 = h.drain_one();
-        const auto txn2 = txn_of(to_span(out2.bytes));
+        const auto txn2 = turn_txn_of(to_span(out2.bytes));
         h.deliver(sign([&] {
             TurnMessage m;
             m.method = kMethodRefresh;
@@ -795,7 +795,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
 
         h.send(make_cmd(TurnClientCmd::Kind::Delete));
         const auto out2 = h.drain_one();
-        const auto txn2 = txn_of(to_span(out2.bytes));
+        const auto txn2 = turn_txn_of(to_span(out2.bytes));
         h.deliver(sign(make_error(txn2, kMethodRefresh, 437, "Allocation Mismatch")));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
@@ -812,7 +812,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
 
         h.send(make_cmd(TurnClientCmd::Kind::Refresh));
         const auto out2 = h.drain_one();
-        const auto txn2 = txn_of(to_span(out2.bytes));
+        const auto txn2 = turn_txn_of(to_span(out2.bytes));
         h.deliver(sign(make_error(txn2, kMethodRefresh, 437, "Allocation Mismatch")));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());

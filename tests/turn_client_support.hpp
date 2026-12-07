@@ -25,6 +25,7 @@
 #include "byoio/turn/attr.hpp"
 #include "byoio/turn/client.hpp"
 #include "byoio/turn/codec.hpp"
+#include "common_support.hpp"
 #include "doctest.h"
 
 using namespace byoio::core;
@@ -32,29 +33,6 @@ using namespace byoio::stun;
 using namespace byoio::turn;
 
 namespace byoio::test {
-
-// The checked encoders return result<Bytes, Error>; every test-built message
-// is known-small, so unwrap once here.
-template <class T>
-T unwrap(byoio::core::result<T, byoio::core::Error> r) {
-    REQUIRE(r.has_value());
-    return std::move(r.value());
-}
-
-inline int hexval(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return 0;
-}
-inline Bytes from_hex(std::string_view h) {
-    Bytes out;
-    out.reserve(h.size() / 2);
-    for (std::size_t i = 0; i + 1 < h.size(); i += 2) {
-        out.push_back(std::byte{static_cast<std::uint8_t>((hexval(h[i]) << 4) | hexval(h[i + 1]))});
-    }
-    return out;
-}
 
 // Deterministic crypto stub: HMAC/MD5/SHA256 return zeros, CRC32 returns a fixed value.
 // This lets us build valid-looking STUN messages without depending on real OpenSSL
@@ -131,15 +109,6 @@ inline TurnClientCmd make_cmd(TurnClientCmd::Kind kind, TransportAddress peer = 
 inline bool same_bytes(ByteSpan a, ByteSpan b) {
     return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin());
 }
-
-// Build a TurnAttr holding a shared STUN AttrValue (delegation).  Two-step
-// construction avoids nested-variant brace-init ambiguity.
-inline TurnAttr shared_attr(std::uint16_t type, AttrValue v) {
-    TurnAttr a;
-    a.type = type;
-    a.value = TurnAttrValue(std::in_place_type<AttrValue>, std::move(v));
-    return a;
-}
 // Build a canned Allocate success response with the given transaction id.
 inline Bytes make_alloc_success(TxnId txn, TransportAddress relayed, TransportAddress srflx,
                                 std::uint32_t lifetime) {
@@ -207,32 +176,6 @@ inline Bytes make_channel_data(std::uint16_t channel, Bytes data) {
     return unwrap(byoio::turn::encode_channel_data(cd));
 }
 
-// Extract the transaction id from a STUN-formatted request (for correlating responses).
-inline TxnId txn_of(ByteSpan bytes) {
-    auto r = byoio::turn::decode(bytes);
-    REQUIRE(r);
-    return r.value().txn_id;
-}
-
-// Append MESSAGE-INTEGRITY via byoio::crypto::NullCrypto, whose HMAC ignores its inputs and
-// always returns zero bytes -- so any key "verifies", but the attribute must
-// still be *present* once a request has been signed (post-401/438 challenge),
-// per the fix in turn/client.hpp requiring MESSAGE-INTEGRITY on responses to
-// signed requests.
-inline Bytes sign(Bytes enc) {
-    byoio::crypto::NullCrypto crypto;
-    (void)byoio::stun::add_message_integrity(enc, to_span(Bytes{}), crypto);
-    return enc;
-}
-
-// Like sign(), but adds MESSAGE-INTEGRITY-SHA256 instead -- byoio::crypto::NullCrypto's HMAC
-// ignores its inputs and always returns zero bytes, so any key "verifies".
-inline Bytes sign_sha256(Bytes enc) {
-    byoio::crypto::NullCrypto crypto;
-    (void)byoio::stun::add_message_integrity_sha256(enc, to_span(Bytes{}), crypto);
-    return enc;
-}
-
 // Complete the full 401 dance + signed Allocate success: the client ends up
 // Allocated and every subsequent request it sends is signed, so canned
 // responses to those must be sign()-wrapped (RFC 8489 §9.2.5 discards an
@@ -244,10 +187,10 @@ inline TxnId allocate_ok(Harness& h, std::uint32_t lifetime = 600,
                          TransportAddress srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853)) {
     h.send(make_cmd(TurnClientCmd::Kind::Allocate));
     const auto out = h.drain_one();
-    const auto txn = txn_of(to_span(out.bytes));
+    const auto txn = turn_txn_of(to_span(out.bytes));
     h.deliver(make_error(txn, kMethodAllocate, 401, "Unauthenticated", "example.org", "nonce123"));
     const auto out2 = h.drain_one();
-    const auto txn2 = txn_of(to_span(out2.bytes));
+    const auto txn2 = turn_txn_of(to_span(out2.bytes));
     h.deliver(sign(make_alloc_success(txn2, relayed, srflx, lifetime)));
     const auto ev = h.poll_event();
     REQUIRE(ev.has_value());
@@ -282,7 +225,7 @@ inline void allocate_for_expiry(Harness& h) {
 inline void bind_for_expiry(Harness& h, TransportAddress peer, std::uint16_t channel) {
     h.send(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, channel));
     const auto request = h.drain_one();
-    h.deliver(sign(make_channelbind_success(txn_of(to_span(request.bytes)))));
+    h.deliver(sign(make_channelbind_success(turn_txn_of(to_span(request.bytes)))));
     (void)h.poll_event();
 }
 
