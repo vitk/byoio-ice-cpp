@@ -71,4 +71,16 @@ struct CandidatePair {
     }
 };
 
+// RFC 8445 §6.1.2.6 step 4 and RFC 8838 §12 Rule 1 both take a foundation's
+// first pair, "ordered by the lowest component ID and then the highest
+// priority if component IDs are equal" -- "the topmost pair in the column",
+// as RFC 8838 draws it. Is `a` that pair before `b`? Both comparisons are
+// strict: of two pairs equal on both, neither is above the other. It says
+// nothing about pairs of different foundations.
+[[nodiscard]] constexpr bool is_above_in_foundation(const CandidatePair& a,
+                                                    const CandidatePair& b) noexcept {
+    if (a.local.component != b.local.component) return a.local.component < b.local.component;
+    return a.priority > b.priority;
+}
+
 }  // namespace byoio::ice

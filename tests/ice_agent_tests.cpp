@@ -800,6 +800,31 @@ TEST_SUITE("IceAgent: the state of a trickled pair (RFC 8838 §12)") {
         CHECK(alice.checklist().pair(*newcomer).state == CandidatePairState::Frozen);
     }
 
+    TEST_CASE("a trickled pair that outranks a pair of its foundation on priority starts Waiting") {
+        // Rule 1 with the component IDs equal: the higher priority is the
+        // topmost pair. The newcomer differs from the pair already there by
+        // its priority only: same foundation, same component.
+        const auto bob_rtp_higher = TransportAddress::ipv4({127, 0, 0, 1}, 21413);
+        auto higher = host_candidate(bob_rtp_higher, kComponentRtp);
+        higher.priority += 1000;
+        Agent alice{
+            two_components({"aufrag", "apwd"}, {"bufrag", "bpwd"}, IceRole::Controlling, 100)};
+        REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_rtp, kComponentRtp))));
+        REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_rtp, kComponentRtp))));
+        REQUIRE(alice.handle_write(start_ice_checks()));
+        REQUIRE(alice.handle_write(add_remote_candidate(std::move(higher))));
+        REQUIRE(alice.checklist().pairs().size() == 2);
+        std::optional<std::size_t> newcomer;
+        for (std::size_t i = 0; i < alice.checklist().pairs().size(); ++i) {
+            if (alice.checklist().pair(i).remote.address == bob_rtp_higher) newcomer = i;
+        }
+        REQUIRE(newcomer.has_value());
+        CHECK(alice.checklist().pair(*newcomer).priority > alice.checklist().pair(0).priority);
+        CHECK(alice.checklist().pair(*newcomer).state == CandidatePairState::Waiting);
+        // The pair it outranked was topmost until then, and is left Waiting.
+        CHECK(alice.checklist().pair(0).state == CandidatePairState::Waiting);
+    }
+
     TEST_CASE("a trickled pair of a foundation with a Succeeded pair starts Waiting") {
         // Rule 2. Two agents: the RTP pair's check succeeds once the request
         // and its answer have travelled.

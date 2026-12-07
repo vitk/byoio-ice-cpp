@@ -321,7 +321,9 @@ inline result<void, Error> IceAgent<CP>::restart(IceCredentials new_local,
 }
 
 // "Topmost" is read over the whole column, the checklist's pairs of the
-// foundation and the new one, as the tables of RFC 8838 §12 draw it. An
+// foundation and the new one, as the tables of RFC 8838 §12 draw it: the
+// new pair has to be above every one of them, by the comparison initialize()
+// made for the pairs present at Start() (is_above_in_foundation()). An
 // existing pair of the same component and priority keeps the new one from
 // being topmost: the two would then tie, and the pair that is already there
 // was topmost first. Only the new pair's state is set; §12 says nothing
@@ -333,10 +335,7 @@ inline CandidatePairState IceAgent<CP>::trickled_pair_state(const CandidatePair&
     for (const auto& p : checklist_.pairs()) {
         if (p.foundation() != fresh.foundation()) continue;
         if (p.state == CandidatePairState::Succeeded) succeeded_sibling = true;
-        if (p.local.component < fresh.local.component ||
-            (p.local.component == fresh.local.component && p.priority >= fresh.priority)) {
-            topmost = false;
-        }
+        if (!is_above_in_foundation(fresh, p)) topmost = false;
     }
     if (topmost || succeeded_sibling) return CandidatePairState::Waiting;
     return CandidatePairState::Frozen;

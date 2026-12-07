@@ -276,6 +276,12 @@ people reading the history -- not a compatibility promise.
   `AllocatingReauth` and `AllocatingRedirect`, and
   `TurnServerAgent::has_channel_for()`, were dead code. They were private
   members, so nothing a consumer wrote can name them. No behaviour change.
+- **One function answers which pair of a foundation is the topmost one.**
+  `Checklist::initialize()` (RFC 8445 §6.1.2.6 step 4) and the path a
+  trickled pair takes (RFC 8838 §12 Rule 1) each had its own comparison;
+  both now use `is_above_in_foundation()`. No behaviour change. Three tests
+  of the function and one more of a trickled pair that outranks its
+  foundation's pair on priority alone.
 
 ## [0.17.0] — 2026-12-06
 

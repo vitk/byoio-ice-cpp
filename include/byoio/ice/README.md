@@ -47,13 +47,14 @@ a few extra attributes -- there's no separate ICE message format.
 
 RFC 8445 §6.1.4's frozen algorithm groups pairs by foundation: exactly one
 pair per foundation starts `Waiting` -- the one with the lowest component ID,
-highest priority breaking a tie (§6.1.2.6); the others start `Frozen`, and
-are unfrozen when a same-foundation pair succeeds (§7.2.5.3.3) or when
-`next_check()` picks one because nothing else is left. `next_check()` takes
-the front of the triggered-check queue if there is one, else the
-highest-priority `Waiting` pair -- the lowest component ID when two share a
-priority (§6.1.4.2 step 3) -- else -- when nothing is `Waiting` -- the
-first `Frozen` pair, in priority order, whose foundation has no pair
+highest priority breaking a tie (§6.1.2.6). `is_above_in_foundation()` is that
+comparison, and the state a trickled pair starts in uses it too (below). The
+others start `Frozen`, and are unfrozen when a same-foundation pair succeeds
+(§7.2.5.3.3) or when `next_check()` picks one because nothing else is left.
+`next_check()` takes the front of the triggered-check queue if there is one,
+else the highest-priority `Waiting` pair -- the lowest component ID when two
+share a priority (§6.1.4.2 step 3) -- else -- when nothing is `Waiting` --
+the first `Frozen` pair, in priority order, whose foundation has no pair
 `Waiting` or `InProgress` (§6.1.4.2 step 2):
 
 ```mermaid

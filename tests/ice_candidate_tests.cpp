@@ -109,6 +109,33 @@ TEST_SUITE("ICE pair priority (RFC 8445 §6.1.2.3)") {
     }
 }
 
+// The comparison behind RFC 8445 §6.1.2.6 step 4 and RFC 8838 §12 Rule 1.
+TEST_SUITE("the topmost pair of a foundation (RFC 8445 §6.1.2.6, RFC 8838 §12)") {
+    // A pair with what the comparison reads, and nothing else.
+    CandidatePair at(std::uint16_t component, std::uint64_t priority) {
+        CandidatePair p;
+        p.local.component = component;
+        p.priority = priority;
+        return p;
+    }
+
+    TEST_CASE("topmost: the lower component ID is above, whatever the priorities") {
+        // "ordered by the lowest component ID and then the highest priority
+        // if component IDs are equal"
+        CHECK(is_above_in_foundation(at(1, 10), at(2, 100)));
+        CHECK_FALSE(is_above_in_foundation(at(2, 100), at(1, 10)));
+    }
+
+    TEST_CASE("topmost: with equal component IDs the higher priority is above") {
+        CHECK(is_above_in_foundation(at(3, 100), at(3, 10)));
+        CHECK_FALSE(is_above_in_foundation(at(3, 10), at(3, 100)));
+    }
+
+    TEST_CASE("topmost: of two pairs equal on both, neither is above the other") {
+        CHECK_FALSE(is_above_in_foundation(at(1, 100), at(1, 100)));
+    }
+}
+
 TEST_SUITE("ICE foundations (RFC 8445 §5.1.1.3)") {
     TEST_CASE("same type+base+server reuses the same foundation") {
         FoundationTable table;

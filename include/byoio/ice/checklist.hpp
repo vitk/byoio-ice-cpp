@@ -131,10 +131,7 @@ public:
             }
             const CandidatePair& cur = pairs_[it->second];
             const CandidatePair& cand = pairs_[i];
-            const bool better =
-                cand.local.component < cur.local.component ||
-                (cand.local.component == cur.local.component && cand.priority > cur.priority);
-            if (better) it->second = i;
+            if (is_above_in_foundation(cand, cur)) it->second = i;
         }
         for (const auto& [fnd, idx] : best) pairs_[idx].state = CandidatePairState::Waiting;
     }
@@ -327,7 +324,7 @@ private:
     // candidate pair (if there are multiple pairs with the same priority,
     // the pair with the lowest component ID is picked)". The priority comes
     // first here; in the initial state computation (§6.1.2.6 step 4) it is
-    // the component ID that does.
+    // the component ID that does (is_above_in_foundation()).
     static bool outranks(const CandidatePair& a, const CandidatePair& b) noexcept {
         if (a.priority != b.priority) return a.priority > b.priority;
         return a.local.component < b.local.component;
