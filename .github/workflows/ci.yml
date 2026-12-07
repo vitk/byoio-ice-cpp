@@ -178,7 +178,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install clang and binutils
-        # g++ ships on ubuntu-latest; clang and objdump do not.
+        # Both are on the runner image today: clang-base configures
+        # /usr/bin/clang++ after installing libssl-dev alone, and this
+        # step then installs only the `clang` metapackage. They are asked
+        # for by name so that the job does not lean on that staying so.
         run: sudo apt-get update && sudo apt-get install -y clang binutils
       - name: The gate's own tests
         # The analyzer is a program, and programs regress. Its tests are
