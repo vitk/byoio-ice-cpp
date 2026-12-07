@@ -32,6 +32,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.18.1] — 2026-12-08
+
 ### Fixed
 
 - **`PASSWORD-ALGORITHM` refuses a value that does not hold the parameters its
