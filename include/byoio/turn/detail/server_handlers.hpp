@@ -60,11 +60,8 @@ inline result<void, Error> TurnServerAgent<CP>::dispatch_request(const TurnMessa
     // authentication (challenges come first; no free 420 oracle for
     // unsigned requests carrying unknown attributes). RFC 8656 §7.2
     // step 4: DONT-FRAGMENT on a non-DF-capable server is treated as an
-    // unknown comprehension-required attribute (420) too.
-    const auto attr_unsupported = [this](std::uint16_t type) {
-        return (attr_comprehension_required(type) && !is_known_attr(type)) ||
-               (type == kAttrDontFragment && !df_supported_);
-    };
+    // unknown comprehension-required attribute (420) too. send_error()
+    // lists in the 420 what this scan rejects (attr_unsupported).
     for (const auto& a : req.attrs) {
         if (attr_unsupported(a.type)) {
             return send_error(req, src, 420, "Unknown Attribute");

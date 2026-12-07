@@ -310,7 +310,8 @@ public:
     // DONT-FRAGMENT, and silently fragmenting behind the client's back (the
     // old behavior) defeats the attribute's PMTU purpose. When off, an
     // Allocate carrying DONT-FRAGMENT is rejected with 420 (treated as an
-    // unknown comprehension-required attribute per the RFC).
+    // unknown comprehension-required attribute per the RFC), and the 420
+    // lists DONT-FRAGMENT in UNKNOWN-ATTRIBUTES.
     void set_df_supported(bool supported) noexcept { df_supported_ = supported; }
     void set_supports_ipv6(bool v) noexcept { supports_ipv6_ = v; }
     void set_default_lifetime(std::uint32_t s) noexcept {
@@ -555,6 +556,23 @@ private:
     static TurnAttr make_text(std::uint16_t type, std::string s) {
         AttrValue av(std::in_place_type<TextAttr>, TextAttr{std::move(s)});
         return TurnAttr{type, TurnAttrValue{std::move(av)}};
+    }
+    static TurnAttr make_unknown_attributes(std::vector<std::uint16_t> types) {
+        byoio::stun::AttrValue av(std::in_place_type<byoio::stun::UnknownAttrs>,
+                                  byoio::stun::UnknownAttrs{std::move(types)});
+        return TurnAttr{byoio::stun::kAttrUnknownAttributes, TurnAttrValue{std::move(av)}};
+    }
+
+    // What a 420 is about: the unknown comprehension-required attributes
+    // of RFC 8489 §6.3.1, and DONT-FRAGMENT on a server that cannot send
+    // with the DF bit set, which RFC 8656 §7.2 step 4 has the server treat
+    // as an unknown comprehension-required attribute. The request scan and
+    // the 420's UNKNOWN-ATTRIBUTES list both ask this one function, so the
+    // list cannot name something the scan let through, or miss what it
+    // rejected.
+    bool attr_unsupported(std::uint16_t type) const noexcept {
+        return (attr_comprehension_required(type) && !is_known_attr(type)) ||
+               (type == kAttrDontFragment && !df_supported_);
     }
 
     static bool is_known_attr(std::uint16_t type) noexcept {

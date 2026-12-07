@@ -90,6 +90,17 @@ inline result<void, Error> TurnServerAgent<CP>::send_error(const TurnMessage& re
         resp.attrs.push_back(make_text(kAttrRealm, default_realm_));
         resp.attrs.push_back(make_text(kAttrNonce, nonces_.issue(src, now(), crypto_)));
     }
+    if (code == 420) {
+        // RFC 8489 §6.3.1: the 420 "includes an UNKNOWN-ATTRIBUTES attribute
+        // in the response that lists the unknown comprehension-required
+        // attributes"; RFC 8656 §7.4 has the client read the list to learn
+        // which attribute the server lacks.
+        std::vector<std::uint16_t> types;
+        for (const auto& a : req.attrs) {
+            if (attr_unsupported(a.type)) types.push_back(a.type);
+        }
+        resp.attrs.push_back(make_unknown_attributes(std::move(types)));
+    }
     return send_response(req, src, resp, code != 401);
 }
 

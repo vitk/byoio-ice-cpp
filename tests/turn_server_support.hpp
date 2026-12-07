@@ -258,6 +258,19 @@ inline std::optional<std::uint16_t> error_code_of(const TurnMessage& m) {
     return std::nullopt;
 }
 
+// The types listed in the response's UNKNOWN-ATTRIBUTES attribute;
+// nullopt when the response carries none.
+inline std::optional<std::vector<std::uint16_t>> unknown_attributes_of(const TurnMessage& m) {
+    for (const auto& a : m.attrs) {
+        if (a.type == kAttrUnknownAttributes) {
+            if (const auto* sv = std::get_if<AttrValue>(&a.value)) {
+                if (const auto* ua = std::get_if<UnknownAttrs>(sv)) return ua->types;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 inline std::optional<TransportAddress> xor_relayed_of(const TurnMessage& m) {
     for (const auto& a : m.attrs) {
         if (a.type == kAttrXorRelayedAddress) {

@@ -27,7 +27,7 @@ unit/integration tests; gaps are noted explicitly.
 | "If all the responses received are discarded … MUST signal that the integrity protection was violated": all three clients report an Auth-category violation at the transaction's terminal timeout (reliable TURN fails immediately, as before) | §9.2.5 | covered | — |
 | Encoders reject attribute values / message bodies over 65535 bytes and ChannelData over 65535 bytes (`result` error instead of a silently wrapped 16-bit length field); STUN and TURN share one frame writer; the integrity/fingerprint append helpers enforce the same bound (encode → sign → fingerprint fails clean at the boundary) | §5/§14 | covered | — |
 | StunServerAgent: Binding, 40s txn-id cache (retransmission idempotency; size-capped, unauthenticated error responses uncached per §6.3.1's state-holding warning); per-instance injectable clock | §6.3.1 | covered | M2 |
-| Server 420 on unknown comprehension-required attrs (scanned *after* authentication per §6.3); 400 unknown method | §6.3/§6.3.1 | covered | M2 |
+| Server 420 on unknown comprehension-required attrs (scanned *after* authentication per §6.3), which the response lists in UNKNOWN-ATTRIBUTES -- STUN and TURN servers alike; 400 unknown method | §6.3/§6.3.1 | covered | M2 |
 | `stun:`/`stuns:` URI parsing (RFC 7064), default ports 3478/5349 | §8 | covered | M2.5 |
 | Sans-IO DnsResolver interface + StunDiscovery machine | §8 | covered | M2.5 |
 | Bid-down prevention (PASSWORD-ALGORITHMS in 401; refuse downgrade) | §9.2.1 | partial: 401 challenge issued; full bid-down enforcement not yet | — |
@@ -62,7 +62,7 @@ unit/integration tests; gaps are noted explicitly.
 | ICMP error relay (Data indication + ICMP attr) | §11/§18.13 | covered | M4 |
 | Allocation/permission/channel expiry → FreeRelaySocket | §6/§9/§12 | covered | M4 |
 | EVEN-PORT reservation (R bit, paired relayed ports) | §18.7 | partial: codec parses; server rejects requests with 508 because even-port provisioning is unsupported | — |
-| DONT-FRAGMENT (DF bit on relayed Send) | §7.2/§11.1/§11.2 | covered: a non-DF-capable server (default; opt-in via `set_df_supported`) treats DONT-FRAGMENT as unknown comprehension-required (420) on Allocate and discards DF Send indications; when enabled, `ServerAction::SendToPeer` carries `df` | — |
+| DONT-FRAGMENT (DF bit on relayed Send) | §7.2/§11.1/§11.2 | covered: a non-DF-capable server (default; opt-in via `set_df_supported`) treats DONT-FRAGMENT as unknown comprehension-required on Allocate -- 420, with DONT-FRAGMENT in the response's UNKNOWN-ATTRIBUTES list -- and discards DF Send indications; when enabled, `ServerAction::SendToPeer` carries `df` | — |
 | RESERVATION-TOKEN (even-port pair reservation) | §18.10 | partial: codec parses; client stores the field; server rejects unsupported reservation requests with 508 | — |
 | 403 Forbidden (access control / allocation rejection) | §19 | partial: client surfaces a received 403 (with REASON-PHRASE) as an Error event; server has no policy mechanism to generate it | — |
 | Source-bound nonce validation / one-hour expiry (438 generation and renewal) | RFC 8489 §9.2.4 / RFC 8656 §5 | covered for legacy opaque nonces; RFC 8489 password-algorithm negotiation is not advertised | — |

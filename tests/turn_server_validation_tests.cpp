@@ -466,3 +466,38 @@ TEST_CASE("TURN: no credential policy, Allocate with unknown attributes gets 420
     const auto out = h.drain_one();
     CHECK(error_code_of(decode_resp(to_span(out.bytes))) == 420);
 }
+
+// RFC 8489 §6.3.1: "If the request contains one or more unknown
+// comprehension-required attributes, the server replies with an error
+// response with an error code of 420 (Unknown Attribute) and includes an
+// UNKNOWN-ATTRIBUTES attribute in the response that lists the unknown
+// comprehension-required attributes." RFC 8656 §7.4 has the client read
+// that list. The test above checked the error code only; this one checks
+// the list: every unknown comprehension-required type, in the request's
+// order, and nothing else -- not a known attribute, not an unknown
+// comprehension-optional one, which RFC 8489 §6.3 says the agent ignores.
+TEST_CASE("TURN: a 420 lists the unknown comprehension-required attributes (RFC 8489 §6.3.1)") {
+    TestAccess::set_now(TimePoint{});
+    Harness h;  // no creds: auth is a no-op, so the 420 path stays reachable
+    TxnId txn{};
+    txn[0] = std::byte{0xE5};
+    TurnMessage m;
+    m.method = kMethodAllocate;
+    m.cls = MsgClass::Request;
+    m.txn_id = txn;
+    m.attrs.push_back({kAttrRequestedTransport, TurnAttrValue{RequestedTransport{kProtoUdp}}});
+    m.attrs.push_back({0x80FF, TurnAttrValue{byoio::stun::RawAttr{Bytes{}}}});  // unknown, optional
+    m.attrs.push_back({0x001F, TurnAttrValue{byoio::stun::RawAttr{Bytes{}}}});  // unknown, required
+    m.attrs.push_back({0x7FF0, TurnAttrValue{byoio::stun::RawAttr{Bytes{}}}});  // unknown, required
+    h.deliver(client, unwrap(byoio::turn::encode(m)));
+    const auto out = h.drain_one();
+    const auto resp = decode_resp(to_span(out.bytes));
+    REQUIRE(error_code_of(resp) == 420);
+    CHECK(resp.method == kMethodAllocate);
+    CHECK(resp.txn_id == txn);
+    const auto listed = unknown_attributes_of(resp);
+    REQUIRE(listed.has_value());
+    CHECK(*listed == std::vector<std::uint16_t>{0x001F, 0x7FF0});
+    CHECK(!h.try_write().has_value());  // the 420 is the only response
+    CHECK(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) == nullptr);
+}

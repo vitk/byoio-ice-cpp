@@ -206,6 +206,15 @@ people reading the history -- not a compatibility promise.
   are named for them (`stun_txn_of`, `turn_txn_of`). No test was added,
   removed or renamed: the case and suite lists of every executable are
   identical before and after.
+- **The TURN server's 420 lists what it rejects.** A request carrying an
+  unknown comprehension-required attribute -- DONT-FRAGMENT on a server
+  that cannot send with the DF bit set counts as one -- was answered 420
+  with no UNKNOWN-ATTRIBUTES attribute, so a client could not tell which
+  attribute the server lacked (RFC 8489 §6.3.1 requires the list; RFC
+  8656 §7.4 has the client read it). The STUN server already did this.
+  Whether an attribute is unsupported is now one function that both the
+  scan and the list ask. Two tests cover the list; each failed before
+  the fix.
 
 ## [0.17.0] — 2026-12-06
 

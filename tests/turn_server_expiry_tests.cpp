@@ -27,6 +27,34 @@ using namespace byoio::turn;
 
 using namespace byoio::test;
 
+// RFC 8656 §7.2 step 4: a server that cannot send UDP datagrams with the
+// DF bit set "treats the DONT-FRAGMENT attribute in the Allocate request as
+// an unknown comprehension-required attribute" -- so it is what the 420
+// lists (RFC 8489 §6.3.1). It has to be listed for the client to learn
+// anything: §7.4 concludes "the server does not support the DONT-FRAGMENT
+// attribute" only when the 420 "listed the DONT-FRAGMENT attribute in the
+// UNKNOWN-ATTRIBUTES attribute in the error response". The test below
+// checks the 420; this one checks the list.
+TEST_CASE("TURN: a 420 for DONT-FRAGMENT lists DONT-FRAGMENT (RFC 8656 §7.2 step 4)") {
+    TestAccess::set_now(TimePoint{});
+    Harness h;  // DF unsupported by default, no creds
+    TxnId txn{};
+    txn[0] = std::byte{0xE6};
+    TurnMessage m;
+    m.method = kMethodAllocate;
+    m.cls = MsgClass::Request;
+    m.txn_id = txn;
+    m.attrs.push_back({kAttrRequestedTransport, TurnAttrValue{RequestedTransport{kProtoUdp}}});
+    m.attrs.push_back({kAttrDontFragment, TurnAttrValue{byoio::stun::RawAttr{Bytes{}}}});
+    h.deliver(client, unwrap(byoio::turn::encode(m)));
+    const auto out = h.drain_one();
+    const auto resp = decode_resp(to_span(out.bytes));
+    REQUIRE(error_code_of(resp) == 420);
+    const auto listed = unknown_attributes_of(resp);
+    REQUIRE(listed.has_value());
+    CHECK(*listed == std::vector<std::uint16_t>{kAttrDontFragment});
+}
+
 TEST_CASE("DONT-FRAGMENT: 420 when DF is unsupported, honored when enabled (RFC 8656 §7.2/§11.2)") {
     auto allocate_df = [](Harness<>& h, TxnId txn) {
         TurnMessage m;
