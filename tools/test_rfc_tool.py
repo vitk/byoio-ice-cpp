@@ -23,6 +23,7 @@ Run: python3 tools/test_rfc_tool.py [-v]
 """
 import contextlib
 import io
+import json
 import os
 import pathlib
 import re
@@ -653,6 +654,197 @@ class Fetch(unittest.TestCase):
         (rfc_tool.CACHE_DIR / f"rfc{NUMBER}.txt").write_text("Example\n", encoding="utf-8")
         code, out, message = self.fetch(str(NUMBER))
         self.assertEqual((code, out, message), (None, f"RFC {NUMBER}: cached\n", ""))
+
+
+DRAFT = "draft-ietf-example-mdns-01"
+# A draft's first page as the IETF's plaintext renders it: the title block,
+# then at every page break a footer, a form feed and the running header.
+DRAFT_TEXT = (
+    "\n\n\n"
+    "MMUSIC                                                         Y. Fablet\n"
+    "Internet-Draft                                                Apple Inc.\n"
+    "\n"
+    "1.  Agent\n"
+    "\n"
+    "   The agent MAY publish a random name.\n"
+    "\n"
+    "Fablet, et al.             Expires 8 June 2022                  [Page 1]\n"
+    "\x0c\n"
+    "Internet-Draft             mdns-ice-candidates             December 2021\n"
+    "\n"
+    "3.1.1.  Procedure\n"
+    "\n"
+    "   3.  Generate a unique mDNS hostname.\n"
+)
+DRAFT_LINES = DRAFT_TEXT.splitlines()
+HOSTNAME_AT = next(i for i, line in enumerate(DRAFT_LINES, 1) if "unique mDNS hostname" in line)
+PROCEDURE_AT = next(i for i, line in enumerate(DRAFT_LINES, 1) if line.startswith("3.1.1."))
+
+
+class Drafts(unittest.TestCase):
+    """A document the manifest names is an RFC's number or a draft's name.
+
+    The tree attributes quotations to the mDNS candidates draft, and the
+    quotation gate reads the cache that CI builds from the manifest, so the
+    manifest has to be able to name a draft and `fetch` has to download one.
+    """
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cache = pathlib.Path(tmp.name) / "cache"
+        cache.mkdir()
+        for name in ("CACHE_DIR", "INDEX_PATH", "MANIFEST_PATH", "DRAFT_URL_TEMPLATE"):
+            self.addCleanup(setattr, rfc_tool, name, getattr(rfc_tool, name))
+        rfc_tool.CACHE_DIR = cache
+        rfc_tool.INDEX_PATH = cache / "index.json"
+        rfc_tool.MANIFEST_PATH = cache / "manifest.json"
+
+    def manifest(self, *entries):
+        rfc_tool.MANIFEST_PATH.write_text(json.dumps(entries), encoding="utf-8")
+
+    def cache_draft(self):
+        (rfc_tool.CACHE_DIR / f"{DRAFT}.txt").write_text(DRAFT_TEXT, encoding="utf-8")
+
+    def downloads(self):
+        """Make every download succeed with the draft's text. Returns the URLs asked for."""
+        asked = []
+
+        class Response:
+            def read(self):
+                return DRAFT_TEXT.encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def urlopen(request, timeout):
+            asked.append(request.full_url)
+            return Response()
+
+        self.addCleanup(setattr, rfc_tool.urllib.request, "urlopen", rfc_tool.urllib.request.urlopen)
+        rfc_tool.urllib.request.urlopen = urlopen
+        return asked
+
+    def run_tool(self, *argv):
+        """(exit code, stdout, stderr) of a command in this process."""
+        out, err = io.StringIO(), io.StringIO()
+        code = 0
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rfc_tool.main(list(argv))
+            except SystemExit as e:
+                code, message = exit_status(e.code)
+                err.write(message)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_the_manifest_names_a_draft_by_its_file_name(self):
+        self.manifest({"number": 4122, "note": "uuid"}, {"draft": DRAFT, "note": "mdns"})
+        self.assertEqual([(e.key, e.note) for e in rfc_tool.load_manifest()],
+                         [(4122, "uuid"), (DRAFT, "mdns")])
+
+    def test_an_entry_that_names_neither_a_number_nor_a_draft_is_refused(self):
+        for entry in ({"note": "nothing"}, {"number": 8445, "draft": DRAFT}):
+            self.manifest(entry)
+            code, _, err = self.run_tool("fetch", "--all")
+            self.assertEqual((code, "names either a number or a draft" in err), (1, True), entry)
+
+    def test_fetch_all_downloads_what_the_manifest_names(self):
+        self.manifest({"number": 4122}, {"draft": DRAFT})
+        (rfc_tool.CACHE_DIR / "rfc4122.txt").write_text("Example\n", encoding="utf-8")
+        asked = self.downloads()
+        code, out, err = self.run_tool("fetch", "--all")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out, f"RFC 4122: cached\n{DRAFT}: fetched\n")
+        self.assertEqual(asked, [f"https://www.ietf.org/archive/id/{DRAFT}.txt"])
+        self.assertEqual((rfc_tool.CACHE_DIR / f"{DRAFT}.txt").read_text(encoding="utf-8"), DRAFT_TEXT)
+
+    def test_a_draft_by_hand_downloads_from_the_ietf_archive(self):
+        asked = self.downloads()
+        code, out, _ = self.run_tool("fetch", DRAFT)
+        self.assertEqual((code, out), (0, f"{DRAFT}: fetched\n"))
+        self.assertEqual(asked, [f"https://www.ietf.org/archive/id/{DRAFT}.txt"])
+
+    def test_a_failed_draft_download_exits_and_counts_documents(self):
+        rfc_tool.DRAFT_URL_TEMPLATE = "urn:byoio:{draft}"  # no opener knows it: no network needed
+        code, out, err = self.run_tool("fetch", DRAFT)
+        self.assertEqual(code, 1)
+        self.assertIn(f"{DRAFT}: error:", out)
+        self.assertEqual(err, "1 of 1 document(s) could not be fetched (see above).\n")
+        self.assertEqual(list(rfc_tool.CACHE_DIR.iterdir()), [])
+
+    def test_a_draft_is_read_by_its_name(self):
+        self.cache_draft()
+        code, out, err = self.run_tool("grep", DRAFT, "unique mDNS", "-C", "0")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out, f"{HOSTNAME_AT:>6}>    3.  Generate a unique mDNS hostname.\n")
+        code, out, err = self.run_tool("section", DRAFT, "3.1.1")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out, "3.1.1.  Procedure\n\n   3.  Generate a unique mDNS hostname.\n")
+
+    def test_the_running_header_and_footer_of_a_draft_are_not_its_text(self):
+        self.cache_draft()
+        code, out, _ = self.run_tool("grep", DRAFT, "Procedure", "-C", "2")
+        self.assertEqual(code, 0)
+        self.assertNotIn("December 2021", out)
+        self.assertNotIn("[Page 1]", out)
+        self.assertFalse(any("\x0c" in line for line in out.splitlines()))
+        # and what is printed keeps the line numbers of the file
+        # What is printed is the context, as the file numbers its lines, less the
+        # page break's form feed.
+        def shown(n):
+            if rfc_tool.is_boilerplate(DRAFT_LINES[n - 1]):
+                return ""
+            arrow = ">" if n == PROCEDURE_AT else " "
+            return f"{n:>6}{arrow} {DRAFT_LINES[n - 1]}\n"
+
+        self.assertEqual(out, "".join(shown(n) for n in range(PROCEDURE_AT - 2, PROCEDURE_AT + 3)))
+
+    def test_a_section_a_draft_does_not_have_names_the_draft(self):
+        self.cache_draft()
+        code, _, err = self.run_tool("section", DRAFT, "9")
+        self.assertEqual((code, err), (1, f"Section 9 not found in {DRAFT}.\n"))
+
+    def test_an_uncached_draft_is_reported_by_name(self):
+        code, _, err = self.run_tool("grep", DRAFT, "x")
+        self.assertEqual((code, err), (1, f"{DRAFT} is not cached. Run: rfc_tool.py fetch {DRAFT}\n"))
+
+    def test_search_covers_cached_drafts_and_names_them(self):
+        self.cache_draft()
+        (rfc_tool.CACHE_DIR / "rfc4122.txt").write_text("Nothing here.\n", encoding="utf-8")
+        code, out, err = self.run_tool("search", "unique mDNS")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out, f"{DRAFT}:{HOSTNAME_AT}: 3.  Generate a unique mDNS hostname.\n")
+        code, out, _ = self.run_tool("search", "unique mDNS", "4122")
+        self.assertEqual(out, "No matches for 'unique mDNS' in 1 cached RFC(s).\n")
+        code, out, _ = self.run_tool("search", "nothing", "4122", DRAFT)
+        self.assertEqual(out, "RFC 4122:1: Nothing here.\n")
+
+    def test_list_shows_a_cached_draft_with_its_note(self):
+        self.cache_draft()
+        self.manifest({"draft": DRAFT, "note": "mDNS candidates in ICE"})
+        code, out, err = self.run_tool("list")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out, f"{DRAFT}  {len(DRAFT_LINES):>5} lines  (Internet-Draft)  -- mDNS candidates in ICE\n")
+
+    def test_the_help_is_built_wherever_the_manifest_is(self):
+        # The help names the manifest's path relative to the repository. It is
+        # built each time the parser is, and must not depend on the manifest
+        # being under the repository: here the tool is placed where the test's
+        # manifest is not below it, wherever this test itself runs.
+        self.addCleanup(setattr, rfc_tool, "SCRIPT_DIR", rfc_tool.SCRIPT_DIR)
+        rfc_tool.SCRIPT_DIR = pathlib.Path(tempfile.gettempdir()) / "elsewhere" / "tools"
+        self.manifest({"number": 4122})
+        code, out, err = self.run_tool("fetch", "--help")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("--all", out)
+
+    def test_a_name_that_is_neither_a_number_nor_a_draft_is_a_usage_error(self):
+        for argv in (["grep", "RFC 8445", "x"], ["fetch", "not-a-draft"]):
+            code, _, err = self.run_tool(*argv)
+            self.assertEqual((code, "is neither an RFC number nor a draft's name" in err), (2, True), argv)
 
 
 if __name__ == "__main__":

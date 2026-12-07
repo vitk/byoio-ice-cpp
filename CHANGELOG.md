@@ -48,9 +48,21 @@ people reading the history -- not a compatibility promise.
   requires the check to fail on exactly those. CI's `tools` job runs all of
   it with g++ and clang++ on every push. All 58 headers compile on their own
   today; no header changed.
+- **`rfc_tool.py` reads a draft by its name, and the manifest names one.**
+  The tree quotes the mDNS candidates draft, which never became an RFC, and
+  `tools/rfcs/manifest.json` could name RFC numbers only: that draft was in
+  a developer's cache by hand and nowhere else. An entry may now name a
+  draft, `fetch --all` downloads it from the IETF's archive, and `grep`,
+  `section`, `toc` and `search` read it. The manifest gains the draft. The
+  running header of a draft is dropped from `section` and `grep` output the
+  way an RFC's is.
 
 ### Fixed
 
+- **`rfc_tool.py list` no longer says nothing is cached when only a draft
+  is, and `fetch --help` no longer crashes where the manifest is not under
+  the repository.** Both were found by the tests of the draft support. The
+  tests of `rfc_tool.py` are 44: 13 new, each broken once to see it fail.
 - **Documentation only: double quotes are for what the document wrote.** In
   comments and documents that cite an RFC, 32 phrases in double quotes were
   not the RFC's words: terms, names, section titles, schematics and ABNF --

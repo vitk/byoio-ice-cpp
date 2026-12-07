@@ -18,13 +18,14 @@ convention -- see the `# /// script` block at the top of the file) or with
 plain `python3`, interchangeably:
 
 ```sh
-uv run tools/rfc_tool.py fetch --all      # fetch every RFC in rfcs/manifest.json
+uv run tools/rfc_tool.py fetch --all      # fetch everything rfcs/manifest.json names
 python3 tools/rfc_tool.py fetch 8445 8489 # fetch specific RFCs
 python3 tools/rfc_tool.py list            # what's cached, with titles
 python3 tools/rfc_tool.py toc 8445        # table of contents
 python3 tools/rfc_tool.py section 8445 7.2.4   # print one numbered section verbatim
 python3 tools/rfc_tool.py grep 8445 FINGERPRINT -C 2   # grep with context
 python3 tools/rfc_tool.py search "FINGERPRINT mechanism MUST"  # across all cached RFCs
+python3 tools/rfc_tool.py section draft-ietf-mmusic-mdns-ice-candidates-03 3.1.1  # a draft, by its name
 ```
 
 `tools/rfcs/manifest.json` is the curated, committed list of RFCs this
@@ -32,6 +33,14 @@ project cares about (with a one-line note on why); `tools/rfcs/cache/` is
 the gitignored, re-fetchable download cache plus an auto-generated
 `index.json`. Add a new RFC by appending an entry to the manifest, then
 `fetch --all` (or fetch just that number) to pull it in.
+
+An entry is `{"number": 8445, "note": "..."}` or, for an Internet-Draft the
+tree cites,
+`{"draft": "draft-ietf-mmusic-mdns-ice-candidates-03", "note": "..."}`.
+A draft is not kept by the RFC Editor: it is downloaded from the
+IETF's own archive, under its own name, and every command that takes an RFC
+number takes a draft's name too (`grep`, `section`, `toc`, and `fetch` by
+hand). `list` shows drafts after the RFCs, and `search` covers them.
 
 `toc` prints the table of contents as the RFC lays it out. Four layouts
 are in use: RFC 7675, 7983 and 8445 follow each title with `. . . . 40`

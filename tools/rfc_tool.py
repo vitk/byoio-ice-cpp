@@ -23,6 +23,11 @@ Usage (run with `uv run tools/rfc_tool.py ...` or plain `python3`):
     rfc_tool.py grep 8445 FINGERPRINT -C 2  # grep with context, boilerplate stripped
     rfc_tool.py search "FINGERPRINT mechanism MUST"   # across all cached RFCs
 
+A document is an RFC, named by its number, or an Internet-Draft, named by its
+file name: wherever a command takes an RFC number it takes a draft's name
+too. A draft is downloaded from the IETF's archive, and the manifest may
+name one.
+
 No third-party dependencies (stdlib only), so this also runs as plain
 `python3 tools/rfc_tool.py ...` without uv or a venv.
 """
@@ -31,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import urllib.error
@@ -45,17 +51,46 @@ MANIFEST_PATH = RFCS_DIR / "manifest.json"
 INDEX_PATH = CACHE_DIR / "index.json"
 
 RFC_URL_TEMPLATE = "https://www.rfc-editor.org/rfc/rfc{number}.txt"
+# An Internet-Draft is not kept by the RFC Editor; the IETF's own archive has
+# its plaintext under the draft's name.
+DRAFT_URL_TEMPLATE = "https://www.ietf.org/archive/id/{draft}.txt"
+DRAFT_NAME_RE = re.compile(r"draft-[a-z0-9]+(?:-[a-z0-9]+)*-\d{2}")
+
+
+def document_key(text: str) -> int | str:
+    """A document as the commands name it: an RFC's number, or a draft's file name."""
+    if re.fullmatch(r"\d{1,4}", text):
+        return int(text)
+    if DRAFT_NAME_RE.fullmatch(text):
+        return text
+    raise ValueError(f"{text!r} is neither an RFC number nor a draft's name "
+                     "(draft-ietf-music-mdns-ice-candidates-03)")
+
+
+def label(key: int | str) -> str:
+    return f"RFC {key}" if isinstance(key, int) else key
+
+
+def document_arg(text: str) -> int | str:
+    """document_key as an argument type: a wrong name is a usage error, not a traceback."""
+    try:
+        return document_key(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
 USER_AGENT = "byoio-ice-cpp-rfc-tool/1 (local dev cache; see tools/rfc_tool.py)"
 FETCH_TIMEOUT_SECONDS = 20
 
 # Running headers/footers and form-feed page breaks that IETF plaintext RFCs
 # repeat on every page, e.g.:
-#   "RFC 8445                           ICE                         July 2018"
-#   "Keranen, et al.              Standards Track                   [Page 46]"
+#   `RFC 8445                           ICE                         July 2018`
+#   `Keranen, et al.              Standards Track                   [Page 46]`
+# A draft repeats the first line of its own title block with the month:
+#   `Internet-Draft             mdns-ice-candidates             December 2021`
 # These add noise to grep/section output without adding information, so
 # grep/section/toc output filters them out by default.
 _BOILERPLATE_RES = (
     re.compile(r"^RFC\s+\d+\s+\S.*\d{4}\s*$"),
+    re.compile(r"^Internet-Draft\s+\S.*\d{4}\s*$"),
     re.compile(r"^\S.*\[Page\s+\d+\]\s*$"),
     re.compile(r"^\x0c$"),
 )
@@ -93,8 +128,14 @@ def is_boilerplate(line: str) -> bool:
 
 @dataclass
 class ManifestEntry:
-    number: int
+    """A document the tree cites: an RFC by its number, or a draft by its file name."""
+    number: int | None = None
     note: str = ""
+    draft: str = ""
+
+    @property
+    def key(self) -> int | str:
+        return self.number if not self.draft else self.draft
 
 
 @dataclass
@@ -109,11 +150,23 @@ def load_manifest() -> list[ManifestEntry]:
     if not MANIFEST_PATH.exists():
         return []
     data = json.loads(MANIFEST_PATH.read_text())
-    return [ManifestEntry(number=e["number"], note=e.get("note", "")) for e in data]
+    entries = []
+    for e in data:
+        if ("number" in e) == ("draft" in e):
+            sys.exit(f"{MANIFEST_PATH}: an entry names either a number or a draft, not both "
+                     f"and not neither: {e}")
+        entries.append(ManifestEntry(number=e.get("number"), note=e.get("note", ""), draft=e.get("draft", "")))
+    return entries
 
 
-def cache_path(number: int) -> Path:
-    return CACHE_DIR / f"rfc{number}.txt"
+def cache_path(key: int | str) -> Path:
+    """Where a document is cached: rfc8445.txt, or a draft under its own name."""
+    return CACHE_DIR / (f"rfc{key}.txt" if isinstance(key, int) else f"{key}.txt")
+
+
+def source_url(key: int | str) -> str:
+    return (RFC_URL_TEMPLATE.format(number=key) if isinstance(key, int)
+            else DRAFT_URL_TEMPLATE.format(draft=key))
 
 
 # Left-anchored fields in an RFC's header block, across eras: modern RFCs
@@ -179,14 +232,14 @@ def parse_title(text: str) -> str:
     return " ".join(title_lines) if title_lines else "(title not found)"
 
 
-def fetch_one(number: int, force: bool) -> tuple[int, str]:
-    """Downloads one RFC. Returns (number, status) where status is one of
+def fetch_one(key: int | str, force: bool) -> tuple[int | str, str]:
+    """Downloads one document. Returns (key, status) where status is one of
     'cached' (already present, not re-fetched), 'fetched', or an error string.
     """
-    path = cache_path(number)
+    path = cache_path(key)
     if path.exists() and not force:
-        return number, "cached"
-    url = RFC_URL_TEMPLATE.format(number=number)
+        return key, "cached"
+    url = source_url(key)
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_SECONDS) as resp:
@@ -194,10 +247,10 @@ def fetch_one(number: int, force: bool) -> tuple[int, str]:
     except urllib.error.HTTPError as e:
         return number, f"error: HTTP {e.code}"
     except urllib.error.URLError as e:
-        return number, f"error: {e.reason}"
+        return key, f"error: {e.reason}"
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
-    return number, "fetched"
+    return key, "fetched"
 
 
 def rebuild_index() -> list[IndexEntry]:
@@ -242,12 +295,14 @@ def cached_numbers() -> list[int]:
     )
 
 
-def require_cached(number: int) -> Path:
-    path = cache_path(number)
+def cached_drafts() -> list[str]:
+    return sorted(p.stem for p in CACHE_DIR.glob("draft-*.txt") if DRAFT_NAME_RE.fullmatch(p.stem))
+
+
+def require_cached(key: int | str) -> Path:
+    path = cache_path(key)
     if not path.exists():
-        sys.exit(
-            f"RFC {number} is not cached. Run: rfc_tool.py fetch {number}"
-        )
+        sys.exit(f"{label(key)} is not cached. Run: rfc_tool.py fetch {key}")
     return path
 
 
@@ -255,22 +310,22 @@ def require_cached(number: int) -> Path:
 
 
 def cmd_fetch(args: argparse.Namespace) -> None:
-    numbers: list[int]
+    keys: list[int | str]
     if args.all:
         manifest = load_manifest()
         if not manifest:
             sys.exit(f"--all requested but {MANIFEST_PATH} is empty or missing.")
-        numbers = [e.number for e in manifest]
+        keys = [e.key for e in manifest]
     else:
-        if not args.numbers:
-            sys.exit("Provide one or more RFC numbers, or use --all.")
-        numbers = [int(n) for n in args.numbers]
+        if not args.sources:
+            sys.exit("Provide one or more RFC numbers or draft names, or use --all.")
+        keys = list(args.sources)
 
     any_fetched = False
     errors = 0
-    for number in numbers:
-        number, status = fetch_one(number, force=args.force)
-        print(f"RFC {number}: {status}")
+    for key in keys:
+        key, status = fetch_one(key, force=args.force)
+        print(f"{label(key)}: {status}")
         if status == "fetched":
             any_fetched = True
         elif status.startswith("error"):
@@ -280,19 +335,26 @@ def cmd_fetch(args: argparse.Namespace) -> None:
     if errors:
         # A run that only printed its errors left the next command to work
         # with whatever arrived.
-        sys.exit(f"{errors} of {len(numbers)} RFC(s) could not be fetched (see above).")
+        what = "RFC(s)" if all(isinstance(k, int) for k in keys) else "document(s)"
+        sys.exit(f"{errors} of {len(keys)} {what} could not be fetched (see above).")
 
 
 def cmd_list(args: argparse.Namespace) -> None:
     entries = load_or_build_index()
-    if not entries:
+    drafts = cached_drafts()
+    if not entries and not drafts:
         print("No RFCs cached yet. Try: rfc_tool.py fetch --all")
         return
-    manifest_notes = {e.number: e.note for e in load_manifest()}
+    manifest_notes = {e.key: e.note for e in load_manifest()}
     for e in sorted(entries, key=lambda e: e.number):
         note = manifest_notes.get(e.number, "")
         note_suffix = f"  -- {note}" if note else ""
         print(f"RFC {e.number:<6} {e.lines:>5} lines  {e.title}{note_suffix}")
+    for draft in drafts:
+        note = manifest_notes.get(draft, "")
+        lines = len(cache_path(draft).read_text(encoding="utf-8-sig", errors="replace").splitlines())
+        note_suffix = f"  -- {note}" if note else ""
+        print(f"{draft}  {lines:>5} lines  (Internet-Draft){note_suffix}")
 
 
 def _first_line_of_a_wrapped_entry(lines: list[str], i: int) -> bool:
@@ -336,26 +398,26 @@ def toc_lines(lines: list[str]) -> list[str] | None:
 
 
 def cmd_toc(args: argparse.Namespace) -> None:
-    path = require_cached(args.number)
+    path = require_cached(args.source)
     lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
     entries = toc_lines(lines)
     if entries is None:
-        sys.exit(f'RFC {args.number}: no "{_TOC_TITLE}" heading in the cached text.')
+        sys.exit(f'{label(args.source)}: no "{_TOC_TITLE}" heading in the cached text.')
     for line in entries:
         print(line)
     if not entries:
-        sys.exit(f'RFC {args.number}: "{_TOC_TITLE}" is followed by no entries.')
+        sys.exit(f'{label(args.source)}: "{_TOC_TITLE}" is followed by no entries.')
 
 
 def cmd_grep(args: argparse.Namespace) -> None:
-    path = require_cached(args.number)
+    path = require_cached(args.source)
     flags = 0 if args.case_sensitive else re.IGNORECASE
     pattern = re.compile(args.pattern, flags)
     lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
 
     matched_indices = [i for i, line in enumerate(lines) if pattern.search(line)]
     if not matched_indices:
-        print(f"No matches for {args.pattern!r} in RFC {args.number}.")
+        print(f"No matches for {args.pattern!r} in {label(args.source)}.")
         return
 
     printed_ranges: list[tuple[int, int]] = []
@@ -381,34 +443,40 @@ def cmd_grep(args: argparse.Namespace) -> None:
 def cmd_search(args: argparse.Namespace) -> None:
     flags = 0 if args.case_sensitive else re.IGNORECASE
     pattern = re.compile(args.pattern, flags)
-    numbers = [int(n) for n in args.numbers] if args.numbers else cached_numbers()
-    if not numbers:
+    # What is cached, RFCs and drafts alike, unless RFCs or drafts are named.
+    try:
+        keys = ([document_key(text) for text in args.numbers] if args.numbers
+                else [*cached_numbers(), *cached_drafts()])
+    except ValueError as e:
+        sys.exit(str(e))
+    if not keys:
         sys.exit("No RFCs cached yet. Try: rfc_tool.py fetch --all")
 
     total_matches = 0
-    for number in numbers:
-        path = cache_path(number)
+    for key in keys:
+        path = cache_path(key)
         if not path.exists():
             continue
         for i, line in enumerate(path.read_text(encoding="utf-8-sig", errors="replace").splitlines()):
             if is_boilerplate(line):
                 continue
             if pattern.search(line):
-                print(f"RFC {number}:{i + 1}: {line.strip()}")
+                print(f"{label(key)}:{i + 1}: {line.strip()}")
                 total_matches += 1
     if total_matches == 0:
-        print(f"No matches for {args.pattern!r} in {len(numbers)} cached RFC(s).")
+        what = "RFC(s)" if all(isinstance(k, int) for k in keys) else "document(s)"
+        print(f"No matches for {args.pattern!r} in {len(keys)} cached {what}.")
 
 
 def cmd_section(args: argparse.Namespace) -> None:
-    path = require_cached(args.number)
+    path = require_cached(args.source)
     lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
     section_id = args.section.rstrip(".")
     start_re = re.compile(rf"^{re.escape(section_id)}\.\s+\S")
 
     start = next((i for i, line in enumerate(lines) if start_re.match(line)), None)
     if start is None:
-        sys.exit(f"Section {section_id} not found in RFC {args.number}.")
+        sys.exit(f"Section {section_id} not found in {label(args.source)}.")
 
     # The sub-sections of this one, "7.2.4.1." of "7.2.4", do not end it.
     own_prefix = section_id + "."
@@ -433,10 +501,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_fetch = sub.add_parser("fetch", help="Download RFC(s) into the local cache.")
-    p_fetch.add_argument("numbers", nargs="*", help="RFC numbers to fetch, e.g. 8445 8489")
+    p_fetch = sub.add_parser("fetch", help="Download RFC(s), or drafts, into the local cache.")
+    p_fetch.add_argument("sources", nargs="*", type=document_arg, metavar="SOURCE",
+                         help="RFC numbers, or drafts' names, e.g. 8445 draft-ietf-mmusic-mdns-ice-candidates-03")
     p_fetch.add_argument(
-        "--all", action="store_true", help=f"Fetch every RFC listed in {MANIFEST_PATH.relative_to(SCRIPT_DIR.parent)}"
+        "--all", action="store_true",
+        # relpath, not relative_to: the help is built even where the manifest
+        # is not under the repository (the tests move it), and must not crash
+        help=f"Fetch every document listed in {os.path.relpath(MANIFEST_PATH, SCRIPT_DIR.parent)}",
     )
     p_fetch.add_argument("--force", action="store_true", help="Re-download even if already cached.")
     p_fetch.set_defaults(func=cmd_fetch)
@@ -445,16 +517,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.set_defaults(func=cmd_list)
 
     p_toc = sub.add_parser("toc", help="Print a cached RFC's table of contents.")
-    p_toc.add_argument("number", type=int)
+    p_toc.add_argument("source", type=document_arg, metavar="RFC-OR-DRAFT")
     p_toc.set_defaults(func=cmd_toc)
 
     p_section = sub.add_parser("section", help="Print one numbered section's full text, e.g. 7.2.4.")
-    p_section.add_argument("number", type=int)
+    p_section.add_argument("source", type=document_arg, metavar="RFC-OR-DRAFT")
     p_section.add_argument("section", help='Dotted section number, e.g. "7.2.4"')
     p_section.set_defaults(func=cmd_section)
 
     p_grep = sub.add_parser("grep", help="Search within one cached RFC, with context.")
-    p_grep.add_argument("number", type=int)
+    p_grep.add_argument("source", type=document_arg, metavar="RFC-OR-DRAFT")
     p_grep.add_argument("pattern", help="Regex pattern (case-insensitive by default).")
     p_grep.add_argument("-C", "--context", type=int, default=2, help="Lines of context (default: 2).")
     p_grep.add_argument("--case-sensitive", action="store_true")
@@ -462,7 +534,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_search = sub.add_parser("search", help="Search across all (or selected) cached RFCs.")
     p_search.add_argument("pattern", help="Regex pattern (case-insensitive by default).")
-    p_search.add_argument("numbers", nargs="*", help="Optional: restrict to these RFC numbers.")
+    p_search.add_argument("numbers", nargs="*", metavar="RFC-OR-DRAFT",
+                          help="Optional: restrict to these RFCs or drafts.")
     p_search.add_argument("--case-sensitive", action="store_true")
     p_search.set_defaults(func=cmd_search)
 

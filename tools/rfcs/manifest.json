@@ -23,5 +23,6 @@
   { "number": 4787, "note": "NAT behavioral requirements for unicast UDP: the mapping and filtering behavior axes that include/byoio/netsim's NatBox models and docs/conformance.md reports against" },
   { "number": 5245, "note": "ICE, obsoleted by 8445. Cited for aggressive nomination, which RFC 8445 deprecates (docs/conformance.md), and as the source of section numbers that older text cites under RFC 8445's name" },
   { "number": 6335, "note": "The port-number registry: the Dynamic (Private or Ephemeral) Ports, 49152-65535, that include/byoio/netsim draws ephemeral ports from" },
-  { "number": 5234, "note": "ABNF and its core rules (Appendix B.1): ALPHA and DIGIT, which RFC 8839 §5.1 builds its ice-char on (include/byoio/ice/sdp_candidate.hpp)" }
+  { "number": 5234, "note": "ABNF and its core rules (Appendix B.1): ALPHA and DIGIT, which RFC 8839 §5.1 builds its ice-char on (include/byoio/ice/sdp_candidate.hpp)" },
+  { "draft": "draft-ietf-mmusic-mdns-ice-candidates-03", "note": "mDNS candidates in ICE (an Internet-Draft that expired in June 2022 without becoming an RFC): the name generation of its §3.1.1 and the resolution of its §3.2.1, which include/byoio/ice/mdns.hpp implements and quotes" }
 ]
