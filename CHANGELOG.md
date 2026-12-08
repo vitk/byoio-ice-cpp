@@ -39,12 +39,20 @@ people reading the history -- not a compatibility promise.
   7675 §5.1 has a response received after consent expiry not re-establish
   consent. The agent judged expiry only from the timer, so when an adapter
   that was late for its timer read the socket first, an answer to the last
-  probe refreshed consent after the deadline and the probing went on. Since
-  0.19.0; expiry is now judged on the agent's clock from both paths. A
-  restart whose new checklist fails used to drop the previous selected
-  pair's consent without a word, while the caller was still told it could
-  keep sending on that pair. It now reports `ConsentLost` for the pair,
+  probe refreshed consent after the deadline and the probing went on. Present
+  in earlier releases as well; expiry is now judged on the agent's clock from
+  both paths. A restart whose new checklist fails used to drop the previous
+  selected pair's consent without a word, while the caller was still told it
+  could keep sending on that pair. It now reports `ConsentLost` for the pair,
   before `Failed`. Found by a review of 0.19.0.
+- **Documentation only: a runnable example at the top of the README, and
+  the order of the remaining protocol work.** A review of 0.19.0 asked for
+  both. A `Try it` section builds and runs three examples over loopback UDP
+  with nothing else installed, and names the test that shows the same ICE
+  agents crossing a NAT on the simulated network. The README's list of
+  milestones gains M13, long-term credential negotiation (RFC 8489 §9.2.1),
+  marked next, ahead of both-lite selection with several pairs per component
+  (RFC 8445 §8.2) and any further transport. No library statement changed.
 
 ## [0.19.0] — 2026-12-08
 
