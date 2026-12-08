@@ -32,6 +32,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.19.1] — 2026-12-08
+
 ### Fixed
 
 - **Consent expiry does not depend on which callback the adapter runs
