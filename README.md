@@ -14,6 +14,45 @@ backends. A small sans-IO core (`Protocol` concept, pluggable `CryptoProvider`)
 sits underneath; separate, swappable adapters own all sockets, DNS, and timers.
 TURN builds on the STUN message codec, and ICE builds on both.
 
+## Try it
+
+Three of the examples under [`examples/`](examples/README.md) run over real
+loopback UDP with nothing else installed (a C++20 compiler, CMake 3.22+ and
+OpenSSL 3):
+
+```sh
+cmake -S . -B build -DBYOIO_BUILD_EXAMPLES=ON
+cmake --build build -j
+build/examples/stun_loopback_test   # a STUN Binding client and server
+build/examples/turn_echo            # a full TURN allocation, relayed
+build/examples/ice_echo             # two ICE agents that converge
+```
+
+Each prints what it did and ends in `PASS` (ports vary):
+
+```text
+stun-loopback-test PASS: srflx = 127.0.0.1:45535
+turn-echo: client->peer->client echo OK (cafebabe)
+turn-echo PASS: full TURN echo lifecycle over loopback
+ice-echo: Alice Completed
+ice-echo PASS: both agents completed ICE over loopback
+```
+
+To see the same ICE agents cross a NAT without any sockets, run the test
+that drives them over the simulated network in
+`tests/ice_nat_sim_tests.cpp`: the case "the same scenario, rescued by
+TURN" puts both peers behind NATs where host and server-reflexive
+candidates cannot reach each other, and ICE completes through a relay.
+
+```sh
+cmake -S . -B build && cmake --build build -j
+build/tests/byoio_ice_nat_sim_tests -tc="*rescued by TURN*"
+```
+
+How the pieces fit, and every protocol state machine in use, is in
+[Usage](#usage). The per-feature status against each RFC is in
+[`docs/conformance.md`](docs/conformance.md).
+
 ## Capabilities
 
 - **STUN codec + auth (RFC 8489)**:
