@@ -195,7 +195,12 @@ retransmissions, since §5.1 sends each consent check exactly once and just
 tries again next interval) at a jittered `consent_period` (default 5s,
 ±20%). A `ConsentLost` event fires once `consent_timeout` (default 30s)
 elapses since the last valid response; per §5.1 a late response after that
-point does not un-latch it. Consent jitter uses a small deterministic
+point does not un-latch it. The expiry is a deadline of its own: `poll_timeout()`
+returns it, so an adapter that sleeps until then sees the event at the deadline,
+not at the next probe. With it the pair's outstanding check is discarded and no
+consent request is sent on the pair again, as §5.1 requires; a 403 (§5.2) ends
+the probing the same way. A new session or an ICE restart is what gets consent
+back. Consent jitter uses a small deterministic
 xorshift PRNG seeded from the session tiebreaker rather than a
 cryptographic RNG -- §5.1's jitter goal is spreading load across many
 sessions, not security, so determinism (and reproducible tests) was chosen

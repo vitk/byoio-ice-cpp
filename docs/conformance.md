@@ -146,7 +146,7 @@ unit/integration tests; gaps are noted explicitly.
 | Jittered interval (0.8x-1.2x a 5s default period) | §5.1 | covered; jitter uses a small deterministic PRNG seeded from the session tiebreaker rather than a cryptographic RNG (load-spreading, not security) | M10 |
 | Authenticated 403 Forbidden revokes consent immediately (unverifiable/spoofed 403s are discarded by response validation and revoke nothing) | §5.2 | covered | — |
 | No retransmission per check (a fresh one is sent every interval regardless of outcome) | §5.1 | covered (`CheckClientTransaction` configured with `max_retrans = 0`) | M10 |
-| 30s consent expiry -> cease transmission | §5.1 | covered as a `ConsentLost` event (default `consent_timeout` 30s, configurable); this library doesn't itself carry media, so "cease transmission" is left to the application | M10 |
+| 30s consent expiry -> cease transmission | §5.1 | covered as a `ConsentLost` event (default `consent_timeout` 30s, configurable), reported at the deadline itself (`poll_timeout()` returns it), with the pair's outstanding consent check discarded and no consent request sent on the pair afterwards; this library doesn't itself carry media, so "cease transmission" is left to the application | M10 |
 | Late response after expiry does not re-establish consent | §5.1 | covered: `ConsentLost` latches per component | M10 |
 | ICE-lite agents only answer, never generate consent checks | §1 | covered (consent is skipped whenever `lite` is set) | M10 |
 | DiffServ treatment for consent traffic | §6 | not covered: this library doesn't set DSCP/traffic-class bits on outbound datagrams | — |

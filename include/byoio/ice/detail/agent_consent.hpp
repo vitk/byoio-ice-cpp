@@ -26,19 +26,40 @@ inline void IceAgent<CP>::run_consent(TimePoint now_time) {
         }
     }
     for (auto& [component, idx] : nominated_pair_) {
+        if (consent_lost_reported_.count(component) != 0) continue;
+        const auto ok_it = consent_last_ok_.find(component);
+        const TimePoint baseline = ok_it != consent_last_ok_.end() ? ok_it->second : now_time;
+        // RFC 7675 §5.1: consent "expires after 30 seconds", and the probe
+        // period is "independent of the consent expiry timeout". The deadline
+        // is judged before any probe that is due, so that none leaves on a
+        // pair whose consent has just run out. poll_timeout() reports it, so
+        // an adapter that follows the documented loop wakes on it.
+        if (now_time - baseline >= cfg_.consent_timeout) {
+            lose_consent(component);
+            continue;
+        }
         auto& next_send = consent_next_send_[component];
         if (now_time >= next_send) {
             next_send = now_time + next_consent_interval();
             begin_consent_check(component, idx);
         }
-        if (consent_lost_reported_.count(component) != 0) continue;
-        const auto ok_it = consent_last_ok_.find(component);
-        const TimePoint baseline = ok_it != consent_last_ok_.end() ? ok_it->second : now_time;
-        if (now_time - baseline >= cfg_.consent_timeout) {
-            consent_lost_reported_.insert(component);
-            events_.push_back(IceAgentEvent{IceAgentEvent::Kind::ConsentLost, component, {}, {}});
-        }
     }
+}
+
+// RFC 7675 §5.1: when consent runs out, "all outstanding STUN consent
+// transactions for a candidate pair MUST be discarded when consent expires",
+// and after consent is lost "the same ICE credentials MUST NOT be used on the
+// affected 5-tuple again": the probing stops with the consent. Latched. What
+// gets consent back is a new session or an ICE restart.
+template <class CP>
+inline void IceAgent<CP>::lose_consent(std::uint16_t component) {
+    consent_lost_reported_.insert(component);
+    if (auto it = consent_checks_.find(component); it != consent_checks_.end()) {
+        (void)it->second.close();
+        consent_checks_.erase(it);
+    }
+    consent_next_send_.erase(component);
+    events_.push_back(IceAgentEvent{IceAgentEvent::Kind::ConsentLost, component, {}, {}});
 }
 
 template <class CP>
@@ -81,9 +102,9 @@ inline void IceAgent<CP>::drain_consent_transaction(std::uint16_t component) {
         // events (unverifiable ones are discarded inside the transaction),
         // so this 403 was authenticated; a spoofed one never gets here.
         if (ev->kind == CheckEvent::Kind::Error && ev->error_code == 403) {
-            consent_lost_reported_.insert(component);
-            events_.push_back(IceAgentEvent{IceAgentEvent::Kind::ConsentLost, component, {}, {}});
-            consent_checks_.erase(it);
+            // Consent is gone from this response on, so what its expiry does
+            // to the pair's check and schedule applies here as well.
+            lose_consent(component);
             return;
         }
         // RFC 7675 §5.1: a valid response before expiry refreshes

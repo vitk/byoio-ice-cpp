@@ -179,8 +179,9 @@ struct IceAgentEvent {
     // Completed: every configured component has a Nominated pair.
     // Failed: the checklist ran out of pairs before completing.
     // ConsentLost: RFC 7675 §5.1 -- no valid consent response for
-    // `component`'s nominated pair within `consent_timeout`; latched, a
-    // later response does not clear it.
+    // `component`'s nominated pair within `consent_timeout`, or a 403 that
+    // revokes it; reported at the deadline itself, and it ends the probing
+    // on the pair. Latched: a later response does not clear it.
     enum class Kind { Nominated, Completed, Failed, ConsentLost } kind;
     std::uint16_t component = 0;
     TransportAddress local;   // Nominated: pair's local send-from (base) address
@@ -460,13 +461,25 @@ public:
             auto t = entry.txn.poll_timeout();
             if (t && (!best || *t < *best)) best = t;
         }
-        if (cfg_.consent && !cfg_.lite) {
+        if (cfg_.consent && !cfg_.lite && !agent_failed_) {
             for (auto& [component, txn] : consent_checks_) {
                 auto t = txn.poll_timeout();
                 if (t && (!best || *t < *best)) best = t;
             }
             for (auto& [component, t] : consent_next_send_) {
                 if (!best || t < *best) best = t;
+            }
+            // RFC 7675 §5.1: consent expires a fixed time after its last
+            // valid response, whatever the probe timer does. That deadline
+            // is reported like any other, so an adapter that sleeps until
+            // poll_timeout() wakes on it and ConsentLost comes out at the
+            // handle_timeout() that follows.
+            for (const auto& [component, idx] : nominated_pair_) {
+                if (consent_lost_reported_.count(component) != 0) continue;
+                const auto ok_it = consent_last_ok_.find(component);
+                if (ok_it == consent_last_ok_.end()) continue;
+                const TimePoint expiry = ok_it->second + cfg_.consent_timeout;
+                if (!best || expiry < *best) best = expiry;
             }
         }
         return best;
@@ -588,10 +601,14 @@ private:
 
     // ---- Consent freshness (RFC 7675) ----
 
-    // Drives every nominated component's consent schedule: send a check
-    // when due, and declare ConsentLost once consent_timeout has elapsed
-    // since the last valid response.
+    // Drives every nominated component's consent schedule: judge expiry
+    // first, then send a check when one is due.
     void run_consent(TimePoint now_time);
+
+    // Consent is gone for `component`: reports ConsentLost, discards the
+    // pair's outstanding check and ends its schedule. Called when consent
+    // expires and when a 403 revokes it.
+    void lose_consent(std::uint16_t component);
 
     // RFC 7675 §5.1: each consent check is a plain connectivity check (no
     // USE-CANDIDATE) sent exactly once -- no retransmission, since a fresh

@@ -218,6 +218,79 @@ TEST_CASE("an authenticated 403 revokes consent immediately (RFC 7675 §5.2)") {
     CHECK(has_kind(drain_events(alice), IceAgentEvent::Kind::ConsentLost));
 }
 
+// A 403 revokes consent at once (RFC 7675 §5.2), and what §5.1 says of lost
+// consent holds from that moment: the probing on the pair is over.
+TEST_CASE("a 403 that revokes consent ends the probing on that pair too") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26262);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26263);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlling;
+    cfg.consent = true;
+    Agent alice{cfg}, bob{[&] {
+        auto pc = cfg;
+        pc.local = cfg.remote;
+        pc.remote = cfg.local;
+        pc.role = IceRole::Controlled;
+        pc.lite = true;
+        return pc;
+    }()};
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(bob.handle_write(add_local_candidate(host_candidate(bob_addr, kComponentRtp))));
+    REQUIRE(bob.handle_write(add_remote_candidate(host_candidate(alice_addr, kComponentRtp))));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    REQUIRE(bob.handle_write(start_ice_checks()));
+    Agent::time_type now{};
+    for (int tick = 0; tick < 400 && alice.state() != ChecklistState::Completed; ++tick) {
+        now += std::chrono::milliseconds(5);
+        REQUIRE(alice.handle_timeout(now));
+        route(alice, bob);
+        REQUIRE(bob.handle_timeout(now));
+        route(bob, alice);
+    }
+    REQUIRE(alice.state() == ChecklistState::Completed);
+    (void)drain_events(alice);
+    OpenSSLCrypto crypto;
+
+    // The README's loop until a consent check goes out. It is not routed to
+    // bob: the peer's answer is a 403, written here.
+    std::optional<IceOutboundDatagram> request;
+    while (!request) {
+        const auto next = alice.poll_timeout();
+        REQUIRE(next.has_value());
+        now = *next;
+        REQUIRE(alice.handle_timeout(now));
+        while (auto out = alice.poll_write()) {
+            if (!request) request = out;
+        }
+    }
+    StunMessage forbidden;
+    forbidden.method = kMethodBinding;
+    forbidden.cls = MsgClass::Error;
+    forbidden.txn_id = byoio::stun::decode(to_span(request->bytes)).value().txn_id;
+    forbidden.attrs.push_back(Attr{kAttrErrorCode, ErrorCode{403, "Forbidden"}});
+    Bytes err_bytes = unwrap(byoio::stun::encode(forbidden));
+    REQUIRE(add_message_integrity(err_bytes, to_span(short_term_key("bob-password")), crypto));
+    REQUIRE(add_fingerprint(err_bytes, crypto));
+    alice.set_now(now);
+    REQUIRE(alice.handle_read(IceInboundDatagram{alice_addr, bob_addr, std::move(err_bytes)}));
+    now += std::chrono::milliseconds(5);
+    REQUIRE(alice.handle_timeout(now));
+    REQUIRE(has_kind(drain_events(alice), IceAgentEvent::Kind::ConsentLost));
+
+    // Nothing is scheduled on the pair any more, and ten more seconds on the
+    // clock -- two probe periods -- write nothing.
+    CHECK(alice.poll_timeout() == std::nullopt);
+    for (int i = 0; i < 10; ++i) {
+        now += std::chrono::seconds(1);
+        (void)alice.handle_timeout(now);
+        CHECK(!alice.poll_write().has_value());
+    }
+    CHECK(!has_kind(drain_events(alice), IceAgentEvent::Kind::ConsentLost));  // once
+}
+
 // close() is terminal: no timer drive, inbound packet or command may
 // produce traffic or events afterwards.
 TEST_CASE("close() is terminal for the agent") {

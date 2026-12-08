@@ -32,7 +32,19 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **ICE consent expires at its own deadline, and the probing stops with
+  it.** RFC 7675 §5.1 has consent expire 30 seconds after its last valid
+  response. The agent judged that only when it woke for something else, the
+  next consent probe, so an adapter following the documented loop saw
+  `ConsentLost` up to one probe period late, after a probe had gone out.
+  The deadline is now one `poll_timeout()` reports, so the event comes out at
+  the deadline. Expiry also discards the pair's outstanding consent check and
+  ends its schedule: before, the agent kept sending consent requests on the
+  pair forever, with credentials §5.1 says are not to be used there again.
+  A 403 now ends the probing the same way. A behaviour change, for an agent
+  that has lost consent on a pair. Found by a review of 0.18.1.
 
 ## [0.18.1] — 2026-12-08
 

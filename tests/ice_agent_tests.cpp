@@ -369,6 +369,136 @@ TEST_SUITE("IceAgent ICE-lite (RFC 8445 §2.5/§6.2/§7.3.2)") {
     }
 }
 
+namespace {
+
+// Two agents that have completed ICE with consent on, set up the way the
+// first case of the suite below sets them up. `alice` is the agent under
+// test; `bob` answers its consent requests for as long as a case says.
+struct ConsentPair {
+    IceAgentConfig alice_cfg;
+    Agent alice;
+    Agent bob;
+    Agent::time_type now{};
+    // When alice last wrote a datagram, and how many it has written.
+    Agent::time_type last_send{};
+    int written = 0;
+
+    static TransportAddress address(std::uint16_t port) {
+        return TransportAddress::ipv4({127, 0, 0, 1}, port);
+    }
+    ConsentPair()
+        : alice_cfg{[] {
+              IceAgentConfig cfg;
+              cfg.local = {"aufrag", "apwd"};
+              cfg.remote = {"bufrag", "bpwd"};
+              cfg.role = IceRole::Controlling;
+              cfg.tiebreaker = 100;
+              cfg.consent = true;
+              cfg.consent_period = std::chrono::milliseconds(100);
+              cfg.consent_timeout = std::chrono::milliseconds(300);
+              return cfg;
+          }()},
+          alice{alice_cfg},
+          bob{[] {
+              IceAgentConfig cfg;
+              cfg.local = {"bufrag", "bpwd"};
+              cfg.remote = {"aufrag", "apwd"};
+              cfg.role = IceRole::Controlled;
+              cfg.tiebreaker = 50;
+              return cfg;
+          }()} {
+        (void)alice.handle_write(
+            add_local_candidate(host_candidate(address(26260), kComponentRtp)));
+        (void)alice.handle_write(
+            add_remote_candidate(host_candidate(address(26261), kComponentRtp)));
+        (void)alice.handle_write(start_ice_checks());
+        (void)bob.handle_write(add_local_candidate(host_candidate(address(26261), kComponentRtp)));
+        (void)bob.handle_write(add_remote_candidate(host_candidate(address(26260), kComponentRtp)));
+        (void)bob.handle_write(start_ice_checks());
+        // Convergence on a fixed step, as the first case of the suite does it.
+        for (int i = 0; i < 100 && alice.state() != ChecklistState::Completed; ++i) {
+            now += std::chrono::milliseconds(20);
+            (void)alice.handle_timeout(now);
+            route(alice, bob);
+            (void)bob.handle_timeout(now);
+            route(bob, alice);
+        }
+        REQUIRE(alice.state() == ChecklistState::Completed);
+        (void)drain_events(alice);
+    }
+
+    // One turn of the loop the top-level README documents: sleep until
+    // poll_timeout() gives a time, then handle_timeout() at it. Every input
+    // is stamped with set_now() first, as the clock contract says, and there
+    // is no other set_now() call. With `peer_answers` false, bob's responses
+    // are dropped: the peer has gone silent.
+    struct Turn {
+        bool woke = false;      // false: poll_timeout() gave nothing to wait for
+        Agent::time_type at{};  // the time the loop woke at
+        int answered = 0;       // responses that reached alice in this turn
+    };
+    Turn turn(bool peer_answers) {
+        Turn t;
+        const auto next = alice.poll_timeout();
+        if (!next) return t;
+        t.woke = true;
+        t.at = *next;
+        now = t.at;
+        (void)alice.handle_timeout(t.at);
+        while (auto out = alice.poll_write()) {
+            ++written;
+            last_send = t.at;
+            bob.set_now(t.at);
+            (void)bob.handle_read(IceInboundDatagram{out->to, out->local, out->bytes});
+        }
+        (void)bob.handle_timeout(t.at);
+        while (auto out = bob.poll_write()) {
+            if (!peer_answers) continue;
+            ++t.answered;
+            alice.set_now(t.at);
+            (void)alice.handle_read(IceInboundDatagram{out->to, out->local, out->bytes});
+        }
+        return t;
+    }
+
+    bool take_consent_lost() {
+        bool lost = false;
+        while (auto ev = alice.poll_event()) {
+            lost = lost || ev->kind == IceAgentEvent::Kind::ConsentLost;
+        }
+        return lost;
+    }
+
+    // The loop with the peer answering, then with it silent, until
+    // ConsentLost is reported: when the last valid response reached alice,
+    // and when the event came out.
+    struct Loss {
+        Agent::time_type last_ok;
+        Agent::time_type reported;
+    };
+    Loss lose() {
+        Agent::time_type last_ok{};
+        for (int i = 0; i < 30; ++i) {
+            const auto t = turn(true);
+            REQUIRE(t.woke);
+            if (t.answered > 0) last_ok = t.at;
+        }
+        REQUIRE(last_ok != Agent::time_type{});
+        Loss loss{last_ok, {}};
+        bool lost = false;
+        for (int i = 0; i < 50 && !lost; ++i) {
+            const auto t = turn(false);
+            REQUIRE(t.woke);
+            loss.reported = t.at;
+            lost = take_consent_lost();
+        }
+        REQUIRE(lost);
+        return loss;
+    }
+};
+
+}  // namespace
+
 TEST_SUITE("IceAgent consent freshness (RFC 7675)") {
     TEST_CASE("maintains consent while the peer answers, and reports ConsentLost once it stops") {
         const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 20050);
@@ -431,6 +561,42 @@ TEST_SUITE("IceAgent consent freshness (RFC 7675)") {
         // response, alice must report ConsentLost.
         for (int i = 0; i < 30; ++i) step(false);
         CHECK(has_kind(drain_events(alice), IceAgentEvent::Kind::ConsentLost));
+    }
+
+    // RFC 7675 §5.1 has consent expire 30 seconds after its last valid
+    // response, and the probe period independent of that timeout. An
+    // adapter can only act at a time poll_timeout() gave it, so the
+    // deadline has to be one of them: a probe's wake-up is up to one
+    // period late.
+    TEST_CASE(
+        "ConsentLost reaches an adapter that sleeps until poll_timeout() at the deadline itself") {
+        ConsentPair p;
+        const auto loss = p.lose();
+        CHECK(loss.reported == loss.last_ok + p.alice_cfg.consent_timeout);
+    }
+
+    // RFC 7675 §5.1: when consent expires, all of the pair's outstanding
+    // consent transactions are discarded, and after consent is lost the same
+    // credentials are not used on that 5-tuple again.
+    TEST_CASE(
+        "after ConsentLost nothing more goes out on the pair and there is nothing to wait for") {
+        ConsentPair p;
+        const auto loss = p.lose();
+        // A consent request went out after the last valid response. Its
+        // transaction waits one RTO, 500 ms by default, longer than this
+        // consent_timeout: it is still unanswered at the deadline.
+        REQUIRE(p.last_send > loss.last_ok);
+        CHECK(p.alice.poll_timeout() == std::nullopt);
+        const int written_at_loss = p.written;
+        // The loop has nothing to wake for. A driver that ticks anyway must
+        // not make the agent use the pair again.
+        for (int i = 0; i < 20; ++i) {
+            p.now += std::chrono::milliseconds(100);
+            (void)p.alice.handle_timeout(p.now);
+            CHECK(!p.alice.poll_write().has_value());
+        }
+        CHECK(p.written == written_at_loss);
+        CHECK_FALSE(p.take_consent_lost());  // reported once
     }
 }
 
