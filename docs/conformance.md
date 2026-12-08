@@ -95,7 +95,8 @@ unit/integration tests; gaps are noted explicitly.
 | Foundation assignment (`FoundationTable`, keyed by type+base+server) | §5.1.1.3 | covered | M6 |
 | Forming candidate pairs (component + address-family match) | §6.1.2.2 | covered | M6 |
 | Pair priority formula (2^32·MIN(G,D) + 2·MAX(G,D) + tiebreak); a priority above 2^31 − 1 (a received check's PRIORITY attribute can still carry one) is taken as 2^31 − 1 | §6.1.2.3 | covered | M6 |
-| Pruning redundant pairs (per-component shared local base + remote candidate, via the shared form_pairs/prune_pairs/cap_pairs pipeline IceAgent also uses) | §6.1.2.4 | covered | M6 |
+| Pruning redundant pairs (per-component shared local base + remote candidate, via `prune_pairs()` / `form_capped_pairs()`) | §6.1.2.4 | covered | M6 |
+| Removing lower-priority pairs (`max_candidate_pairs`, default 100, distributed evenly across components; `max_candidates` per-side intake bound, default `max(256, max_candidate_pairs)`; bounded top-K extraction in `form_capped_pairs()` avoids materializing the full cross-product) | §6.1.2.5 | covered | M6/M8 |
 | Redundant srflx candidates (mapping == base) eliminated at gather | §5.1.3 | covered | — |
 | PRIORITY, USE-CANDIDATE, ICE-CONTROLLED, ICE-CONTROLLING STUN attributes | §7.1.1–§7.1.3 | covered | M7 |
 | 487 Role Conflict error code | §16.2 | covered (via generic ERROR-CODE) | M7 |

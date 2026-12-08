@@ -4,12 +4,16 @@
 #pragma once
 
 #include <algorithm>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <map>
 #include <optional>
+#include <queue>
+#include <set>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -18,6 +22,17 @@
 #include "byoio/ice/candidate_pair.hpp"
 
 namespace byoio::ice {
+
+// Identity key for redundancy pruning (RFC 8445 §6.1.2.4) and pre-Start
+// nomination protection: two pairs with the same (component, local base,
+// remote address) would send on the same 5-tuple for the same component.
+struct PairKey {
+    std::uint16_t component = 0;
+    core::TransportAddress local_base{};
+    core::TransportAddress remote{};
+    bool operator==(const PairKey&) const = default;
+    std::strong_ordering operator<=>(const PairKey&) const = default;
+};
 
 // RFC 8445 §6.1.2.2 "Forming Candidate Pairs": pair every local candidate
 // with every remote candidate that shares its component id and address
@@ -30,8 +45,20 @@ namespace byoio::ice {
 [[nodiscard]] inline std::vector<CandidatePair> form_pairs(const std::vector<Candidate>& locals,
                                                            const std::vector<Candidate>& remotes,
                                                            IceRole role) {
+    // Count only matching (component, family) combinations before reserving
+    // so mismatched components/families never over-allocate.
+    using BucketKey = std::pair<std::uint16_t, core::Family>;
+    std::map<BucketKey, std::size_t> local_counts;
+    for (const auto& l : locals) ++local_counts[{l.component, l.address.family}];
+    std::size_t exact = 0;
+    for (const auto& r : remotes) {
+        if (const auto it = local_counts.find({r.component, r.address.family});
+            it != local_counts.end()) {
+            exact += it->second;
+        }
+    }
     std::vector<CandidatePair> pairs;
-    pairs.reserve(locals.size() * remotes.size());
+    pairs.reserve(exact);
     for (const auto& l : locals) {
         for (const auto& r : remotes) {
             if (l.component != r.component) continue;
@@ -74,18 +101,249 @@ namespace byoio::ice {
     return pruned;
 }
 
-// Cap a pruned pair list to the `max` highest-priority pairs (the
-// max-candidate-pairs bound IceAgentConfig applies; ties keep insertion
-// order via a stable sort). Returned order is priority-descending.
+// RFC 8445 §6.1.2.5 "Removing Lower-Priority Pairs": cap a pruned pair list
+// to at most `max` pairs, distributing slots evenly across components so a
+// higher-priority component cannot starve another, while retaining the
+// highest-priority pairs within each component (ties keep insertion order).
+// When `pairs.size() > max`, returned order is priority-descending.
 [[nodiscard]] inline std::vector<CandidatePair> cap_pairs(std::vector<CandidatePair> pairs,
                                                           std::size_t max) {
     if (max == 0) return {};
     if (pairs.size() <= max) return pairs;
-    std::stable_sort(
-        pairs.begin(), pairs.end(),
-        [](const CandidatePair& a, const CandidatePair& b) { return a.priority > b.priority; });
-    pairs.resize(max);
-    return pairs;
+    std::map<std::uint16_t, std::vector<std::size_t>> by_comp;
+    for (std::size_t i = 0; i < pairs.size(); ++i) by_comp[pairs[i].local.component].push_back(i);
+    for (auto& [comp, idxs] : by_comp) {
+        std::stable_sort(idxs.begin(), idxs.end(), [&](std::size_t a, std::size_t b) {
+            return pairs[a].priority > pairs[b].priority;
+        });
+    }
+    std::map<std::uint16_t, std::size_t> cursor;
+    std::vector<CandidatePair> kept;
+    kept.reserve(max);
+    while (kept.size() < max) {
+        std::optional<std::uint16_t> best_comp;
+        std::size_t best_taken = 0;
+        std::uint64_t best_prio = 0;
+        for (const auto& [comp, idxs] : by_comp) {
+            const std::size_t pos = cursor[comp];
+            if (pos >= idxs.size()) continue;
+            const std::uint64_t prio = pairs[idxs[pos]].priority;
+            if (!best_comp || pos < best_taken || (pos == best_taken && prio > best_prio)) {
+                best_comp = comp;
+                best_taken = pos;
+                best_prio = prio;
+            }
+        }
+        if (!best_comp) break;
+        const std::size_t idx = by_comp[*best_comp][cursor[*best_comp]++];
+        kept.push_back(std::move(pairs[idx]));
+    }
+    std::stable_sort(kept.begin(), kept.end(), [](const CandidatePair& a, const CandidatePair& b) {
+        return a.priority > b.priority;
+    });
+    return kept;
+}
+
+// Form, prune (RFC 8445 §6.1.2.4) and cap (RFC 8445 §6.1.2.5) candidate pairs
+// directly from `locals` and `remotes` without materializing their full
+// cross-product.
+//
+// Because compute_pair_priority() is strictly increasing in each candidate's
+// capped priority, pre-pruning locals by (component, family, base) and remotes
+// by (component, family, address) selects the exact winner prune_pairs() would
+// keep for every combination. Sorting each (component, family) bucket by
+// capped priority descending makes pair priority non-increasing along both
+// axes, so a small per-component max-heap extracts only the pairs needed to
+// fill `max_pairs` (evenly across components per §6.1.2.5) in
+// O((L + R) log(L + R) + K log K) time and O(L + R + K) memory.
+//
+// Pairs whose identity appears in `protected_keys` are retained first (up to
+// `max_pairs`) so pre-Start nominations survive the cap. Returned pairs are
+// sorted by priority descending.
+[[nodiscard]] inline std::vector<CandidatePair> form_capped_pairs(
+    const std::vector<Candidate>& locals, const std::vector<Candidate>& remotes, IceRole role,
+    std::size_t max_pairs, const std::vector<PairKey>& protected_keys = {}) {
+    if (max_pairs == 0 || locals.empty() || remotes.empty()) return {};
+
+    const auto capped_prio = [](std::uint32_t p) noexcept {
+        return p < kMaxCandidatePriority ? p : kMaxCandidatePriority;
+    };
+    const auto pair_prio = [role](const Candidate& l, const Candidate& r) noexcept {
+        return role == IceRole::Controlling ? compute_pair_priority(l.priority, r.priority)
+                                            : compute_pair_priority(r.priority, l.priority);
+    };
+    const auto make_pair = [role](const Candidate& l, const Candidate& r) {
+        CandidatePair p;
+        p.local = l;
+        p.remote = r;
+        p.update_priority(role);
+        return p;
+    };
+
+    // Step 1: Pre-prune locals by (component, address.family, base) and
+    // remotes by (component, address.family, address), keeping the first
+    // candidate with the maximum capped priority per key.
+    using CandKey = std::tuple<std::uint16_t, core::Family, core::TransportAddress>;
+    std::map<CandKey, std::size_t> best_local;
+    for (std::size_t i = 0; i < locals.size(); ++i) {
+        const auto& c = locals[i];
+        CandKey key{c.component, c.address.family, c.base};
+        auto it = best_local.find(key);
+        if (it == best_local.end() ||
+            capped_prio(c.priority) > capped_prio(locals[it->second].priority)) {
+            best_local[std::move(key)] = i;
+        }
+    }
+    std::map<CandKey, std::size_t> best_remote;
+    for (std::size_t i = 0; i < remotes.size(); ++i) {
+        const auto& c = remotes[i];
+        CandKey key{c.component, c.address.family, c.address};
+        auto it = best_remote.find(key);
+        if (it == best_remote.end() ||
+            capped_prio(c.priority) > capped_prio(remotes[it->second].priority)) {
+            best_remote[std::move(key)] = i;
+        }
+    }
+
+    // Step 2: Retain any protected identities (e.g. pre-Start nominations)
+    // directly through best_local/best_remote without scanning the product.
+    std::vector<CandidatePair> kept;
+    kept.reserve(max_pairs);
+    std::set<PairKey> taken_keys;
+    std::map<std::uint16_t, std::size_t> comp_count;
+    if (!protected_keys.empty()) {
+        std::vector<CandidatePair> prot;
+        std::set<PairKey> seen_prot;
+        for (const auto& k : protected_keys) {
+            if (!seen_prot.insert(k).second) continue;
+            const auto lit = best_local.find(CandKey{k.component, k.remote.family, k.local_base});
+            const auto rit = best_remote.find(CandKey{k.component, k.remote.family, k.remote});
+            if (lit == best_local.end() || rit == best_remote.end()) continue;
+            prot.push_back(make_pair(locals[lit->second], remotes[rit->second]));
+        }
+        std::stable_sort(
+            prot.begin(), prot.end(),
+            [](const CandidatePair& a, const CandidatePair& b) { return a.priority > b.priority; });
+        if (prot.size() > max_pairs) prot = cap_pairs(std::move(prot), max_pairs);
+        for (auto& p : prot) {
+            taken_keys.insert(PairKey{p.local.component, p.local.base, p.remote.address});
+            ++comp_count[p.local.component];
+            kept.push_back(std::move(p));
+        }
+        if (kept.size() >= max_pairs) return kept;
+    }
+
+    // Step 3: Group surviving candidates into priority-sorted (component,
+    // family) grids and extract remaining slots evenly across components.
+    using BucketKey = std::pair<std::uint16_t, core::Family>;
+    std::map<BucketKey, std::vector<std::size_t>> local_buckets;
+    std::map<BucketKey, std::vector<std::size_t>> remote_buckets;
+    for (const auto& [key, idx] : best_local) {
+        local_buckets[{std::get<0>(key), std::get<1>(key)}].push_back(idx);
+    }
+    for (const auto& [key, idx] : best_remote) {
+        remote_buckets[{std::get<0>(key), std::get<1>(key)}].push_back(idx);
+    }
+
+    struct FamilyGrid {
+        std::vector<std::size_t> ls;
+        std::vector<std::size_t> rs;
+    };
+    struct HeapEntry {
+        std::uint64_t priority = 0;
+        std::size_t grid_idx = 0;
+        std::size_t li = 0;
+        std::size_t ri = 0;
+        bool operator<(const HeapEntry& o) const noexcept {
+            if (priority != o.priority) return priority < o.priority;
+            if (grid_idx != o.grid_idx) return grid_idx > o.grid_idx;
+            if (li != o.li) return li > o.li;
+            return ri > o.ri;
+        }
+    };
+    struct ComponentStream {
+        std::vector<FamilyGrid> grids;
+        std::priority_queue<HeapEntry> heap;
+        std::optional<CandidatePair> peek;
+    };
+
+    std::map<std::uint16_t, ComponentStream> streams;
+    for (auto& [bkey, l_idxs] : local_buckets) {
+        auto rit = remote_buckets.find(bkey);
+        if (rit == remote_buckets.end() || l_idxs.empty() || rit->second.empty()) continue;
+        auto& r_idxs = rit->second;
+        std::stable_sort(l_idxs.begin(), l_idxs.end(), [&](std::size_t a, std::size_t b) {
+            return capped_prio(locals[a].priority) > capped_prio(locals[b].priority);
+        });
+        std::stable_sort(r_idxs.begin(), r_idxs.end(), [&](std::size_t a, std::size_t b) {
+            return capped_prio(remotes[a].priority) > capped_prio(remotes[b].priority);
+        });
+        auto& st = streams[bkey.first];
+        const std::size_t gidx = st.grids.size();
+        st.grids.push_back(FamilyGrid{std::move(l_idxs), std::move(r_idxs)});
+        const auto& g = st.grids.back();
+        st.heap.push(HeapEntry{pair_prio(locals[g.ls[0]], remotes[g.rs[0]]), gidx, 0, 0});
+    }
+
+    auto advance = [&](ComponentStream& st) -> std::optional<CandidatePair> {
+        while (!st.heap.empty()) {
+            const HeapEntry top = st.heap.top();
+            st.heap.pop();
+            const auto& g = st.grids[top.grid_idx];
+            if (top.ri + 1 < g.rs.size()) {
+                st.heap.push(HeapEntry{
+                    pair_prio(locals[g.ls[top.li]], remotes[g.rs[top.ri + 1]]),
+                    top.grid_idx,
+                    top.li,
+                    top.ri + 1,
+                });
+            }
+            if (top.ri == 0 && top.li + 1 < g.ls.size()) {
+                st.heap.push(HeapEntry{
+                    pair_prio(locals[g.ls[top.li + 1]], remotes[g.rs[0]]),
+                    top.grid_idx,
+                    top.li + 1,
+                    0,
+                });
+            }
+            const Candidate& l = locals[g.ls[top.li]];
+            const Candidate& r = remotes[g.rs[top.ri]];
+            if (!taken_keys.empty() &&
+                taken_keys.count(PairKey{l.component, l.base, r.address}) != 0) {
+                continue;
+            }
+            return make_pair(l, r);
+        }
+        return std::nullopt;
+    };
+
+    for (auto& [comp, st] : streams) st.peek = advance(st);
+
+    while (kept.size() < max_pairs) {
+        std::optional<std::uint16_t> best_comp;
+        std::size_t best_count = 0;
+        std::uint64_t best_prio = 0;
+        for (const auto& [comp, st] : streams) {
+            if (!st.peek) continue;
+            const std::size_t c = comp_count[comp];
+            const std::uint64_t p = st.peek->priority;
+            if (!best_comp || c < best_count || (c == best_count && p > best_prio)) {
+                best_comp = comp;
+                best_count = c;
+                best_prio = p;
+            }
+        }
+        if (!best_comp) break;
+        auto& st = streams[*best_comp];
+        kept.push_back(std::move(*st.peek));
+        ++comp_count[*best_comp];
+        st.peek = advance(st);
+    }
+
+    std::stable_sort(kept.begin(), kept.end(), [](const CandidatePair& a, const CandidatePair& b) {
+        return a.priority > b.priority;
+    });
+    return kept;
 }
 
 // RFC 8445 §6.1.2.1 "Checklist State": Running (still has work to do),

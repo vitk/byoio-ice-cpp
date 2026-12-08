@@ -293,6 +293,252 @@ TEST_SUITE("ICE checklist forming and pruning (RFC 8445 §6.1.2.2/6.1.2.4)") {
         CHECK(cap_pairs(form_pairs({local}, remotes, IceRole::Controlling), 0).empty());
     }
 
+    TEST_CASE(
+        "cap_pairs distributes slots evenly across components while preserving priority order") {
+        std::vector<Candidate> locals;
+        std::vector<Candidate> remotes;
+        for (std::uint16_t comp : {kComponentRtp, kComponentRtcp}) {
+            const std::uint16_t pref_base = comp == kComponentRtp ? 2000u : 1000u;
+            for (unsigned i = 0; i < 11; ++i) {
+                const auto addr =
+                    TransportAddress::ipv4({10, 0, static_cast<std::uint8_t>(comp), 1},
+                                           static_cast<std::uint16_t>(3000 + i));
+                auto c = make_candidate(CandidateType::Host, addr, addr, comp, std::to_string(i));
+                c.priority = compute_priority(CandidateType::Host, pref_base + i, comp);
+                locals.push_back(c);
+            }
+            for (unsigned j = 0; j < 10; ++j) {
+                const auto addr =
+                    TransportAddress::ipv4({203, 0, 113, static_cast<std::uint8_t>(comp)},
+                                           static_cast<std::uint16_t>(4000 + j));
+                auto c = make_candidate(CandidateType::Host, addr, addr, comp, std::to_string(j));
+                c.priority = compute_priority(CandidateType::Host, pref_base + j, comp);
+                remotes.push_back(c);
+            }
+        }
+        auto all = prune_pairs(form_pairs(locals, remotes, IceRole::Controlling));
+        REQUIRE(all.size() == 220);
+        // Compute reference per-component top-50 priorities.
+        std::vector<std::uint64_t> c1_prios, c2_prios;
+        for (const auto& p : all) {
+            if (p.local.component == kComponentRtp) c1_prios.push_back(p.priority);
+            if (p.local.component == kComponentRtcp) c2_prios.push_back(p.priority);
+        }
+        std::sort(c1_prios.begin(), c1_prios.end(), std::greater<>{});
+        std::sort(c2_prios.begin(), c2_prios.end(), std::greater<>{});
+        c1_prios.resize(50);
+        c2_prios.resize(50);
+
+        auto capped = cap_pairs(all, 100);
+        REQUIRE(capped.size() == 100);
+        std::vector<std::uint64_t> got_c1, got_c2;
+        for (std::size_t i = 0; i < capped.size(); ++i) {
+            if (i > 0) CHECK(capped[i - 1].priority >= capped[i].priority);
+            if (capped[i].local.component == kComponentRtp) got_c1.push_back(capped[i].priority);
+            if (capped[i].local.component == kComponentRtcp) got_c2.push_back(capped[i].priority);
+        }
+        CHECK(got_c1 == c1_prios);
+        CHECK(got_c2 == c2_prios);
+
+        // Unbalanced components where the smaller component has lower priority:
+        // component 1 has 10 pairs, component 2 has 150 higher-priority pairs ->
+        // cap 100 keeps all 10 of component 1 and the top 90 of component 2.
+        std::vector<Candidate> u_locals, u_remotes;
+        const auto l1a = TransportAddress::ipv4({10, 1, 0, 1}, 3000);
+        auto lc1 = make_candidate(CandidateType::Host, l1a, l1a, kComponentRtp, "L1");
+        lc1.priority = 100;
+        u_locals.push_back(lc1);
+        for (unsigned j = 0; j < 10; ++j) {
+            const auto r =
+                TransportAddress::ipv4({203, 0, 113, 10}, static_cast<std::uint16_t>(4000 + j));
+            auto c = make_candidate(CandidateType::Host, r, r, kComponentRtp, "R1");
+            c.priority = 100 + j;
+            u_remotes.push_back(c);
+        }
+        const auto l2a = TransportAddress::ipv4({10, 1, 0, 2}, 3000);
+        auto lc2 = make_candidate(CandidateType::Host, l2a, l2a, kComponentRtcp, "L2");
+        lc2.priority = 10000;
+        u_locals.push_back(lc2);
+        for (unsigned j = 0; j < 150; ++j) {
+            const auto r =
+                TransportAddress::ipv4({203, 0, 113, 20}, static_cast<std::uint16_t>(5000 + j));
+            auto c = make_candidate(CandidateType::Host, r, r, kComponentRtcp, "R2");
+            c.priority = 10000 + j;
+            u_remotes.push_back(c);
+        }
+        auto u_all = prune_pairs(form_pairs(u_locals, u_remotes, IceRole::Controlling));
+        auto u_capped = cap_pairs(u_all, 100);
+        REQUIRE(u_capped.size() == 100);
+        std::size_t u_c1 = 0, u_c2 = 0;
+        for (const auto& p : u_capped) {
+            if (p.local.component == kComponentRtp) ++u_c1;
+            if (p.local.component == kComponentRtcp) ++u_c2;
+        }
+        CHECK(u_c1 == 10);
+        CHECK(u_c2 == 90);
+
+        // Cap 1 with two components picks the single highest-priority pair
+        // overall, even when that pair belongs to component 2.
+        auto one = cap_pairs(all, 1);
+        REQUIRE(one.size() == 1);
+        CHECK(one[0].priority == std::max(c1_prios[0], c2_prios[0]));
+        auto one_c2 = cap_pairs(u_all, 1);
+        REQUIRE(one_c2.size() == 1);
+        CHECK(one_c2[0].local.component == kComponentRtcp);
+    }
+
+    TEST_CASE(
+        "form_capped_pairs matches cap_pairs(prune_pairs(form_pairs)) across randomized inputs") {
+        std::uint64_t rng = 0x5eed123456789abcu;
+        auto next_u32 = [&]() -> std::uint32_t {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            return static_cast<std::uint32_t>(rng);
+        };
+        auto addr_for = [](bool v6, std::uint8_t subnet, std::uint16_t port) {
+            if (!v6) return TransportAddress::ipv4({10, subnet, 0, 1}, port);
+            return TransportAddress::ipv6(
+                {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, subnet, 0, 0, 0, 0, 0, 0, 0, 1}, port);
+        };
+
+        for (int trial = 0; trial < 150; ++trial) {
+            const IceRole role = (trial % 2 == 0) ? IceRole::Controlling : IceRole::Controlled;
+            const std::size_t n_local = next_u32() % 14;
+            const std::size_t n_remote = next_u32() % 14;
+            const std::uint16_t n_comps = static_cast<std::uint16_t>(1 + (next_u32() % 3));
+            std::vector<Candidate> locals, remotes;
+            for (std::size_t i = 0; i < n_local; ++i) {
+                const bool v6 = (next_u32() % 3) == 0;
+                const auto comp = static_cast<std::uint16_t>(1 + (next_u32() % n_comps));
+                // Reuse bases deliberately so redundancy pruning is exercised.
+                const auto base =
+                    addr_for(v6, 1, static_cast<std::uint16_t>(3000 + (next_u32() % 5)));
+                const auto addr = addr_for(v6, 2, static_cast<std::uint16_t>(3000 + i));
+                auto c = make_candidate(CandidateType::ServerReflexive, addr, base, comp,
+                                        std::to_string(i));
+                // Mix normal and above-kMaxCandidatePriority values.
+                const auto mode = next_u32() % 6;
+                if (mode == 0)
+                    c.priority = 0xffffffffu;
+                else if (mode == 1)
+                    c.priority = kMaxCandidatePriority + 5;
+                else
+                    c.priority = 1 + (next_u32() % 50);
+                locals.push_back(c);
+            }
+            for (std::size_t j = 0; j < n_remote; ++j) {
+                const bool v6 = (next_u32() % 3) == 0;
+                const auto comp = static_cast<std::uint16_t>(1 + (next_u32() % n_comps));
+                // Reuse remote addresses deliberately so remote dedup is exercised.
+                const auto addr =
+                    addr_for(v6, 3, static_cast<std::uint16_t>(4000 + (next_u32() % 6)));
+                auto c = make_candidate(CandidateType::Host, addr, addr, comp, std::to_string(j));
+                const auto mode = next_u32() % 6;
+                if (mode == 0)
+                    c.priority = 0xffffffffu;
+                else if (mode == 1)
+                    c.priority = kMaxCandidatePriority + 1;
+                else
+                    c.priority = 1 + (next_u32() % 50);
+                remotes.push_back(c);
+            }
+
+            const auto pruned = prune_pairs(form_pairs(locals, remotes, role));
+            std::map<PairKey, std::uint64_t> pruned_map;
+            for (const auto& p : pruned) {
+                pruned_map[{p.local.component, p.local.base, p.remote.address}] = p.priority;
+            }
+
+            for (std::size_t cap : {std::size_t{0}, std::size_t{1}, std::size_t{2}, std::size_t{5},
+                                    pruned.size(), pruned.size() + 3}) {
+                const auto ref = cap_pairs(pruned, cap);
+                const auto got = form_capped_pairs(locals, remotes, role, cap);
+                REQUIRE(got.size() == ref.size());
+                std::set<PairKey> seen;
+                std::map<std::uint16_t, std::vector<std::uint64_t>> got_by_comp, ref_by_comp;
+                for (std::size_t i = 0; i < got.size(); ++i) {
+                    if (i > 0) REQUIRE(got[i - 1].priority >= got[i].priority);
+                    const PairKey key{got[i].local.component, got[i].local.base,
+                                      got[i].remote.address};
+                    REQUIRE(seen.insert(key).second);
+                    const auto it = pruned_map.find(key);
+                    REQUIRE(it != pruned_map.end());
+                    REQUIRE(it->second == got[i].priority);
+                    got_by_comp[got[i].local.component].push_back(got[i].priority);
+                }
+                for (const auto& p : ref) ref_by_comp[p.local.component].push_back(p.priority);
+                for (auto& [comp, vec] : ref_by_comp)
+                    std::sort(vec.begin(), vec.end(), std::greater<>{});
+                REQUIRE(got_by_comp == ref_by_comp);
+            }
+        }
+
+        // Protected identities survive the cap without being duplicated and
+        // respect the cap even when protected keys outnumber `max_pairs`.
+        std::vector<Candidate> pl, pr;
+        const auto lb = TransportAddress::ipv4({10, 0, 0, 1}, 3000);
+        pl.push_back(make_candidate(CandidateType::Host, lb, lb, kComponentRtp, "L"));
+        for (unsigned i = 1; i <= 5; ++i) {
+            const auto ra =
+                TransportAddress::ipv4({203, 0, 113, 1}, static_cast<std::uint16_t>(4000 + i));
+            auto c = make_candidate(CandidateType::Host, ra, ra, kComponentRtp, std::to_string(i));
+            c.priority = i * 100;
+            pr.push_back(c);
+        }
+        const PairKey low_key{kComponentRtp, lb, TransportAddress::ipv4({203, 0, 113, 1}, 4001)};
+        const PairKey mid_key{kComponentRtp, lb, TransportAddress::ipv4({203, 0, 113, 1}, 4002)};
+        const PairKey hi_key{kComponentRtp, lb, TransportAddress::ipv4({203, 0, 113, 1}, 4005)};
+        auto with_prot = form_capped_pairs(pl, pr, IceRole::Controlling, 2, {low_key, low_key});
+        REQUIRE(with_prot.size() == 2);
+        CHECK(with_prot[0].remote.priority == 500);
+        CHECK(with_prot[1].remote.priority == 100);
+        // Protecting the top-priority pair must not cause the heap to emit it a second time.
+        auto with_hi_prot = form_capped_pairs(pl, pr, IceRole::Controlling, 2, {hi_key});
+        REQUIRE(with_hi_prot.size() == 2);
+        CHECK(with_hi_prot[0].remote.priority == 500);
+        CHECK(with_hi_prot[1].remote.priority == 400);
+        auto prot_capped = form_capped_pairs(pl, pr, IceRole::Controlling, 1, {low_key, mid_key});
+        REQUIRE(prot_capped.size() == 1);
+        CHECK(prot_capped[0].remote.priority == 200);
+
+        // Large-scale bounded extraction: 200 locals x 2,000 remotes across 2
+        // components (400,000 raw combinations) capped to 100 without building
+        // the cross-product.
+        std::vector<Candidate> big_l, big_r;
+        for (std::uint16_t comp : {kComponentRtp, kComponentRtcp}) {
+            for (unsigned i = 0; i < 100; ++i) {
+                const auto a = TransportAddress::ipv4({10, static_cast<std::uint8_t>(comp), 0, 1},
+                                                      static_cast<std::uint16_t>(10000 + i));
+                auto c = make_candidate(CandidateType::Host, a, a, comp, "L");
+                c.priority = compute_priority(CandidateType::Host, 1000 + i, comp);
+                big_l.push_back(c);
+            }
+            for (unsigned j = 0; j < 1000; ++j) {
+                const auto a = TransportAddress::ipv4({198, 51, static_cast<std::uint8_t>(comp), 1},
+                                                      static_cast<std::uint16_t>(20000 + j));
+                auto c = make_candidate(CandidateType::Host, a, a, comp, "R");
+                c.priority = compute_priority(CandidateType::Host, 2000 + j, comp);
+                big_r.push_back(c);
+            }
+        }
+        const auto big_got = form_capped_pairs(big_l, big_r, IceRole::Controlling, 100);
+        REQUIRE(big_got.size() == 100);
+        std::size_t bc1 = 0, bc2 = 0;
+        for (std::size_t i = 0; i < big_got.size(); ++i) {
+            if (i > 0) CHECK(big_got[i - 1].priority >= big_got[i].priority);
+            if (big_got[i].local.component == kComponentRtp) ++bc1;
+            if (big_got[i].local.component == kComponentRtcp) ++bc2;
+        }
+        CHECK(bc1 == 50);
+        CHECK(bc2 == 50);
+        // The top pair of component 1 pairs the highest local (1099) and remote (2999).
+        CHECK(big_got[0].local.priority ==
+              compute_priority(CandidateType::Host, 1099, kComponentRtp));
+        CHECK(big_got[0].remote.priority ==
+              compute_priority(CandidateType::Host, 2999, kComponentRtp));
+    }
+
     TEST_CASE("does not prune pairs with different local bases") {
         const auto l1 =
             make_candidate(CandidateType::Host, TransportAddress::ipv4({10, 0, 0, 1}, 1000),

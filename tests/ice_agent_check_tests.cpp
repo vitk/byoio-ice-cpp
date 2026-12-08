@@ -557,6 +557,261 @@ TEST_CASE("ICE defaults to at most 100 pairs and normalizes a zero configured ca
     CHECK(agent.checklist().pairs().size() == expected);
 }
 
+TEST_CASE(
+    "ICE multi-component cap keeps viable pairs for every component at Start and during trickle") {
+    SUBCASE("default cap at Start splits slots evenly across components") {
+        IceAgentConfig cfg;
+        cfg.local = {"local", "local-secret"};
+        cfg.remote = {"remote", "remote-secret"};
+        cfg.components = {1, 2};
+        Agent agent{cfg};
+        for (std::uint16_t comp : {std::uint16_t{1}, std::uint16_t{2}}) {
+            for (unsigned i = 0; i < 11; ++i) {
+                const auto addr =
+                    TransportAddress::ipv4({192, 0, 2, static_cast<std::uint8_t>(comp)},
+                                           static_cast<std::uint16_t>(3000 + i));
+                REQUIRE(agent.handle_write(add_local_candidate(host_candidate(addr, comp))));
+            }
+            for (unsigned j = 0; j < 10; ++j) {
+                const auto addr =
+                    TransportAddress::ipv4({198, 51, 100, static_cast<std::uint8_t>(comp)},
+                                           static_cast<std::uint16_t>(4000 + j));
+                REQUIRE(agent.handle_write(add_remote_candidate(host_candidate(addr, comp))));
+            }
+        }
+        REQUIRE(agent.handle_write(start_ice_checks()));
+        REQUIRE(agent.checklist().pairs().size() == 100);
+        std::size_t c1 = 0, c2 = 0;
+        for (const auto& p : agent.checklist().pairs()) {
+            if (p.local.component == 1) ++c1;
+            if (p.local.component == 2) ++c2;
+        }
+        CHECK(c1 == 50);
+        CHECK(c2 == 50);
+    }
+
+    SUBCASE("trickled second component is not starved by a full component-1 checklist") {
+        IceAgentConfig cfg;
+        cfg.local = {"local", "local-secret"};
+        cfg.remote = {"remote", "remote-secret"};
+        cfg.components = {1, 2};
+        cfg.trickle = true;
+        cfg.max_candidate_pairs = 4;
+        Agent agent{cfg};
+        REQUIRE(agent.handle_write(start_ice_checks()));
+        REQUIRE(agent.handle_write(
+            add_local_candidate(host_candidate(TransportAddress::ipv4({192, 0, 2, 1}, 1000), 1))));
+        for (unsigned i = 1; i <= 4; ++i) {
+            auto r = host_candidate(
+                TransportAddress::ipv4({198, 51, 100, 1}, static_cast<std::uint16_t>(2000 + i)), 1);
+            r.priority = 1000 + i * 100;
+            REQUIRE(agent.handle_write(add_remote_candidate(r)));
+        }
+        REQUIRE(agent.checklist().pairs().size() == 4);
+
+        // Component 2 arrives after component 1 already filled the cap, and has
+        // lower priority than every component-1 pair.
+        REQUIRE(agent.handle_write(
+            add_local_candidate(host_candidate(TransportAddress::ipv4({192, 0, 2, 2}, 1001), 2))));
+        auto r2 = host_candidate(TransportAddress::ipv4({198, 51, 100, 2}, 2001), 2);
+        r2.priority = 50;
+        REQUIRE(agent.handle_write(add_remote_candidate(r2)));
+        REQUIRE(agent.checklist().pairs().size() == 4);
+        std::size_t c1 = 0, c2 = 0;
+        for (const auto& p : agent.checklist().pairs()) {
+            if (p.local.component == 1) ++c1;
+            if (p.local.component == 2) ++c2;
+        }
+        CHECK(c1 == 3);
+        CHECK(c2 == 1);
+
+        // A higher-priority component-1 trickle must not evict component 2's sole pair.
+        auto r1_hi = host_candidate(TransportAddress::ipv4({198, 51, 100, 1}, 2099), 1);
+        r1_hi.priority = 9999;
+        REQUIRE(agent.handle_write(add_remote_candidate(r1_hi)));
+        c1 = c2 = 0;
+        for (const auto& p : agent.checklist().pairs()) {
+            if (p.local.component == 1) ++c1;
+            if (p.local.component == 2) ++c2;
+        }
+        CHECK(c1 == 3);
+        CHECK(c2 == 1);
+    }
+}
+
+TEST_CASE("ICE candidate intake is bounded per side while preserving priority and components") {
+    SUBCASE("default config bounds each side at 256 and keeps components balanced") {
+        IceAgentConfig cfg;
+        cfg.local = {"local", "local-secret"};
+        cfg.remote = {"remote", "remote-secret"};
+        cfg.components = {1, 2};
+        Agent agent{cfg};
+
+        // 400 remote candidates (200 per component, ascending priority): bounded
+        // at 256 total, split 128/128 across the two components.
+        for (std::uint16_t comp : {std::uint16_t{1}, std::uint16_t{2}}) {
+            for (unsigned i = 0; i < 200; ++i) {
+                auto r = host_candidate(
+                    TransportAddress::ipv4({198, 51, 100, static_cast<std::uint8_t>(comp)},
+                                           static_cast<std::uint16_t>(3000 + i)),
+                    comp);
+                r.priority = 100 + i;
+                REQUIRE(agent.handle_write(add_remote_candidate(r)));
+            }
+        }
+        CHECK(agent.remote_candidate_count() == 256);
+
+        // Local intake accepts 256 candidates and refuses the 257th.
+        for (unsigned i = 0; i < 256; ++i) {
+            const std::uint16_t comp = (i % 2 == 0) ? 1 : 2;
+            const auto l =
+                host_candidate(TransportAddress::ipv4({192, 0, 2, static_cast<std::uint8_t>(comp)},
+                                                      static_cast<std::uint16_t>(4000 + i)),
+                               comp);
+            REQUIRE(agent.handle_write(add_local_candidate(l)));
+        }
+        CHECK(agent.local_candidate_count() == 256);
+        const auto over = agent.handle_write(
+            add_local_candidate(host_candidate(TransportAddress::ipv4({192, 0, 2, 1}, 9999), 1)));
+        CHECK(!over.has_value());
+        CHECK(agent.local_candidate_count() == 256);
+
+        REQUIRE(agent.handle_write(start_ice_checks()));
+        REQUIRE(agent.checklist().pairs().size() == 100);
+        std::size_t c1 = 0, c2 = 0;
+        for (const auto& p : agent.checklist().pairs()) {
+            if (p.local.component == 1) ++c1;
+            if (p.local.component == 2) ++c2;
+            // All kept remotes came from the top half (priority >= 172).
+            CHECK(p.remote.priority >= 172);
+        }
+        CHECK(c1 == 50);
+        CHECK(c2 == 50);
+    }
+
+    SUBCASE(
+        "explicit max_candidates deduplicates and balances components without losing high "
+        "priorities") {
+        IceAgentConfig cfg;
+        cfg.local = {"local", "local-secret"};
+        cfg.remote = {"remote", "remote-secret"};
+        cfg.components = {1, 2};
+        cfg.max_candidates = 4;
+        Agent agent{cfg};
+
+        const auto l1 = host_candidate(TransportAddress::ipv4({192, 0, 2, 1}, 1000), 1);
+        const auto l2 = host_candidate(TransportAddress::ipv4({192, 0, 2, 2}, 1001), 2);
+        REQUIRE(agent.handle_write(add_local_candidate(l1)));
+        REQUIRE(agent.handle_write(add_local_candidate(l2)));
+
+        // Fill all 4 remote slots with component 1 (priorities 100..400).
+        for (unsigned i = 1; i <= 4; ++i) {
+            auto r = host_candidate(
+                TransportAddress::ipv4({198, 51, 100, 1}, static_cast<std::uint16_t>(2000 + i)), 1);
+            r.priority = i * 100;
+            REQUIRE(agent.handle_write(add_remote_candidate(r)));
+        }
+        REQUIRE(agent.remote_candidate_count() == 4);
+
+        // Duplicate address with lower priority is ignored; higher upgrades in place.
+        auto dup_lo = host_candidate(TransportAddress::ipv4({198, 51, 100, 1}, 2004), 1);
+        dup_lo.priority = 50;
+        REQUIRE(agent.handle_write(add_remote_candidate(dup_lo)));
+        CHECK(agent.remote_candidate_count() == 4);
+        auto dup_hi = host_candidate(TransportAddress::ipv4({198, 51, 100, 1}, 2004), 1);
+        dup_hi.priority = 450;
+        REQUIRE(agent.handle_write(add_remote_candidate(dup_hi)));
+        CHECK(agent.remote_candidate_count() == 4);
+
+        // Two low-priority component-2 candidates displace component 1's two lowest
+        // (100, 200), balancing the 4 slots as 2 on c1 ({300, 450}) and 2 on c2 ({10, 20}).
+        for (unsigned i = 1; i <= 2; ++i) {
+            auto r = host_candidate(
+                TransportAddress::ipv4({198, 51, 100, 2}, static_cast<std::uint16_t>(3000 + i)), 2);
+            r.priority = i * 10;
+            REQUIRE(agent.handle_write(add_remote_candidate(r)));
+        }
+        REQUIRE(agent.remote_candidate_count() == 4);
+
+        // A weaker c1 candidate is dropped; a stronger c1 candidate upgrades c1's
+        // lowest (300 -> 500) without taking either c2 slot.
+        auto weak_c1 = host_candidate(TransportAddress::ipv4({198, 51, 100, 1}, 2090), 1);
+        weak_c1.priority = 50;
+        REQUIRE(agent.handle_write(add_remote_candidate(weak_c1)));
+        auto strong_c1 = host_candidate(TransportAddress::ipv4({198, 51, 100, 1}, 2091), 1);
+        strong_c1.priority = 500;
+        REQUIRE(agent.handle_write(add_remote_candidate(strong_c1)));
+
+        REQUIRE(agent.handle_write(start_ice_checks()));
+        REQUIRE(agent.checklist().pairs().size() == 4);
+        std::vector<std::uint32_t> c1_prios, c2_prios;
+        for (const auto& p : agent.checklist().pairs()) {
+            if (p.local.component == 1) c1_prios.push_back(p.remote.priority);
+            if (p.local.component == 2) c2_prios.push_back(p.remote.priority);
+        }
+        std::sort(c1_prios.begin(), c1_prios.end());
+        std::sort(c2_prios.begin(), c2_prios.end());
+        CHECK(c1_prios == std::vector<std::uint32_t>{450, 500});
+        CHECK(c2_prios == std::vector<std::uint32_t>{10, 20});
+    }
+
+    SUBCASE("explicit zero normalizes to one and raised max_candidate_pairs raises the default") {
+        IceAgentConfig zero_cfg;
+        zero_cfg.max_candidates = 0;
+        Agent zero_agent{zero_cfg};
+        REQUIRE(zero_agent.handle_write(
+            add_local_candidate(host_candidate(TransportAddress::ipv4({192, 0, 2, 1}, 1000), 1))));
+        CHECK(!zero_agent.handle_write(
+            add_local_candidate(host_candidate(TransportAddress::ipv4({192, 0, 2, 1}, 1001), 1))));
+        CHECK(zero_agent.local_candidate_count() == 1);
+        for (unsigned i = 0; i < 5; ++i) {
+            REQUIRE(zero_agent.handle_write(add_remote_candidate(host_candidate(
+                TransportAddress::ipv4({198, 51, 100, 1}, static_cast<std::uint16_t>(2000 + i)),
+                1))));
+        }
+        CHECK(zero_agent.remote_candidate_count() == 1);
+
+        IceAgentConfig wide_cfg;
+        wide_cfg.max_candidate_pairs = 300;
+        Agent wide_agent{wide_cfg};
+        for (unsigned i = 0; i < 300; ++i) {
+            REQUIRE(wide_agent.handle_write(add_remote_candidate(host_candidate(
+                TransportAddress::ipv4({198, 51, 100, 1}, static_cast<std::uint16_t>(2000 + i)),
+                1))));
+        }
+        CHECK(wide_agent.remote_candidate_count() == 300);
+    }
+
+    SUBCASE("pre-Start deferred nomination remote candidate is not evicted by remote intake") {
+        IceAgentConfig cfg;
+        cfg.local = {"alice", "alice-password"};
+        cfg.remote = {"bob", "bob-password"};
+        cfg.role = IceRole::Controlled;
+        cfg.max_candidate_pairs = 1;
+        cfg.max_candidates = 1;
+        Agent agent{cfg};
+        OpenSSLCrypto crypto;
+        const auto local_addr = TransportAddress::ipv4({192, 0, 2, 1}, 1000);
+        const auto r_nom = TransportAddress::ipv4({198, 51, 100, 1}, 2001);
+        const auto r_hi = TransportAddress::ipv4({198, 51, 100, 1}, 2002);
+        REQUIRE(agent.handle_write(add_local_candidate(host_candidate(local_addr, 1))));
+        const auto req =
+            build_check_request(random_txn_id(crypto), "bob", cfg.local, 100, IceRole::Controlling,
+                                7, /*use_candidate=*/true, crypto);
+        REQUIRE(req);
+        REQUIRE(agent.handle_read(IceInboundDatagram{local_addr, r_nom, req.value()}));
+        REQUIRE(agent.remote_candidate_count() == 1);
+
+        // A higher-priority signaled remote candidate must not evict r_nom before Start().
+        auto hi = host_candidate(r_hi, 1);
+        hi.priority = 9999;
+        REQUIRE(agent.handle_write(add_remote_candidate(hi)));
+        REQUIRE(agent.handle_write(start_ice_checks()));
+        REQUIRE(agent.checklist().pairs().size() == 1);
+        CHECK(agent.checklist().pair(0).remote.address == r_nom);
+    }
+}
+
 // RFC 8445 §7.3.1.4: a triggered check cancels an in-flight one, and a
 // cancelled transaction "will wait the duration of the transaction timeout
 // for a response". Regression: the replacement used to discard the old

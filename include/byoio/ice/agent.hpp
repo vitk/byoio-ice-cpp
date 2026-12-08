@@ -100,6 +100,11 @@ struct IceAgentConfig {
     Duration consent_period{std::chrono::seconds(5)};    // RFC 7675 §5.1 default; jittered ±20%
     Duration consent_timeout{std::chrono::seconds(30)};  // RFC 7675 §5.1 consent expiry
     std::size_t max_candidate_pairs = 100;               // per agent; zero is normalized to one
+    // Upper bound on candidates stored per side (local and remote
+    // independently). Unset defaults to max(256, max_candidate_pairs); an
+    // explicit zero is normalized to one. Bounds memory and per-packet
+    // lookups against large signaling or peer-reflexive floods.
+    std::optional<std::size_t> max_candidates{};
 };
 
 // Application commands. Non-trickle usage: add every local and remote
@@ -209,6 +214,9 @@ public:
 
     explicit IceAgent(IceAgentConfig cfg) : cfg_(std::move(cfg)) {
         cfg_.max_candidate_pairs = std::max(std::size_t{1}, cfg_.max_candidate_pairs);
+        max_candidates_ = cfg_.max_candidates
+                              ? std::max(std::size_t{1}, *cfg_.max_candidates)
+                              : std::max(std::size_t{256}, cfg_.max_candidate_pairs);
         // RFC 8445 §16.1: the tiebreaker is a 64-bit unsigned integer that
         // "contains a random number". A default of exactly 0 makes two
         // default-configured agents tie deterministically in a role glare
@@ -257,6 +265,9 @@ public:
                     return Error{ErrorCategory::Invalid, 0,
                                  "local candidates were signaled complete (RFC 8838 §13)"};
                 }
+                if (local_candidates_.size() >= max_candidates_) {
+                    return Error{ErrorCategory::Invalid, 0, "local candidate limit reached"};
+                }
                 if (started_) {
                     insert_trickled_pairs(bounded_pairs({cmd.candidate}, remote_candidates_));
                 }
@@ -275,9 +286,12 @@ public:
                 // unaffected.
                 if (concluded_ || remote_done_) return {};
                 if (started_) {
-                    insert_trickled_pairs(bounded_pairs(local_candidates_, {cmd.candidate}));
+                    Candidate copy = cmd.candidate;
+                    if (!admit_remote_candidate(std::move(cmd.candidate))) return {};
+                    insert_trickled_pairs(bounded_pairs(local_candidates_, {copy}));
+                } else {
+                    (void)admit_remote_candidate(std::move(cmd.candidate));
                 }
-                remote_candidates_.push_back(std::move(cmd.candidate));
                 return {};
             }
             case IceAgentCmd::Kind::Start:
@@ -508,6 +522,12 @@ public:
     [[nodiscard]] ChecklistState state() const { return checklist_.state(cfg_.components); }
     [[nodiscard]] IceRole role() const noexcept { return role_; }
     [[nodiscard]] const Checklist& checklist() const noexcept { return checklist_; }
+    [[nodiscard]] std::size_t local_candidate_count() const noexcept {
+        return local_candidates_.size();
+    }
+    [[nodiscard]] std::size_t remote_candidate_count() const noexcept {
+        return remote_candidates_.size();
+    }
     // The agent's crypto provider (the one every check, tiebreaker and
     // random draw goes through). Exposed so an application can share it,
     // and so a test can observe what the agent asked of it.
@@ -516,6 +536,8 @@ public:
 private:
     std::vector<CandidatePair> bounded_pairs(const std::vector<Candidate>& locals,
                                              const std::vector<Candidate>& remotes) const;
+
+    bool admit_remote_candidate(Candidate candidate);
 
     std::optional<std::size_t> admit_pair(CandidatePair pair);
 
@@ -658,6 +680,7 @@ private:
     void send_role_conflict_response(const IceInboundDatagram& dg, const TxnId& txn_id);
 
     IceAgentConfig cfg_;
+    std::size_t max_candidates_ = 256;
     IceRole role_;
     Checklist checklist_;
     std::vector<Candidate> local_candidates_;

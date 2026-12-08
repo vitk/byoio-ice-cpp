@@ -156,7 +156,7 @@ inline std::optional<std::size_t> IceAgent<CP>::find_or_learn_pair(
         remote_c.foundation =
             remote_foundations_.assign(CandidateType::PeerReflexive, remote_addr, std::nullopt);
         checklist_.pair(*idx).remote.foundation = remote_c.foundation;
-        remote_candidates_.push_back(std::move(remote_c));
+        (void)admit_remote_candidate(std::move(remote_c));
     }
     return idx;
 }

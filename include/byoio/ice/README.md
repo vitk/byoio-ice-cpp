@@ -17,7 +17,7 @@ STUN Binding messages) and `byoio::turn` (relay candidates, via
 | --- | --- |
 | `candidate.hpp` | `Candidate`, `CandidateType`, the §5.1.2.1 priority formula, `FoundationTable` |
 | `candidate_pair.hpp` | `CandidatePair`, `CandidatePairState`, `IceRole`, the §6.1.2.3 pair-priority formula |
-| `checklist.hpp` | `form_pairs()`/`prune_pairs()` (§6.1.2.2/.4) and the stateful `Checklist` scheduler (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks) |
+| `checklist.hpp` | `form_pairs()`/`prune_pairs()`/`cap_pairs()`/`form_capped_pairs()` (§6.1.2.2/.4/.5) and the stateful `Checklist` scheduler (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks) |
 | `check.hpp` | Connectivity-check message building/parsing (§7.1-§7.3) and role-conflict resolution (§7.3.1.1) -- stateless, one message at a time |
 | `check_transaction.hpp` | `CheckClientTransaction`: one pair's check, with retransmission (client side only -- the server side is stateless, see `check.hpp`) |
 | `agent.hpp` | `IceAgent`: the orchestration layer wiring everything above into one `Protocol` -- its public interface, its state and its small helpers; its larger private members are declared here and defined in `detail/` |
@@ -137,7 +137,7 @@ concluding `Failed`.
 
 When `trickle = true`, `add_local_candidate()`/`add_remote_candidate()`
 keep working *after* `Start()`: each new candidate is paired against every
-already-known candidate on the other side (reusing `form_pairs()` for the
+already-known candidate on the other side (via `form_capped_pairs()` for the
 single-candidate case), and the new pair starts `Waiting` if it is the
 topmost pair of its foundation or that foundation already has a `Succeeded`
 pair, and `Frozen` otherwise (RFC 8838 §12). A redundant new pair
@@ -316,15 +316,26 @@ map, and `examples/ice_echo.cpp`/`examples/ice_nice_interop_test.cpp`
 (gated behind `BYOIO_BUILD_EXAMPLES`) for real-socket end-to-end runs.
 
 `IceAgentConfig::max_candidate_pairs` limits this agent's checklist to 100 pairs
-by default (zero is normalized to one). Initial pairing forms every same-component
-pair (`form_pairs()`), prunes the redundant ones (`prune_pairs()`) and, when more
-than the cap remain, keeps the 100 highest-priority of them. Trickle and
-inbound discovery may replace a lower-priority unchecked slot; pairs that have
-sent checks and succeeded/active pairs retain stable indices. Authenticated inbound
-requests still receive responses when no additional pair can be admitted. This
-budget is per agent: callers managing a multi-stream checklist set must distribute
-the aggregate budget across agents. It bounds checklist storage, not the candidate
-lists supplied by signaling or the CPU spent considering candidate combinations.
+by default (zero is normalized to one). Initial and trickled pairing use
+`form_capped_pairs()`, which pre-prunes local candidates by
+`(component, family, base)` and remote candidates by
+`(component, family, address)` and extracts only the pairs needed to fill the
+cross-product. When more pairs exist than the cap, slots are distributed evenly
+across components (RFC 8445 §6.1.2.5) while keeping the highest-priority pairs
+within each component (pre-Start nominations are retained first). Trickle and
+inbound discovery may replace a lower-priority unchecked slot, preserving any
+component's sole pair and letting an unrepresented component take an unchecked
+slot from an over-represented component; pairs that have sent checks and
+succeeded/active pairs retain stable indices. Authenticated inbound requests
+still receive responses when no additional pair can be admitted.
+`IceAgentConfig::max_candidates` bounds candidate lists stored per side
+independently (unset defaults to `max(256, max_candidate_pairs)`, explicit zero
+normalized to one): `add_local_candidate()` rejects past the bound, while
+`add_remote_candidate()` deduplicates by `(component, address)` and keeps the
+highest-priority candidates balanced across components without evicting a
+candidate backing a pre-Start nomination. This budget is per agent: callers
+managing a multi-stream checklist set must distribute the aggregate budget
+across agents.
 
 A successful connectivity response supplies the local address of the valid pair.
 The agent reuses a known same-component candidate at that address or learns a

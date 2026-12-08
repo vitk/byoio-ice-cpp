@@ -172,7 +172,9 @@ inline void IceAgent<CP>::handle_check_event(std::size_t idx, const CheckEvent& 
                                                    c.base.ip != learned.base.ip);
                                        }))
                         learned.foundation.insert(0, "p");
-                    local_candidates_.push_back(learned);
+                    if (local_candidates_.size() < max_candidates_) {
+                        local_candidates_.push_back(learned);
+                    }
                     p.local = std::move(learned);
                 }
             }

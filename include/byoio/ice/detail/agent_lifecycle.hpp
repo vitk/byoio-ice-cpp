@@ -15,23 +15,92 @@ namespace byoio::ice {
 template <class CP>
 inline std::vector<CandidatePair> IceAgent<CP>::bounded_pairs(
     const std::vector<Candidate>& locals, const std::vector<Candidate>& remotes) const {
-    // The exported §6.1.2 pipeline, plus the IceAgentConfig pair cap.
-    // This used to be a private reimplementation of form_pairs() +
-    // prune_pairs() with its own (component-aware!) dedup key -- the
-    // exported prune_pairs() was missing the component and had no cap,
-    // a textbook copy-drift bug (the private copy was the correct one).
-    return cap_pairs(prune_pairs(form_pairs(locals, remotes, role_)), cfg_.max_candidate_pairs);
+    // The exported §6.1.2.2/.4/.5 pipeline without materializing the full
+    // candidate cross-product.
+    return form_capped_pairs(locals, remotes, role_, cfg_.max_candidate_pairs);
+}
+
+template <class CP>
+inline bool IceAgent<CP>::admit_remote_candidate(Candidate candidate) {
+    const auto capped = [](std::uint32_t p) noexcept {
+        return p < kMaxCandidatePriority ? p : kMaxCandidatePriority;
+    };
+    // Deduplicate by (component, address): two remote candidates at the same
+    // address collapse in pruning anyway, keeping the higher priority. Updating
+    // in place prevents duplicates from consuming the intake budget.
+    for (auto& existing : remote_candidates_) {
+        if (existing.component == candidate.component && existing.address == candidate.address) {
+            if (capped(candidate.priority) > capped(existing.priority)) {
+                existing = std::move(candidate);
+                return true;
+            }
+            return false;
+        }
+    }
+    if (remote_candidates_.size() < max_candidates_) {
+        remote_candidates_.push_back(std::move(candidate));
+        return true;
+    }
+    // At the intake bound: never evict a remote candidate backing a pre-Start
+    // nomination, keep components balanced (rebalance unconditionally when
+    // `candidate.component` is behind the largest component by at least 2 or
+    // has none while another has >= 2), and otherwise replace only a
+    // lower-priority candidate without unbalancing other components.
+    const auto is_protected = [&](const Candidate& r) {
+        for (const auto idx : pending_nomination_) {
+            const auto& p = checklist_.pair(idx);
+            if (p.local.component == r.component && p.remote.address == r.address) return true;
+        }
+        for (const auto& [comp, idx] : nominated_pair_) {
+            const auto& p = checklist_.pair(idx);
+            if (comp == r.component && p.remote.address == r.address) return true;
+        }
+        return false;
+    };
+    std::map<std::uint16_t, std::size_t> counts;
+    for (const auto& r : remote_candidates_) ++counts[r.component];
+    const std::size_t my_count = counts[candidate.component];
+    std::size_t max_count = 0;
+    for (const auto& [comp, cnt] : counts) max_count = std::max(max_count, cnt);
+
+    const bool under_represented = max_count >= 2 && (my_count == 0 || my_count + 1 < max_count);
+    std::optional<std::size_t> victim;
+    for (std::size_t i = 0; i < remote_candidates_.size(); ++i) {
+        const auto& r = remote_candidates_[i];
+        if (is_protected(r)) continue;
+        const std::size_t rc = counts[r.component];
+        if (under_represented) {
+            if (rc != max_count) continue;
+        } else if (my_count > 0) {
+            if (r.component != candidate.component && rc <= my_count) continue;
+        }
+        if (!victim || capped(r.priority) < capped(remote_candidates_[*victim].priority)) {
+            victim = i;
+        }
+    }
+    if (!victim) return false;
+    if (!under_represented &&
+        capped(candidate.priority) <= capped(remote_candidates_[*victim].priority)) {
+        return false;
+    }
+    remote_candidates_[*victim] = std::move(candidate);
+    return true;
 }
 
 template <class CP>
 inline std::optional<std::size_t> IceAgent<CP>::admit_pair(CandidatePair pair) {
     if (checklist_.pairs().size() < cfg_.max_candidate_pairs)
         return checklist_.add_pair(std::move(pair));
-    std::optional<std::size_t> lowest;
-    for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
+    std::map<std::uint16_t, std::size_t> comp_counts;
+    for (const auto& p : checklist_.pairs()) ++comp_counts[p.local.component];
+    const std::size_t my_count = comp_counts[pair.local.component];
+    std::size_t max_count = 0;
+    for (const auto& [comp, cnt] : comp_counts) max_count = std::max(max_count, cnt);
+
+    const auto evictable = [&](std::size_t i) {
         const auto& p = checklist_.pair(i);
         if (p.state != CandidatePairState::Waiting && p.state != CandidatePairState::Frozen)
-            continue;
+            return false;
         // A pair holding a pending (deferred) nomination is as
         // protected as an in-flight one: admission used to evict it
         // and erase the pending nomination before Start() could
@@ -40,6 +109,45 @@ inline std::optional<std::size_t> IceAgent<CP>::admit_pair(CandidatePair pair) {
         // bounded, never a silent nomination loss.
         if (checked_pairs_.count(i) || active_checks_.count(i) || nominating_.count(i) ||
             pending_nomination_.count(i)) {
+            return false;
+        }
+        return true;
+    };
+
+    // If `pair.local.component` currently has no pair in the checklist, take an
+    // unchecked slot from an over-represented component (count >= 2) even when
+    // the newcomer has lower priority -- otherwise a multi-component trickle
+    // stream whose component-1 candidates arrive first starves component 2.
+    if (my_count == 0 && max_count >= 2) {
+        std::optional<std::size_t> victim;
+        std::size_t victim_comp_count = 0;
+        for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
+            if (!evictable(i)) continue;
+            const auto& p = checklist_.pair(i);
+            const std::size_t cnt = comp_counts[p.local.component];
+            if (cnt < 2) continue;
+            if (!victim || cnt > victim_comp_count ||
+                (cnt == victim_comp_count && p.priority < checklist_.pair(*victim).priority)) {
+                victim = i;
+                victim_comp_count = cnt;
+            }
+        }
+        if (victim) {
+            pending_nomination_.erase(*victim);
+            pending_nom_txn_.erase(*victim);
+            checklist_.replace_pair(*victim, std::move(pair));
+            return victim;
+        }
+    }
+
+    // Standard priority eviction, without stripping another component of its
+    // sole pair when `pair.local.component` already has at least one.
+    std::optional<std::size_t> lowest;
+    for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
+        if (!evictable(i)) continue;
+        const auto& p = checklist_.pair(i);
+        if (my_count > 0 && p.local.component != pair.local.component &&
+            comp_counts[p.local.component] <= 1) {
             continue;
         }
         if (!lowest || p.priority < checklist_.pair(*lowest).priority) lowest = i;
@@ -101,58 +209,22 @@ inline result<void, Error> IceAgent<CP>::start() {
                                  checklist_.pair(idx).local.component});
     }
     const bool was_concluded = concluded_;  // pre-Start lite acceptance
-    // Protection-aware pair cap: bounded_pairs() keeps only the
-    // top-priority pairs, and a nomination must survive the rebuild
-    // even when a higher-priority newcomer would displace it. Accepted
-    // (lite §7.3.2) and deferred (full agent, §7.3.1.5 pending) nominate
-    // identities are both protected; protected pairs displace the
-    // LOWEST-priority unprotected pair (the list is sorted descending,
-    // so the victim is found from the back -- scanning forward evicted
-    // the best unprotected route, the v0.8.0 regression), and the
-    // configured bound still holds. (admit_pair() already refuses to
-    // evict a Succeeded/nominated pair, so accepted nominations can
-    // never outnumber the cap in the first place.)
-    auto pairs = prune_pairs(form_pairs(local_candidates_, remote_candidates_, role_));
-    const auto is_protected = [&](const CandidatePair& p) {
-        for (const auto& n : accepted_noms) {
-            if (p.local.component == n.component && p.local.base == n.local_base &&
-                p.remote.address == n.remote) {
-                return true;
-            }
-        }
-        for (const auto& n : deferred_noms) {
-            if (p.local.component == n.component && p.local.base == n.local_base &&
-                p.remote.address == n.remote) {
-                return true;
-            }
-        }
-        return false;
-    };
-    if (pairs.size() > cfg_.max_candidate_pairs) {
-        std::stable_sort(
-            pairs.begin(), pairs.end(),
-            [](const CandidatePair& a, const CandidatePair& b) { return a.priority > b.priority; });
-        std::vector<CandidatePair> kept;
-        kept.reserve(cfg_.max_candidate_pairs);
-        for (auto& p : pairs) {
-            if (kept.size() >= cfg_.max_candidate_pairs && !is_protected(p)) continue;
-            if (kept.size() >= cfg_.max_candidate_pairs) {
-                // Displace the lowest-priority unprotected entry:
-                // `kept` inherits the descending sort, so the last
-                // unprotected element is the minimum. When every kept
-                // entry is protected the bound wins outright: the
-                // newcomer is dropped rather than appending past the
-                // cap (address-aliased nominations across components
-                // can otherwise overflow it).
-                auto vit = std::find_if(kept.rbegin(), kept.rend(),
-                                        [&](const CandidatePair& k) { return !is_protected(k); });
-                if (vit == kept.rend()) continue;
-                kept.erase(vit.base() - 1);
-            }
-            kept.push_back(std::move(p));
-        }
-        pairs = std::move(kept);
+    // Protection-aware bounded pairing: form_capped_pairs() pre-prunes locals
+    // and remotes and extracts only the top pairs needed (evenly across
+    // components per §6.1.2.5) without materializing the full cross-product.
+    // Accepted (lite §7.3.2) and deferred (full agent, §7.3.1.5 pending)
+    // nomination identities are retained first up to `max_candidate_pairs`,
+    // and the configured bound always holds.
+    std::vector<PairKey> protected_keys;
+    protected_keys.reserve(accepted_noms.size() + deferred_noms.size());
+    for (const auto& n : accepted_noms) {
+        protected_keys.push_back(PairKey{n.component, n.local_base, n.remote});
     }
+    for (const auto& n : deferred_noms) {
+        protected_keys.push_back(PairKey{n.component, n.local_base, n.remote});
+    }
+    auto pairs = form_capped_pairs(local_candidates_, remote_candidates_, role_,
+                                   cfg_.max_candidate_pairs, protected_keys);
     checklist_.initialize(std::move(pairs));
     ++checklist_generation_;
     // initialize() re-sorts and re-indexes the pairs (and clears the

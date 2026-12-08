@@ -67,6 +67,20 @@ people reading the history -- not a compatibility promise.
   records keep their full 300-second window. Added
   `TurnClient::quarantined_binding_count()` for introspection. Found by a
   review of 0.18.1.
+- **ICE candidate pairing bounds work and intake and preserves viable pairs
+  across components.** `IceAgent` previously materialized and pruned the full
+  local × remote cross-product before capping to `max_candidate_pairs`, kept
+  unbounded local/remote candidate lists, and capped globally by priority so
+  component 1 could take all 100 slots and starve component 2. Added
+  `form_capped_pairs()` in `checklist.hpp` (pre-pruning locals and remotes and
+  extracting only the top `max_candidate_pairs` via per-component monotone-matrix
+  heaps in `O((L + R) log(L + R) + K log K)` time and `O(L + R + K)` memory),
+  made `cap_pairs()`, `form_capped_pairs()`, and trickle `admit_pair()`
+  distribute slots evenly across components (RFC 8445 §6.1.2.5) while keeping
+  the highest-priority pairs within each component, and added
+  `IceAgentConfig::max_candidates` (default `max(256, max_candidate_pairs)` per
+  side, with `local_candidate_count()` / `remote_candidate_count()`
+  introspection). Found by a review of 0.18.1.
 
 ## [0.18.1] — 2026-12-08
 
