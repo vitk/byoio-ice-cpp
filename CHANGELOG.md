@@ -57,6 +57,16 @@ people reading the history -- not a compatibility promise.
   answered during the restart, and nothing else is done with it. A pair
   whose consent was lost before the restart is not used after it. Found by
   a review of 0.18.1.
+- **Elapsed TURN channel-binding quarantine records are reclaimed.**
+  `TurnClient` appended an `ExpiredBinding` entry for the RFC 8656 §12
+  five-minute rebinding quarantine whenever a channel expired and only
+  skipped elapsed entries during lookup, so long-lived allocations with
+  channel churn accumulated unbounded history. Elapsed entries are now
+  removed on timer sweeps (`handle_timeout()`), before `ChannelBind`
+  lookups, and when the allocation closes (`cancel_all()`), while live
+  records keep their full 300-second window. Added
+  `TurnClient::quarantined_binding_count()` for introspection. Found by a
+  review of 0.18.1.
 
 ## [0.18.1] — 2026-12-08
 

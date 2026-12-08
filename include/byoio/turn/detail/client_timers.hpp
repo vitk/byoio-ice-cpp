@@ -56,6 +56,7 @@ inline void TurnClient<CP>::fire_timers(TimePoint now) {
             TurnClientEvent::Kind::AllocationClosed, {}, {}, 0, {}, 0, {}, Error{}});
         return;
     }
+    prune_expired_bindings(now);
     for (auto it = permissions_.begin(); it != permissions_.end();) {
         if (it->second.expiry_at && now >= *it->second.expiry_at) {
             emit(TurnClientEvent{

@@ -367,6 +367,11 @@ public:
         if (state_ == State::Allocated) return alloc_.relayed;
         return std::nullopt;
     }
+    // Number of expired channel bindings retained for the RFC 8656 §12
+    // five-minute rebinding quarantine.
+    [[nodiscard]] std::size_t quarantined_binding_count() const noexcept {
+        return expired_bindings_.size();
+    }
 
     // Clock model (v0.6): each instance owns its time *by value*. The
     // constructor seeds it from Clock::now() (no frozen epoch); every
@@ -471,17 +476,19 @@ private:
     };
     static constexpr Duration kRebindQuarantine{std::chrono::seconds{300}};
 
+    void prune_expired_bindings(TimePoint now) {
+        std::erase_if(expired_bindings_, [now](const ExpiredBinding& b) { return now >= b.until; });
+    }
     void record_expired_binding(std::uint16_t channel, TransportAddress peer, TimePoint now) {
         expired_bindings_.push_back(ExpiredBinding{channel, peer, now + kRebindQuarantine});
     }
     // Non-null when (channel, peer) collides with a quarantined binding on
     // exactly one side (same number to a different peer, or the same peer to
-    // a different number).
+    // a different number). Elapsed entries are pruned before scanning.
     [[nodiscard]] const ExpiredBinding* rebinding_quarantine(std::uint16_t channel,
-                                                             const TransportAddress& peer) const {
-        const auto now = TurnClient::now();
+                                                             const TransportAddress& peer) {
+        prune_expired_bindings(TurnClient::now());
         for (const auto& b : expired_bindings_) {
-            if (now >= b.until) continue;
             if (b.channel == channel && b.peer == peer) continue;  // plain refresh
             if (b.channel == channel || b.peer == peer) return &b;
         }
@@ -513,6 +520,7 @@ private:
         outbound_.clear();
         permissions_.clear();
         channels_.clear();
+        expired_bindings_.clear();
         alloc_refresh_at_.reset();
         alloc_expiry_at_.reset();
     }

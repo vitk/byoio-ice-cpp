@@ -205,7 +205,9 @@ before issuing automatic refreshes; allocation closure supersedes individual
 resource expiry events. Successful CreatePermission or ChannelBind refreshes the
 same IP permission even when a different peer port is used. ChannelData sends
 require a live binding, and expired inbound ChannelData is discarded even before
-the next timer drive. Send indications carry no integrity attributes; a present,
+the next timer drive. Expired channel bindings are held for the RFC 8656 §12
+five-minute rebinding quarantine and reclaimed once elapsed on timer drives, on
+subsequent `ChannelBind` checks, and when the allocation closes. Send indications carry no integrity attributes; a present,
 zero-length DATA attribute is relayed as an empty UDP datagram.
 
 A 300 response terminates the transaction and restores a failed Allocate to an

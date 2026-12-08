@@ -325,6 +325,141 @@ TEST_CASE("RFC 8656 §12: five-minute quarantine on rebinding an expired channel
     (void)h.drain_one();
 }
 
+TEST_CASE("elapsed TURN quarantine records are reclaimed on timer sweeps while live ones stay") {
+    TurnClientTestAccess::set_now(TimePoint{});
+    Harness h;
+    allocate_ok(h, 20000);  // long-lived allocation; channel lifetime stays 600s
+    const auto peer_a = TransportAddress::ipv4({203, 0, 113, 10}, 4000);
+    const auto peer_b = TransportAddress::ipv4({203, 0, 113, 11}, 4001);
+    const auto other = TransportAddress::ipv4({203, 0, 113, 12}, 4002);
+
+    auto bind = [&](std::uint16_t ch, TransportAddress p) {
+        return h.tc.handle_write(make_cmd(TurnClientCmd::Kind::ChannelBind, p, ch));
+    };
+    auto bind_ok = [&](Harness& target, std::uint16_t ch, TransportAddress p) {
+        REQUIRE(target.tc.handle_write(make_cmd(TurnClientCmd::Kind::ChannelBind, p, ch)));
+        const auto req = target.drain_one();
+        target.deliver(sign(make_channelbind_success(turn_txn_of(to_span(req.bytes)))));
+        bool bound = false;
+        while (auto ev = target.poll_event()) {
+            bound |= ev->kind == TurnClientEvent::Kind::ChannelBound && ev->channel == ch;
+        }
+        REQUIRE(bound);
+    };
+    auto saw_channel_expired = [&](Harness& target, std::uint16_t ch) {
+        bool saw = false;
+        while (auto ev = target.poll_event()) {
+            saw |= ev->kind == TurnClientEvent::Kind::ChannelExpired && ev->channel == ch;
+        }
+        return saw;
+    };
+
+    // Bind A at t=0 (expires at 600s, quarantined until 900s) and B at t=200s
+    // (expires at 800s, quarantined until 1100s).
+    bind_ok(h, 0x4100, peer_a);
+    h.advance(std::chrono::seconds(200));
+    bind_ok(h, 0x4101, peer_b);
+
+    h.advance(std::chrono::seconds(400));  // t=600s: A expires
+    REQUIRE(saw_channel_expired(h, 0x4100));
+    CHECK(h.tc.quarantined_binding_count() == 1);
+
+    h.advance(std::chrono::seconds(200));  // t=800s: B expires
+    REQUIRE(saw_channel_expired(h, 0x4101));
+    CHECK(h.tc.quarantined_binding_count() == 2);
+
+    // 1s before A's quarantine lapses: both stay retained and enforced.
+    h.advance(std::chrono::seconds(99));  // t=899s
+    CHECK(h.tc.quarantined_binding_count() == 2);
+    CHECK(!bind(0x4100, other).has_value());
+    CHECK(!bind(0x4101, other).has_value());
+
+    // Exact boundary for A (t=900s): A is reclaimed and rebinding 0x4100 is
+    // allowed, while B stays retained and enforced for its full window.
+    h.advance(std::chrono::seconds(1));  // t=900s
+    CHECK(h.tc.quarantined_binding_count() == 1);
+    CHECK(!bind(0x4101, other).has_value());
+    CHECK(!bind(0x4102, peer_b).has_value());
+    REQUIRE(bind(0x4100, other).has_value());
+    (void)h.drain_one();
+
+    // 1s before B's quarantine lapses (t=1099s): B still enforced.
+    h.advance(std::chrono::seconds(199));  // t=1099s
+    CHECK(h.tc.quarantined_binding_count() == 1);
+    CHECK(!bind(0x4101, other).has_value());
+
+    // Exact boundary for B (t=1100s): B is reclaimed too.
+    h.advance(std::chrono::seconds(1));  // t=1100s
+    CHECK(h.tc.quarantined_binding_count() == 0);
+    REQUIRE(bind(0x4101, other).has_value());
+    (void)h.drain_one();
+
+    // Repeated churn over a long-lived allocation does not accumulate history.
+    TurnClientTestAccess::set_now(TimePoint{});
+    Harness churn;
+    allocate_ok(churn, 20000);
+    for (std::uint16_t i = 0; i < 15; ++i) {
+        const auto ch = static_cast<std::uint16_t>(0x4200 + i);
+        const auto p = TransportAddress::ipv4({203, 0, 113, static_cast<std::uint8_t>(20 + i)},
+                                              static_cast<std::uint16_t>(5000 + i));
+        bind_ok(churn, ch, p);
+        churn.advance(std::chrono::seconds(600));
+        REQUIRE(saw_channel_expired(churn, ch));
+        REQUIRE(churn.tc.quarantined_binding_count() == 1);
+        churn.advance(std::chrono::seconds(300));
+        REQUIRE(churn.tc.quarantined_binding_count() == 0);
+    }
+}
+
+TEST_CASE("ChannelBind prunes elapsed quarantine records even without a timer sweep") {
+    TurnClientTestAccess::set_now(TimePoint{});
+    Harness h;
+    allocate_ok(h, 3600);
+    const auto peer = TransportAddress::ipv4({203, 0, 113, 50}, 4100);
+    const auto other = TransportAddress::ipv4({203, 0, 113, 51}, 4101);
+
+    auto bind = [&](std::uint16_t ch, TransportAddress p) {
+        return h.tc.handle_write(make_cmd(TurnClientCmd::Kind::ChannelBind, p, ch));
+    };
+    REQUIRE(bind(0x4100, peer));
+    const auto req = h.drain_one();
+    h.deliver(sign(make_channelbind_success(turn_txn_of(to_span(req.bytes)))));
+    while (h.poll_event()) {
+    }
+    h.advance(std::chrono::seconds(600));  // expires at t=600s, quarantined until 900s
+    REQUIRE(h.tc.quarantined_binding_count() == 1);
+
+    // Advance the clock via set_now() only -- no handle_timeout() sweep.
+    test_now += std::chrono::seconds(299);  // t=899s
+    h.tc.set_now(test_now);
+    CHECK(!bind(0x4100, other).has_value());
+    CHECK(h.tc.quarantined_binding_count() == 1);
+
+    test_now += std::chrono::seconds(1);  // t=900s: exact boundary
+    h.tc.set_now(test_now);
+    REQUIRE(bind(0x4100, other).has_value());
+    (void)h.drain_one();
+    CHECK(h.tc.quarantined_binding_count() == 0);
+}
+
+TEST_CASE("closing a TURN allocation drops its quarantined bindings") {
+    TurnClientTestAccess::set_now(TimePoint{});
+    Harness h;
+    allocate_ok(h, 3600);
+    const auto peer = TransportAddress::ipv4({203, 0, 113, 60}, 4200);
+
+    REQUIRE(h.tc.handle_write(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, 0x4100)));
+    const auto req = h.drain_one();
+    h.deliver(sign(make_channelbind_success(turn_txn_of(to_span(req.bytes)))));
+    while (h.poll_event()) {
+    }
+    h.advance(std::chrono::seconds(600));
+    REQUIRE(h.tc.quarantined_binding_count() == 1);
+
+    REQUIRE(h.tc.close());
+    CHECK(h.tc.quarantined_binding_count() == 0);
+}
+
 TEST_CASE("a timed-out Allocate returns the client to Idle for reuse") {
     TurnClientTestAccess::set_now(TimePoint{});
     RetxPolicy fast{.rto = std::chrono::milliseconds(10),
