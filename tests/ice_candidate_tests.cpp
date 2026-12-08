@@ -304,7 +304,8 @@ TEST_SUITE("ICE checklist forming and pruning (RFC 8445 §6.1.2.2/6.1.2.4)") {
                     TransportAddress::ipv4({10, 0, static_cast<std::uint8_t>(comp), 1},
                                            static_cast<std::uint16_t>(3000 + i));
                 auto c = make_candidate(CandidateType::Host, addr, addr, comp, std::to_string(i));
-                c.priority = compute_priority(CandidateType::Host, pref_base + i, comp);
+                c.priority = compute_priority(CandidateType::Host,
+                                              static_cast<std::uint16_t>(pref_base + i), comp);
                 locals.push_back(c);
             }
             for (unsigned j = 0; j < 10; ++j) {
@@ -312,7 +313,8 @@ TEST_SUITE("ICE checklist forming and pruning (RFC 8445 §6.1.2.2/6.1.2.4)") {
                     TransportAddress::ipv4({203, 0, 113, static_cast<std::uint8_t>(comp)},
                                            static_cast<std::uint16_t>(4000 + j));
                 auto c = make_candidate(CandidateType::Host, addr, addr, comp, std::to_string(j));
-                c.priority = compute_priority(CandidateType::Host, pref_base + j, comp);
+                c.priority = compute_priority(CandidateType::Host,
+                                              static_cast<std::uint16_t>(pref_base + j), comp);
                 remotes.push_back(c);
             }
         }
@@ -511,14 +513,16 @@ TEST_SUITE("ICE checklist forming and pruning (RFC 8445 §6.1.2.2/6.1.2.4)") {
                 const auto a = TransportAddress::ipv4({10, static_cast<std::uint8_t>(comp), 0, 1},
                                                       static_cast<std::uint16_t>(10000 + i));
                 auto c = make_candidate(CandidateType::Host, a, a, comp, "L");
-                c.priority = compute_priority(CandidateType::Host, 1000 + i, comp);
+                c.priority = compute_priority(CandidateType::Host,
+                                              static_cast<std::uint16_t>(1000 + i), comp);
                 big_l.push_back(c);
             }
             for (unsigned j = 0; j < 1000; ++j) {
                 const auto a = TransportAddress::ipv4({198, 51, static_cast<std::uint8_t>(comp), 1},
                                                       static_cast<std::uint16_t>(20000 + j));
                 auto c = make_candidate(CandidateType::Host, a, a, comp, "R");
-                c.priority = compute_priority(CandidateType::Host, 2000 + j, comp);
+                c.priority = compute_priority(CandidateType::Host,
+                                              static_cast<std::uint16_t>(2000 + j), comp);
                 big_r.push_back(c);
             }
         }
