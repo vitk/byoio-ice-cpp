@@ -930,6 +930,18 @@ is the committed, curated list of RFCs this project cares about.
 - **M12b** `NatBox` -- RFC 4787 mapping/filtering/port-assignment/mapping-refresh/hairpinning, wired into `SimNetwork`'s routing; RFC 3489 presets — done
 - **M12c** `StunClientTransaction`/`StunServerAgent` and `TurnClient`/`TurnServerAgent` driven over `SimNetwork` through real NAT configs — done
 - **M12d** full `CandidateGatherer` + `IceAgent` NAT-traversal scenario matrix (`ice_nat_sim_tests`) + docs — done
+- **M13** long-term credential negotiation (RFC 8489 §9.2.1, §9.2.4, §9.2.5)
+  — next. A 401 lists the algorithms the server accepts
+  (`PASSWORD-ALGORITHMS`); the client answers with the first of them it
+  supports (`PASSWORD-ALGORITHM`) and authenticates with
+  MESSAGE-INTEGRITY-SHA256 from then on; and a response that drops the list
+  after its nonce announced it is not retried: a bid-down. The two
+  attributes are in the codec; the flow between them is not.
+
+After M13, and not before it: both-lite selection with several pairs per
+component on the Controlled side (RFC 8445 §8.2), and any further transport.
+Each gap stays in [`docs/conformance.md`](docs/conformance.md) until it is
+done.
 
 ## License
 
