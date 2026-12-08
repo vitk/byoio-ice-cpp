@@ -32,6 +32,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.19.0] — 2026-12-08
+
 ### Fixed
 
 - **ICE consent expires at its own deadline, and the probing stops with
