@@ -1,15 +1,18 @@
 # byoio-ice-cpp
 
-A sans-IO implementation of **STUN** (RFC 8489) and **TURN** (RFC 8656) in modern C++20,
-built on the sans-IO protocol pattern from [webrtc-rs/sansio](https://github.com/webrtc-rs/sansio).
+[![CI](https://github.com/vitk/byoio-ice-cpp/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/vitk/byoio-ice-cpp/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-STUN and TURN are the NAT-traversal tools underpinning WebRTC ICE. This library
-reimplements them in C++ as pure, I/O-free state machines: the same protocol logic is
-fully unit-testable without sockets and runnable under sync, async, or embedded I/O
-backends. A small sans-IO core (`Protocol` concept, pluggable `CryptoProvider`) sits
-under the STUN and TURN codecs and state machines; a separate, swappable adapter does
-all I/O. TURN is a STUN extension, so it reuses the STUN message codec rather than
-duplicating it.
+A sans-IO implementation of **STUN** (RFC 8489), **TURN** (RFC 8656), and
+**ICE** (RFC 8445 / RFC 8838 / RFC 7675) in modern C++20, built on the sans-IO
+protocol pattern from [webrtc-rs/sansio](https://github.com/webrtc-rs/sansio).
+
+The protocol codecs, state machines, candidate gatherer, and checklist
+orchestration are pure, I/O-free C++20: the same logic is deterministically
+unit-testable without sockets and runnable under sync, async, or embedded I/O
+backends. A small sans-IO core (`Protocol` concept, pluggable `CryptoProvider`)
+sits underneath; separate, swappable adapters own all sockets, DNS, and timers.
+TURN builds on the STUN message codec, and ICE builds on both.
 
 ## Capabilities
 
@@ -384,7 +387,7 @@ Three ways to consume it, depending on your build setup:
 ```cmake
 include(FetchContent)
 FetchContent_Declare(byoio
-  GIT_REPOSITORY <repo-url>
+  GIT_REPOSITORY https://github.com/vitk/byoio-ice-cpp.git
   GIT_TAG        <commit-or-tag>)   # pin, per the versioning note above
 set(BYOIO_BUILD_TESTS OFF CACHE BOOL "" FORCE)   # see footgun below
 FetchContent_MakeAvailable(byoio)

@@ -22,12 +22,6 @@ A fix is released as the next patch/minor tag rather than as a backport.
 
 ## Reporting a vulnerability
 
-<!-- TODO(owner): replace this section's contact route before publishing.
-     The repository is private, so GitHub's private vulnerability reporting
-     ("Security" tab -> "Report a vulnerability") and draft security
-     advisories are the natural channel once the repo is public; until then
-     use the route below. Do not leave a placeholder in a public repo. -->
-
 Please **do not open a public issue** for a security problem.
 
 - Preferred: GitHub private vulnerability reporting — the
