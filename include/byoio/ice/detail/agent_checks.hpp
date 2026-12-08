@@ -361,9 +361,21 @@ inline void IceAgent<CP>::maybe_conclude() {
     if (st == ChecklistState::Failed) {
         concluded_ = true;
         agent_failed_ = true;
-        // Consent is gated on !agent_failed_, so nothing would ever
-        // service these again; close them instead of leaving deadlines
-        // poll_timeout() could still report (a spin).
+        // RFC 8445 §12.1 keeps the previous selected pair in service while a
+        // restart runs. When the restart fails, that is over: no new pair is
+        // coming, so the caller has to stop sending on the previous one.
+        // Consent is gated on !agent_failed_, so nothing would service it
+        // again. It is ended the way running out ends it, with a
+        // ConsentLost for each component: silently dropping it left the
+        // caller sending on a pair whose consent freshness had stopped.
+        // A component whose consent ran out earlier was reported then;
+        // it is not reported again.
+        std::vector<std::uint16_t> components;
+        components.reserve(consent_target_.size());
+        for (const auto& [component, target] : consent_target_) {
+            if (consent_lost_reported_.count(component) == 0) components.push_back(component);
+        }
+        for (const auto component : components) lose_consent(component);
         for (auto& [component, txn] : consent_checks_) (void)txn.close();
         consent_checks_.clear();
         consent_target_.clear();

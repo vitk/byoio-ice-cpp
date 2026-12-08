@@ -32,7 +32,19 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **Consent expiry does not depend on which callback the adapter runs
+  first, and a failed ICE restart ends the previous pair's consent.** RFC
+  7675 §5.1 has a response received after consent expiry not re-establish
+  consent. The agent judged expiry only from the timer, so when an adapter
+  that was late for its timer read the socket first, an answer to the last
+  probe refreshed consent after the deadline and the probing went on. Since
+  0.19.0; expiry is now judged on the agent's clock from both paths. A
+  restart whose new checklist fails used to drop the previous selected
+  pair's consent without a word, while the caller was still told it could
+  keep sending on that pair. It now reports `ConsentLost` for the pair,
+  before `Failed`. Found by a review of 0.19.0.
 
 ## [0.19.0] — 2026-12-08
 

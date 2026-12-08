@@ -26,18 +26,12 @@ inline void IceAgent<CP>::run_consent(TimePoint now_time) {
         }
     }
     for (auto& [component, target] : consent_target_) {
-        if (consent_lost_reported_.count(component) != 0) continue;
-        const auto ok_it = consent_last_ok_.find(component);
-        const TimePoint baseline = ok_it != consent_last_ok_.end() ? ok_it->second : now_time;
-        // RFC 7675 §5.1: consent "expires after 30 seconds", and the probe
-        // period is "independent of the consent expiry timeout". The deadline
-        // is judged before any probe that is due, so that none leaves on a
-        // pair whose consent has just run out. poll_timeout() reports it, so
-        // an adapter that follows the documented loop wakes on it.
-        if (now_time - baseline >= cfg_.consent_timeout) {
-            lose_consent(component);
-            continue;
-        }
+        // RFC 7675 §5.1: the probe period is "independent of the consent
+        // expiry timeout". A probe that is due goes out only on a pair whose
+        // consent is still good: consent_expired() has just judged the
+        // deadline, and poll_timeout() reports it, so an adapter that follows
+        // the documented loop wakes on it.
+        if (consent_expired(component, now_time)) continue;
         auto& next_send = consent_next_send_[component];
         if (now_time >= next_send) {
             next_send = now_time + next_consent_interval();
@@ -59,7 +53,30 @@ inline void IceAgent<CP>::lose_consent(std::uint16_t component) {
         consent_checks_.erase(it);
     }
     consent_next_send_.erase(component);
-    events_.push_back(IceAgentEvent{IceAgentEvent::Kind::ConsentLost, component, {}, {}});
+    // The pair is named when it is known: an adapter serving several local
+    // candidates learns which one to stop sending on.
+    const auto target = consent_target_.find(component);
+    const bool known = target != consent_target_.end();
+    events_.push_back(IceAgentEvent{IceAgentEvent::Kind::ConsentLost, component,
+                                    known ? target->second.local_base : TransportAddress{},
+                                    known ? target->second.remote : TransportAddress{}});
+}
+
+// RFC 7675 §5.1: "STUN consent responses received after consent expiry do
+// not re-establish consent". Expiry is a moment on the agent's clock, and
+// the adapter may reach that moment from either callback: the timer that
+// was due, or a read of a response that has been waiting. Both ask here
+// before they do anything else to the pair, so the order of the two cannot
+// decide whether consent was refreshed. True when the component's consent
+// had already run out at `now_time`, which this then reports.
+template <class CP>
+inline bool IceAgent<CP>::consent_expired(std::uint16_t component, TimePoint now_time) {
+    if (consent_lost_reported_.count(component) != 0) return true;
+    const auto ok_it = consent_last_ok_.find(component);
+    if (ok_it == consent_last_ok_.end()) return false;
+    if (now_time - ok_it->second < cfg_.consent_timeout) return false;
+    lose_consent(component);
+    return true;
 }
 
 template <class CP>
@@ -97,7 +114,13 @@ inline void IceAgent<CP>::drain_consent_transaction(std::uint16_t component) {
         outbound_.push_back(IceOutboundDatagram{out->bytes, local_addr, out->to});
     }
     while (auto ev = it->second.poll_event()) {
-        if (consent_lost_reported_.count(component) != 0) continue;
+        // A response that reaches the agent after the deadline is the one
+        // §5.1 says not to re-establish consent with, whether or not the
+        // adapter has run the timer that reports the expiry yet. Expiry
+        // discards the transaction this loop is draining (lose_consent()
+        // erases `it`), so there is nothing left to poll: the response is
+        // dropped with it.
+        if (consent_expired(component, agent_now_)) return;
         // RFC 7675 §5.2: consent "is immediately revoked" by "receipt of a
         // valid and authenticated STUN response with error code Forbidden
         // (403)". Only validator-passed responses ever surface as Error
@@ -109,11 +132,10 @@ inline void IceAgent<CP>::drain_consent_transaction(std::uint16_t component) {
             lose_consent(component);
             return;
         }
-        // RFC 7675 §5.1: a valid response before expiry refreshes
-        // consent; once ConsentLost has latched, a late response does
-        // NOT re-establish it. Other errors and timeouts need no
-        // handling here -- expiry is judged purely by elapsed time
-        // since the last success, checked in run_consent().
+        // RFC 7675 §5.1: a valid response that was in time refreshes
+        // consent. consent_expired() has just said this one was. Other
+        // errors and timeouts need no handling here: expiry is judged by
+        // elapsed time since the last success, in consent_expired().
         if (ev->kind == CheckEvent::Kind::Success) {
             consent_last_ok_[component] = agent_now_;
         }

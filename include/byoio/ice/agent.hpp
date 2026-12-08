@@ -151,7 +151,8 @@ struct IceAgentCmd {
 // tiebreaker are left unchanged; construct a new IceAgent instead if those
 // also need to change. Consent freshness continues on the previous selected
 // pair until a new pair is nominated for its component or its consent is
-// lost.
+// lost. If the restart fails instead, that pair's consent is ended too,
+// with a ConsentLost before the Failed event: stop sending on it then.
 [[nodiscard]] inline IceAgentCmd restart_ice(IceCredentials new_local, IceCredentials new_remote) {
     IceAgentCmd cmd;
     cmd.kind = IceAgentCmd::Kind::Restart;
@@ -187,8 +188,12 @@ struct IceAgentEvent {
     // Failed: the checklist ran out of pairs before completing.
     // ConsentLost: RFC 7675 §5.1 -- no valid consent response for
     // `component`'s nominated pair within `consent_timeout`, or a 403 that
-    // revokes it; reported at the deadline itself, and it ends the probing
-    // on the pair. Latched: a later response does not clear it.
+    // revokes it; reported at the deadline itself, whichever callback the
+    // adapter runs first at that moment, and it ends the probing on the
+    // pair. Latched: a later response does not clear it. Also reported for
+    // each component of the previous selected pair when an ICE restart
+    // fails (see restart_ice()). `local` and `remote` name the pair in that
+    // case.
     enum class Kind { Nominated, Completed, Failed, ConsentLost } kind;
     std::uint16_t component = 0;
     TransportAddress local;   // Nominated: pair's local send-from (base) address
@@ -635,6 +640,11 @@ private:
     // expires and when a 403 revokes it.
     void lose_consent(std::uint16_t component);
 
+    // Whether `component`'s consent has run out at `now_time`, by the time
+    // of its last valid response. The one judge of expiry: the timer and a
+    // late response both ask it first.
+    bool consent_expired(std::uint16_t component, TimePoint now_time);
+
     // RFC 7675 §5.1: each consent check is a plain connectivity check (no
     // USE-CANDIDATE) sent exactly once -- no retransmission, since a fresh
     // one is sent every interval regardless of outcome.
@@ -713,7 +723,8 @@ private:
     // The pair a component's consent is checked on: its two addresses, the
     // PRIORITY a check on it carries, and the credentials of the session it
     // was nominated under. After an ICE restart that is the previous
-    // session's pair and credentials until a new pair is nominated.
+    // session's pair and credentials until a new pair is nominated, or the
+    // restart fails.
     struct ConsentTarget {
         TransportAddress local_base;
         TransportAddress remote;

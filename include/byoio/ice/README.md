@@ -197,7 +197,9 @@ tries again next interval) at a jittered `consent_period` (default 5s,
 elapses since the last valid response; per §5.1 a late response after that
 point does not un-latch it. The expiry is a deadline of its own: `poll_timeout()`
 returns it, so an adapter that sleeps until then sees the event at the deadline,
-not at the next probe. With it the pair's outstanding check is discarded and no
+not at the next probe. It is judged on the agent's clock whichever callback the
+adapter runs first at that moment: a response read by an adapter that was late
+for its timer does not refresh consent either. With it the pair's outstanding check is discarded and no
 consent request is sent on the pair again, as §5.1 requires; a 403 (§5.2) ends
 the probing the same way. A new session or an ICE restart is what gets consent
 back. Consent jitter uses a small deterministic
@@ -213,16 +215,24 @@ lists under fresh credentials, ready for the caller to add candidates and
 call `Start()` again. Role and tiebreaker are kept, as §9 leaves them.
 While the new checklist runs, §12.1 keeps the previous selected pair in
 service, and the caller may keep sending on it -- the pair from the most
-recent `Nominated` event -- until a new one is nominated. What `IceAgent`
-keeps for that pair is its consent: RFC 7675 §5.1 has consent freshness
+recent `Nominated` event -- until a new one is nominated, or the restart
+fails (see below). What `IceAgent` keeps for that pair is its consent: RFC
+7675 §5.1 has consent freshness
 continue on the previously validated pair for as long as traffic does. The
 checks go out on the previous schedule, to the previous pair, under the
 previous session's credentials, until a new pair is nominated for the
 component or consent is lost; a `ConsentLost` during the restart is about
 the previous pair. For the same reason a request from the peer that
-authenticates with the previous session's credentials is answered, and
-nothing else is done with it: it teaches no candidate and triggers no
-check.
+previous session's credentials is answered, and nothing else is done with
+it: it teaches no candidate and triggers no check.
+
+A restart can fail: the new checklist runs out of pairs. Section 12.1 keeps
+the previous selected pair in service only while the restart runs, so its
+consent is ended then, before the `Failed` event: with a `ConsentLost`
+naming the pair, for each component whose pair still had consent. A
+component whose consent was already reported lost is not reported again.
+That `ConsentLost` is the signal to stop sending on the pair: an
+application that keeps sending after it has no consent to do so.
 
 ### Scope deliberately deferred
 
