@@ -382,6 +382,12 @@ struct ConsentPair {
     // When alice last wrote a datagram, and how many it has written.
     Agent::time_type last_send{};
     int written = 0;
+    IceOutboundDatagram last_out{};  // the last datagram alice wrote
+    // Whether every datagram alice wrote since `first_to` was reset went to
+    // one and the same pair of addresses.
+    std::optional<TransportAddress> first_to;
+    TransportAddress first_local{};
+    bool one_target = true;
 
     static TransportAddress address(std::uint16_t port) {
         return TransportAddress::ipv4({127, 0, 0, 1}, port);
@@ -416,6 +422,14 @@ struct ConsentPair {
         (void)bob.handle_write(add_remote_candidate(host_candidate(address(26260), kComponentRtp)));
         (void)bob.handle_write(start_ice_checks());
         // Convergence on a fixed step, as the first case of the suite does it.
+        converge();
+        REQUIRE(alice.state() == ChecklistState::Completed);
+        (void)drain_events(alice);
+    }
+
+    // Both agents on a fixed 20 ms step until alice is Completed, 100 steps
+    // at most. Returns whether it got there.
+    bool converge() {
         for (int i = 0; i < 100 && alice.state() != ChecklistState::Completed; ++i) {
             now += std::chrono::milliseconds(20);
             (void)alice.handle_timeout(now);
@@ -423,8 +437,7 @@ struct ConsentPair {
             (void)bob.handle_timeout(now);
             route(bob, alice);
         }
-        REQUIRE(alice.state() == ChecklistState::Completed);
-        (void)drain_events(alice);
+        return alice.state() == ChecklistState::Completed;
     }
 
     // One turn of the loop the top-level README documents: sleep until
@@ -448,6 +461,13 @@ struct ConsentPair {
         while (auto out = alice.poll_write()) {
             ++written;
             last_send = t.at;
+            last_out = *out;
+            if (!first_to) {
+                first_to = out->to;
+                first_local = out->local;
+            } else if (out->to != *first_to || out->local != first_local) {
+                one_target = false;
+            }
             bob.set_now(t.at);
             (void)bob.handle_read(IceInboundDatagram{out->to, out->local, out->bytes});
         }
@@ -597,6 +617,174 @@ TEST_SUITE("IceAgent consent freshness (RFC 7675)") {
         }
         CHECK(p.written == written_at_loss);
         CHECK_FALSE(p.take_consent_lost());  // reported once
+    }
+
+    // RFC 8445 §9 lets data keep flowing on the previous selected pair while
+    // a restart runs, and RFC 7675 §5.1 then has consent freshness continue
+    // on that pair. The check is the previous session's: the peer has not
+    // switched, and could not read one signed with the new credentials.
+    TEST_CASE(
+        "consent checks continue on the previous pair after a restart under the previous "
+        "credentials") {
+        ConsentPair p;
+        for (int i = 0; i < 10; ++i) REQUIRE(p.turn(true).woke);
+        REQUIRE(p.alice.handle_write(restart_ice({"aufrag2", "apwd2"}, {"bufrag2", "bpwd2"})));
+        CHECK(p.alice.checklist().pairs().empty());
+        // The README's loop, with the peer silent: the next check goes out
+        // on the schedule the previous session set.
+        const int written_before = p.written;
+        for (int i = 0; i < 10 && p.written == written_before; ++i) REQUIRE(p.turn(false).woke);
+        REQUIRE(p.written == written_before + 1);
+        CHECK(p.last_out.to == ConsentPair::address(26261));
+        CHECK(p.last_out.local == ConsentPair::address(26260));
+        const auto decoded = byoio::stun::decode(to_span(p.last_out.bytes));
+        REQUIRE(decoded);
+        const std::string* username = nullptr;
+        for (const auto& a : decoded.value().attrs) {
+            if (a.type == kAttrUsername) username = &std::get<TextAttr>(a.value).s;
+        }
+        REQUIRE(username != nullptr);
+        CHECK(*username == "bufrag:aufrag");
+        OpenSSLCrypto crypto;
+        // A request is signed with the password of the peer that receives it
+        // (RFC 8445 §7.2.2): bob's, of the previous session.
+        const auto signed_before = byoio::stun::verify_message_integrity(
+            to_span(p.last_out.bytes), to_span(short_term_key("bpwd")), crypto);
+        const auto signed_after = byoio::stun::verify_message_integrity(
+            to_span(p.last_out.bytes), to_span(short_term_key("bpwd2")), crypto);
+        REQUIRE(signed_before);
+        REQUIRE(signed_after);
+        CHECK(signed_before.value());
+        CHECK_FALSE(signed_after.value());
+        // With the peer answering on the previous pair, consent holds for as
+        // long as the restart takes: three seconds here, ten timeouts.
+        for (int i = 0; i < 40; ++i) REQUIRE(p.turn(true).woke);
+        CHECK_FALSE(p.take_consent_lost());
+    }
+
+    // Consent on the previous pair can run out while the restart is still
+    // going. The event is the caller's signal to stop sending on it.
+    TEST_CASE("consent lost during a restart is reported on the previous pair's deadline") {
+        ConsentPair p;
+        Agent::time_type last_ok{};
+        for (int i = 0; i < 30; ++i) {
+            const auto t = p.turn(true);
+            REQUIRE(t.woke);
+            if (t.answered > 0) last_ok = t.at;
+        }
+        REQUIRE(last_ok != Agent::time_type{});
+        REQUIRE(p.alice.handle_write(restart_ice({"aufrag2", "apwd2"}, {"bufrag2", "bpwd2"})));
+        bool lost = false;
+        Agent::time_type reported{};
+        for (int i = 0; i < 50 && !lost; ++i) {
+            const auto t = p.turn(false);
+            REQUIRE(t.woke);
+            reported = t.at;
+            lost = p.take_consent_lost();
+        }
+        REQUIRE(lost);
+        CHECK(reported == last_ok + p.alice_cfg.consent_timeout);
+        CHECK(p.alice.poll_timeout() == std::nullopt);
+    }
+
+    // A pair whose consent was lost before the restart is not used after it:
+    // §5.1 needs a new session for that pair.
+    TEST_CASE("a pair whose consent was lost before a restart is not probed after it") {
+        ConsentPair p;
+        (void)p.lose();
+        REQUIRE(p.alice.handle_write(restart_ice({"aufrag2", "apwd2"}, {"bufrag2", "bpwd2"})));
+        CHECK(p.alice.poll_timeout() == std::nullopt);
+        const int written = p.written;
+        for (int i = 0; i < 20; ++i) {
+            p.now += std::chrono::milliseconds(100);
+            (void)p.alice.handle_timeout(p.now);
+            CHECK(!p.alice.poll_write().has_value());
+        }
+        CHECK(p.written == written);
+    }
+
+    // A new nomination for a component ends the previous pair's consent:
+    // from then on the checks go to the new pair, under the new credentials.
+    TEST_CASE("a new nomination moves consent to the new pair and ends it on the previous one") {
+        ConsentPair p;
+        for (int i = 0; i < 10; ++i) REQUIRE(p.turn(true).woke);
+        REQUIRE(p.alice.handle_write(restart_ice({"aufrag2", "apwd2"}, {"bufrag2", "bpwd2"})));
+        REQUIRE(p.bob.handle_write(restart_ice({"bufrag2", "bpwd2"}, {"aufrag2", "apwd2"})));
+        // New candidates on both sides: a new pair, on new addresses.
+        const auto alice_new = ConsentPair::address(26264);
+        const auto bob_new = ConsentPair::address(26265);
+        (void)p.alice.handle_write(add_local_candidate(host_candidate(alice_new, kComponentRtp)));
+        (void)p.alice.handle_write(add_remote_candidate(host_candidate(bob_new, kComponentRtp)));
+        (void)p.alice.handle_write(start_ice_checks());
+        (void)p.bob.handle_write(add_local_candidate(host_candidate(bob_new, kComponentRtp)));
+        (void)p.bob.handle_write(add_remote_candidate(host_candidate(alice_new, kComponentRtp)));
+        (void)p.bob.handle_write(start_ice_checks());
+        REQUIRE(p.converge());
+        REQUIRE(has_kind(drain_events(p.alice), IceAgentEvent::Kind::Nominated));
+        p.written = 0;
+        p.first_to.reset();
+        p.one_target = true;
+        for (int i = 0; i < 40; ++i) REQUIRE(p.turn(true).woke);
+        // Every check went to one pair, the new one, and at least one went.
+        REQUIRE(p.written > 0);
+        CHECK(p.one_target);
+        CHECK(p.last_out.to == bob_new);
+        CHECK(p.last_out.local == alice_new);
+        const auto decoded = byoio::stun::decode(to_span(p.last_out.bytes));
+        REQUIRE(decoded);
+        const std::string* username = nullptr;
+        for (const auto& a : decoded.value().attrs) {
+            if (a.type == kAttrUsername) username = &std::get<TextAttr>(a.value).s;
+        }
+        REQUIRE(username != nullptr);
+        CHECK(*username == "bufrag2:aufrag2");
+        // Signed with the password of the peer that receives it, the new
+        // session's bob (RFC 8445 §7.2.2).
+        OpenSSLCrypto crypto;
+        const auto signed_new = byoio::stun::verify_message_integrity(
+            to_span(p.last_out.bytes), to_span(short_term_key("bpwd2")), crypto);
+        const auto signed_old = byoio::stun::verify_message_integrity(
+            to_span(p.last_out.bytes), to_span(short_term_key("bpwd")), crypto);
+        REQUIRE(signed_new);
+        REQUIRE(signed_old);
+        CHECK(signed_new.value());
+        CHECK_FALSE(signed_old.value());
+        CHECK_FALSE(p.take_consent_lost());
+    }
+
+    // If the previous pair's consent runs out during the restart and the
+    // restart then nominates a new pair, the old latch must not silence
+    // consent on the new pair.
+    TEST_CASE(
+        "a new nomination after consent is lost during a restart starts consent on the new pair") {
+        ConsentPair p;
+        for (int i = 0; i < 10; ++i) REQUIRE(p.turn(true).woke);
+        REQUIRE(p.alice.handle_write(restart_ice({"aufrag2", "apwd2"}, {"bufrag2", "bpwd2"})));
+        bool lost = false;
+        for (int i = 0; i < 50 && !lost; ++i) {
+            const auto t = p.turn(false);
+            REQUIRE(t.woke);
+            lost = p.take_consent_lost();
+        }
+        REQUIRE(lost);
+        REQUIRE(p.alice.poll_timeout() == std::nullopt);
+        REQUIRE(p.bob.handle_write(restart_ice({"bufrag2", "bpwd2"}, {"aufrag2", "apwd2"})));
+        const auto alice_new = ConsentPair::address(26268);
+        const auto bob_new = ConsentPair::address(26269);
+        (void)p.alice.handle_write(add_local_candidate(host_candidate(alice_new, kComponentRtp)));
+        (void)p.alice.handle_write(add_remote_candidate(host_candidate(bob_new, kComponentRtp)));
+        (void)p.alice.handle_write(start_ice_checks());
+        (void)p.bob.handle_write(add_local_candidate(host_candidate(bob_new, kComponentRtp)));
+        (void)p.bob.handle_write(add_remote_candidate(host_candidate(alice_new, kComponentRtp)));
+        (void)p.bob.handle_write(start_ice_checks());
+        REQUIRE(p.converge());
+        REQUIRE(has_kind(drain_events(p.alice), IceAgentEvent::Kind::Nominated));
+        p.written = 0;
+        for (int i = 0; i < 10; ++i) REQUIRE(p.turn(true).woke);
+        REQUIRE(p.written > 0);
+        CHECK(p.last_out.to == bob_new);
+        CHECK(p.last_out.local == alice_new);
+        CHECK_FALSE(p.take_consent_lost());
     }
 }
 

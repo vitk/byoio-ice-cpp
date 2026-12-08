@@ -45,6 +45,18 @@ people reading the history -- not a compatibility promise.
   pair forever, with credentials §5.1 says are not to be used there again.
   A 403 now ends the probing the same way. A behaviour change, for an agent
   that has lost consent on a pair. Found by a review of 0.18.1.
+- **Consent freshness continues on the previous selected pair during an ICE
+  restart.** RFC 8445 §9 lets data keep flowing on that pair while the new
+  checklist runs, and RFC 7675 §5.1 then has consent freshness continue on
+  it. `restart_ice()` cleared every consent table, and the ICE README told
+  callers to keep sending on the pair regardless. The previous session's
+  pair now stays each component's consent target, under the previous
+  credentials, until a new pair is nominated for the component or its
+  consent is lost; a `ConsentLost` during a restart is about the previous
+  pair. A check from the peer signed with the previous credentials is
+  answered during the restart, and nothing else is done with it. A pair
+  whose consent was lost before the restart is not used after it. Found by
+  a review of 0.18.1.
 
 ## [0.18.1] — 2026-12-08
 

@@ -15,7 +15,12 @@ namespace byoio::ice {
 template <class CP>
 inline result<void, Error> IceAgent<CP>::handle_inbound_request(const IceInboundDatagram& dg) {
     auto parsed = parse_inbound_check(to_span(dg.data), cfg_.local, cfg_.remote.ufrag, crypto_);
-    if (!parsed) return {};  // malformed/unauthenticated: drop silently (see file comment)
+    if (!parsed) {
+        // Not this session's. It may be the previous session's: answered if
+        // so, dropped if not.
+        answer_previous_session(dg);
+        return {};  // malformed/unauthenticated: drop silently (see file comment)
+    }
     const InboundCheck& check = parsed.value();
 
     auto conflict = resolve_role_conflict(role_, cfg_.tiebreaker, check);
@@ -62,7 +67,7 @@ inline result<void, Error> IceAgent<CP>::handle_inbound_request(const IceInbound
     }
 
     const auto admitted = find_or_learn_pair(dg.local, dg.from, check.priority);
-    send_success_response(dg, check.txn_id);
+    send_success_response(dg, check.txn_id, cfg_.local.pwd);
     if (!admitted) return {};
     const auto idx = *admitted;
     checklist_.trigger(idx);
@@ -170,9 +175,34 @@ inline Candidate IceAgent<CP>::synthetic_local(const TransportAddress& addr) {
     return c;
 }
 
+// RFC 8445 §9 lets data keep flowing on the previous selected pair while a
+// restart runs, and RFC 7675 §5.1 has the peer's consent freshness continue
+// on it. The peer signs those checks with the credentials of the session it
+// is still sending on. One that authenticates as such gets a success
+// response, signed with that session's password, and nothing else: it
+// teaches no candidate, triggers no check and nominates nothing. The
+// credentials tried are those of the session before the last restart, then
+// those of every pair consent is still checked on.
 template <class CP>
-inline void IceAgent<CP>::send_success_response(const IceInboundDatagram& dg, const TxnId& txn_id) {
-    auto resp = build_check_success_response(txn_id, dg.from, cfg_.local.pwd, crypto_);
+inline void IceAgent<CP>::answer_previous_session(const IceInboundDatagram& dg) {
+    std::vector<std::pair<const IceCredentials*, const IceCredentials*>> sessions;
+    if (prev_local_ && prev_remote_) sessions.emplace_back(&*prev_local_, &*prev_remote_);
+    for (const auto& [component, target] : consent_target_) {
+        if (consent_lost_reported_.count(component) != 0) continue;
+        sessions.emplace_back(&target.local, &target.peer);
+    }
+    for (const auto& [local, peer] : sessions) {
+        if (auto previous = parse_inbound_check(to_span(dg.data), *local, peer->ufrag, crypto_)) {
+            send_success_response(dg, previous.value().txn_id, local->pwd);
+            return;
+        }
+    }
+}
+
+template <class CP>
+inline void IceAgent<CP>::send_success_response(const IceInboundDatagram& dg, const TxnId& txn_id,
+                                                const std::string& pwd) {
+    auto resp = build_check_success_response(txn_id, dg.from, pwd, crypto_);
     if (!resp) return;
     outbound_.push_back(IceOutboundDatagram{resp.value(), dg.local, dg.from});
 }

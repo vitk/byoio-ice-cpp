@@ -208,14 +208,21 @@ over unpredictability.
 
 ### ICE restart (RFC 8445 §9)
 
-`restart_ice(new_local, new_remote)` resets the checklist, candidate
-lists, and all per-generation state (including consent) under fresh
-credentials, ready for the caller to add candidates and call `Start()`
-again. Role and tiebreaker are kept, as §9 leaves them. While the new
-checklist runs, §12.1 keeps the previous selected pair in service;
-`IceAgent` forgets that pair with everything else, so the caller is the one
-who keeps sending on it -- the pair from the most recent `Nominated` event
--- until a new one is nominated.
+`restart_ice(new_local, new_remote)` resets the checklist and the candidate
+lists under fresh credentials, ready for the caller to add candidates and
+call `Start()` again. Role and tiebreaker are kept, as §9 leaves them.
+While the new checklist runs, §12.1 keeps the previous selected pair in
+service, and the caller may keep sending on it -- the pair from the most
+recent `Nominated` event -- until a new one is nominated. What `IceAgent`
+keeps for that pair is its consent: RFC 7675 §5.1 has consent freshness
+continue on the previously validated pair for as long as traffic does. The
+checks go out on the previous schedule, to the previous pair, under the
+previous session's credentials, until a new pair is nominated for the
+component or consent is lost; a `ConsentLost` during the restart is about
+the previous pair. For the same reason a request from the peer that
+authenticates with the previous session's credentials is answered, and
+nothing else is done with it: it teaches no candidate and triggers no
+check.
 
 ### Scope deliberately deferred
 

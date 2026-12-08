@@ -25,7 +25,7 @@ inline void IceAgent<CP>::run_consent(TimePoint now_time) {
             ++it;
         }
     }
-    for (auto& [component, idx] : nominated_pair_) {
+    for (auto& [component, target] : consent_target_) {
         if (consent_lost_reported_.count(component) != 0) continue;
         const auto ok_it = consent_last_ok_.find(component);
         const TimePoint baseline = ok_it != consent_last_ok_.end() ? ok_it->second : now_time;
@@ -41,7 +41,7 @@ inline void IceAgent<CP>::run_consent(TimePoint now_time) {
         auto& next_send = consent_next_send_[component];
         if (now_time >= next_send) {
             next_send = now_time + next_consent_interval();
-            begin_consent_check(component, idx);
+            begin_consent_check(component);
         }
     }
 }
@@ -63,13 +63,16 @@ inline void IceAgent<CP>::lose_consent(std::uint16_t component) {
 }
 
 template <class CP>
-inline void IceAgent<CP>::begin_consent_check(std::uint16_t component, std::size_t idx) {
-    const CandidatePair& p = checklist_.pair(idx);
+inline void IceAgent<CP>::begin_consent_check(std::uint16_t component) {
+    const auto target = consent_target_.find(component);
+    if (target == consent_target_.end()) return;
     CheckCmd cmd;
-    cmd.target = p.remote.address;
-    cmd.local_ufrag = cfg_.local.ufrag;
-    cmd.peer = cfg_.remote;
-    cmd.priority = check_priority(p.local);
+    cmd.target = target->second.remote;
+    // The credentials of the session the pair was nominated under: during an
+    // ICE restart, the previous session's.
+    cmd.local_ufrag = target->second.local.ufrag;
+    cmd.peer = target->second.peer;
+    cmd.priority = target->second.priority;
     cmd.role = role_;
     cmd.tiebreaker = cfg_.tiebreaker;
     cmd.use_candidate = false;
@@ -87,11 +90,10 @@ template <class CP>
 inline void IceAgent<CP>::drain_consent_transaction(std::uint16_t component) {
     auto it = consent_checks_.find(component);
     if (it == consent_checks_.end()) return;
-    const auto pair_it = nominated_pair_.find(component);
+    const auto target = consent_target_.find(component);
     while (auto out = it->second.poll_write()) {
-        const TransportAddress local_addr = pair_it != nominated_pair_.end()
-                                                ? checklist_.pair(pair_it->second).local.base
-                                                : TransportAddress{};
+        const TransportAddress local_addr =
+            target != consent_target_.end() ? target->second.local_base : TransportAddress{};
         outbound_.push_back(IceOutboundDatagram{out->bytes, local_addr, out->to});
     }
     while (auto ev = it->second.poll_event()) {

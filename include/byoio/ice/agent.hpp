@@ -144,7 +144,9 @@ struct IceAgentCmd {
 }
 // RFC 8445 §9: restart ICE under a fresh ufrag/pwd for each side. Role and
 // tiebreaker are left unchanged; construct a new IceAgent instead if those
-// also need to change.
+// also need to change. Consent freshness continues on the previous selected
+// pair until a new pair is nominated for its component or its consent is
+// lost.
 [[nodiscard]] inline IceAgentCmd restart_ice(IceCredentials new_local, IceCredentials new_remote) {
     IceAgentCmd cmd;
     cmd.kind = IceAgentCmd::Kind::Restart;
@@ -320,9 +322,8 @@ public:
         }
         for (auto& [component, txn] : consent_checks_) {
             if (txn.txn_id() != txn_id) continue;
-            const auto pair_it = nominated_pair_.find(component);
-            if (pair_it != nominated_pair_.end() &&
-                dg.local != checklist_.pair(pair_it->second).local.base) {
+            const auto target = consent_target_.find(component);
+            if (target != consent_target_.end() && dg.local != target->second.local_base) {
                 return {};
             }
             RawDatagram inner{dg.from, std::move(dg.data)};
@@ -474,7 +475,7 @@ public:
             // is reported like any other, so an adapter that sleeps until
             // poll_timeout() wakes on it and ConsentLost comes out at the
             // handle_timeout() that follows.
-            for (const auto& [component, idx] : nominated_pair_) {
+            for (const auto& [component, target] : consent_target_) {
                 if (consent_lost_reported_.count(component) != 0) continue;
                 const auto ok_it = consent_last_ok_.find(component);
                 if (ok_it == consent_last_ok_.end()) continue;
@@ -496,6 +497,7 @@ public:
         pending_nom_txn_.clear();
         for (auto& [component, txn] : consent_checks_) (void)txn.close();
         consent_checks_.clear();
+        consent_target_.clear();
         // Nothing leaves a closed session: queued datagrams and events are
         // dropped rather than delivered by a later poll.
         outbound_.clear();
@@ -522,10 +524,11 @@ private:
     result<void, Error> start();
 
     // RFC 8445 §9: reset everything about the current ICE generation under
-    // fresh credentials, the role and tiebreaker excepted. The previous
-    // selected pair is forgotten with the rest; §12.1 keeps it in service
-    // for the caller while the new checklist runs (ice/README.md, "ICE
-    // restart").
+    // fresh credentials, the role and tiebreaker excepted. What survives of
+    // the previous session is what keeps it in service while the new
+    // checklist runs (§12.1): consent freshness on each selected pair (RFC
+    // 7675 §5.1), and the credentials to answer the peer's checks with
+    // (ice/README.md, "ICE restart").
     result<void, Error> restart(IceCredentials new_local, IceCredentials new_remote);
 
     // RFC 8838 §10/§12: insert freshly formed pairs for a trickled
@@ -613,7 +616,14 @@ private:
     // RFC 7675 §5.1: each consent check is a plain connectivity check (no
     // USE-CANDIDATE) sent exactly once -- no retransmission, since a fresh
     // one is sent every interval regardless of outcome.
-    void begin_consent_check(std::uint16_t component, std::size_t idx);
+    void begin_consent_check(std::uint16_t component);
+
+    // RFC 8445 §9 lets data keep flowing on the previous selected pair while
+    // a restart runs, and RFC 7675 §5.1 has the peer's consent freshness
+    // continue on it. A request that is not this session's is answered if it
+    // authenticates as the previous session's, and nothing else is done with
+    // it.
+    void answer_previous_session(const IceInboundDatagram& dg);
 
     void drain_consent_transaction(std::uint16_t component);
 
@@ -640,7 +650,8 @@ private:
 
     [[nodiscard]] static Candidate synthetic_local(const TransportAddress& addr);
 
-    void send_success_response(const IceInboundDatagram& dg, const TxnId& txn_id);
+    void send_success_response(const IceInboundDatagram& dg, const TxnId& txn_id,
+                               const std::string& pwd);
     void send_check_error_response(const IceInboundDatagram& dg, const TxnId& txn_id,
                                    std::uint16_t code, std::string_view reason);
 
@@ -676,12 +687,27 @@ private:
     std::unordered_set<std::size_t> nominating_;     // pairs with an in-flight nomination check
     std::unordered_set<std::size_t>
         pending_nomination_;  // controlled side: nominate once succeeded
-    std::unordered_map<std::uint16_t, std::size_t> nominated_pair_;   // component -> pair index
-    std::unordered_map<std::uint16_t, CheckTxn> consent_checks_;      // in-flight consent check
-    std::unordered_map<std::uint16_t, TimePoint> consent_next_send_;  // next scheduled send
-    std::unordered_map<std::uint16_t, TimePoint> consent_last_ok_;    // last valid consent response
-    std::unordered_set<std::uint16_t> consent_lost_reported_;         // latch: ConsentLost emitted
+    // The pair a component's consent is checked on: its two addresses, the
+    // PRIORITY a check on it carries, and the credentials of the session it
+    // was nominated under. After an ICE restart that is the previous
+    // session's pair and credentials until a new pair is nominated.
+    struct ConsentTarget {
+        TransportAddress local_base;
+        TransportAddress remote;
+        std::uint32_t priority = 0;
+        IceCredentials local;
+        IceCredentials peer;
+    };
+    std::unordered_map<std::uint16_t, std::size_t> nominated_pair_;    // component -> pair index
+    std::unordered_map<std::uint16_t, ConsentTarget> consent_target_;  // component -> the pair
+    std::unordered_map<std::uint16_t, CheckTxn> consent_checks_;       // in-flight consent check
+    std::unordered_map<std::uint16_t, TimePoint> consent_next_send_;   // next scheduled send
+    std::unordered_map<std::uint16_t, TimePoint> consent_last_ok_;  // last valid consent response
+    std::unordered_set<std::uint16_t> consent_lost_reported_;       // latch: ConsentLost emitted
     std::uint64_t consent_prng_ = 1;
+    // The session before the last restart(): its credentials still answer to
+    // a request the peer signs with them while the restart runs.
+    std::optional<IceCredentials> prev_local_, prev_remote_;
     std::deque<IceOutboundDatagram> outbound_;
     std::deque<IceAgentEvent> events_;
     bool started_ = false;

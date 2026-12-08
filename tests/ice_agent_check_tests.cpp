@@ -931,6 +931,57 @@ std::optional<std::uint16_t> error_code_of(const StunMessage& m) {
 }
 }  // namespace
 
+// RFC 8445 §9 lets data keep flowing on the previous selected pair while a
+// restart runs, and RFC 7675 §5.1 has the peer's consent freshness continue
+// on it. The peer signs those checks with the previous session's credentials
+// until it restarts itself, so they have to be answered. Answered is all:
+// nothing of the previous session enters the new checklist.
+TEST_CASE("a request signed with the previous session's credentials is answered during a restart") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26266);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26267);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlling;
+    Agent alice{cfg};
+    OpenSSLCrypto crypto;
+    REQUIRE(
+        alice.handle_write(restart_ice({"alice2", "alice2-password"}, {"bob2", "bob2-password"})));
+    Agent::time_type now{std::chrono::seconds(5)};
+    alice.set_now(now);
+    REQUIRE(alice.handle_read(IceInboundDatagram{
+        alice_addr, bob_addr,
+        inbound_check({"bob", "bob-password"}, {"alice", "alice-password"}, true, true, crypto)}));
+    const auto out = alice.poll_write();
+    REQUIRE(out.has_value());
+    CHECK_FALSE(alice.poll_write().has_value());
+    CHECK(out->to == bob_addr);
+    CHECK(out->local == alice_addr);
+    const auto response = byoio::stun::decode(to_span(out->bytes));
+    REQUIRE(response);
+    CHECK(response.value().cls == MsgClass::Success);
+    // Signed with the password of the session the request was signed for.
+    const auto signed_before = byoio::stun::verify_message_integrity(
+        to_span(out->bytes), to_span(short_term_key("alice-password")), crypto);
+    const auto signed_after = byoio::stun::verify_message_integrity(
+        to_span(out->bytes), to_span(short_term_key("alice2-password")), crypto);
+    REQUIRE(signed_before);
+    REQUIRE(signed_after);
+    CHECK(signed_before.value());
+    CHECK_FALSE(signed_after.value());
+    // Nothing else came of it: no pair, nothing to send, nothing to wait for.
+    CHECK(alice.checklist().pairs().empty());
+    CHECK(alice.poll_timeout() == std::nullopt);
+    // A request that belongs to neither session is still dropped.
+    now += std::chrono::seconds(1);
+    alice.set_now(now);
+    REQUIRE(alice.handle_read(
+        IceInboundDatagram{alice_addr, bob_addr,
+                           inbound_check({"bob", "bob-password"}, {"mallory", "mallory-password"},
+                                         true, true, crypto)}));
+    CHECK(!alice.poll_write().has_value());
+}
+
 // RFC 8445 §7.3.1.3: a peer-reflexive remote candidate's "priority is the
 // value of the PRIORITY attribute in the Binding request". A request without
 // one, from a source that is not a remote candidate, used to teach a

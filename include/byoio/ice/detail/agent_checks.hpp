@@ -303,6 +303,17 @@ inline void IceAgent<CP>::on_nominated(std::uint16_t component, std::size_t idx,
         // RFC 7675 §5.1: consent is gained the moment a pair succeeds;
         // nomination implies a successful check, so start the clock now.
         const auto now = agent_now_;
+        // The pair consent is checked on, under the credentials it was
+        // nominated with. A new nomination replaces the previous target:
+        // after an ICE restart that is the previous session's pair, whose
+        // consent ends here, its in-flight check included.
+        if (auto old = consent_checks_.find(component); old != consent_checks_.end()) {
+            (void)old->second.close();
+            consent_checks_.erase(old);
+        }
+        consent_target_[component] = ConsentTarget{
+            p.local.base, p.remote.address, check_priority(p.local), cfg_.local, cfg_.remote};
+        consent_lost_reported_.erase(component);
         consent_last_ok_[component] = now;
         consent_next_send_[component] = now + next_consent_interval();
     }
@@ -353,6 +364,8 @@ inline void IceAgent<CP>::maybe_conclude() {
         // poll_timeout() could still report (a spin).
         for (auto& [component, txn] : consent_checks_) (void)txn.close();
         consent_checks_.clear();
+        consent_target_.clear();
+        consent_last_ok_.clear();
         consent_next_send_.clear();
         events_.push_back(IceAgentEvent{IceAgentEvent::Kind::Failed, 0, {}, {}});
     }

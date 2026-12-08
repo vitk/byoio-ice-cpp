@@ -283,6 +283,14 @@ inline result<void, Error> IceAgent<CP>::start() {
 template <class CP>
 inline result<void, Error> IceAgent<CP>::restart(IceCredentials new_local,
                                                  IceCredentials new_remote) {
+    // RFC 8445 §9 lets data keep flowing on the previous selected pair while
+    // the restart runs, and RFC 7675 §5.1 has an endpoint that does so
+    // "continue to perform consent freshness on that candidate pair". The
+    // peer does the same, with the credentials it still holds, so those are
+    // what its checks are answered with. Each target already holds the
+    // credentials of the session its pair was nominated under.
+    prev_local_ = cfg_.local;
+    prev_remote_ = cfg_.remote;
     cfg_.local = std::move(new_local);
     cfg_.remote = std::move(new_remote);
     checklist_ = Checklist{};
@@ -293,12 +301,25 @@ inline result<void, Error> IceAgent<CP>::restart(IceCredentials new_local,
     local_foundations_ = FoundationTable{};
     for (auto& [idx, txn] : active_checks_) (void)txn.close();
     active_checks_.clear();
+    nominated_pair_.clear();
+    // A consent check in flight was sent by the previous session; it is
+    // closed with the ordinary checks, and the next one goes out on the
+    // schedule already set (consent_target_, consent_last_ok_ and
+    // consent_next_send_ stay). A component whose consent was lost before
+    // the restart has nothing to continue: §5.1 needs a new session for
+    // that pair.
     for (auto& [component, txn] : consent_checks_) (void)txn.close();
     consent_checks_.clear();
-    consent_next_send_.clear();
-    consent_last_ok_.clear();
+    for (auto it = consent_target_.begin(); it != consent_target_.end();) {
+        if (consent_lost_reported_.count(it->first) == 0) {
+            ++it;
+            continue;
+        }
+        consent_last_ok_.erase(it->first);
+        consent_next_send_.erase(it->first);
+        it = consent_target_.erase(it);
+    }
     consent_lost_reported_.clear();
-    nominated_pair_.clear();
     nominating_.clear();
     pending_nomination_.clear();
     pending_nom_txn_.clear();
