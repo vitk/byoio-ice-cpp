@@ -6,6 +6,8 @@ adapter. Gated behind `-DBYOIO_BUILD_EXAMPLES=ON` (off by default) since
 they need real sockets, unlike the suites under
 [`tests/`](../tests/README.md). The asynchronous counterparts on Boost.Asio
 live in [`asio/`](asio/README.md), behind `-DBYOIO_BUILD_ASIO_EXAMPLES=ON`.
+The adapter and these examples use POSIX headers: CI builds and runs them
+on Linux only, and they have not been verified on MSVC/Windows.
 
 ```sh
 cmake -S . -B build -DBYOIO_BUILD_EXAMPLES=ON

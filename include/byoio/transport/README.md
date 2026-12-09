@@ -5,7 +5,9 @@ and two loop drivers that run a sans-IO `Protocol` over real sockets under the
 real wall clock. This is example/integration code, not core -- nothing in
 `byoio::core`/`stun`/`turn`/`ice` includes this header or any OS socket
 header, and only the examples include it (they are gated behind
-`-DBYOIO_BUILD_EXAMPLES=ON` in CMake). `tls_stream.hpp` is `TlsStream`, a TLS
+`-DBYOIO_BUILD_EXAMPLES=ON` in CMake). `blocking_udp.hpp` uses POSIX headers
+(`arpa/inet.h`, `sys/socket.h`, `poll.h`, `unistd.h`) and has not been verified
+on MSVC/Windows. `tls_stream.hpp` is `TlsStream`, a TLS
 engine over OpenSSL memory BIOs that touches no socket either; it is exported
 as `byoio::transport::tls` whenever `BYOIO_CRYPTO` is `openssl`, because the
 TURN stream tests use it. `byoio::netsim` is the other adapter in this

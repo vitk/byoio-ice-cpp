@@ -43,6 +43,14 @@ people reading the history -- not a compatibility promise.
   did, and a message that cited a hash cites the new one. Four commits made
   through GitHub's web interface lose their Verified mark: no signature
   survives a rewrite. Nothing a consumer builds changes.
+- **Documentation only: the quickstart names its platform boundary.** A
+  review of 0.19.1 asked for it. The README's `Try it` section says that
+  its three loopback examples need POSIX, as they go through the
+  blocking-UDP adapter, and puts a run without sockets beside them, on
+  every platform the library builds on: the ICE-behind-NAT case that
+  completes through a TURN relay, and the TURN allocation lifecycle over a
+  simulated relay. The READMEs of the examples and of the transport adapter
+  say the same about POSIX. No library statement changed.
 
 ### Fixed
 

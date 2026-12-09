@@ -18,7 +18,9 @@ TURN builds on the STUN message codec, and ICE builds on both.
 
 Three of the examples under [`examples/`](examples/README.md) run over real
 loopback UDP with nothing else installed (a C++20 compiler, CMake 3.22+ and
-OpenSSL 3):
+OpenSSL 3). They need POSIX: they go through the bundled blocking-UDP
+adapter, which uses POSIX headers and has not been verified on Windows
+([Build](#build)):
 
 ```sh
 cmake -S . -B build -DBYOIO_BUILD_EXAMPLES=ON
@@ -38,15 +40,20 @@ ice-echo: Alice Completed
 ice-echo PASS: both agents completed ICE over loopback
 ```
 
-To see the same ICE agents cross a NAT without any sockets, run the test
-that drives them over the simulated network in
-`tests/ice_nat_sim_tests.cpp`: the case "the same scenario, rescued by
-TURN" puts both peers behind NATs where host and server-reflexive
-candidates cannot reach each other, and ICE completes through a relay.
+Without sockets, and on every platform the library builds on (both of these
+run in the Windows CI job too), two tests exercise the same protocol code.
+The first drives the same ICE agents across a NAT on the simulated network
+in `tests/ice_nat_sim_tests.cpp`: the case 'the same scenario, rescued by
+TURN' puts both peers behind NATs where host and server-reflexive
+candidates cannot reach each other, and ICE completes through a relay. The
+second, `tests/netsim_turn_tests.cpp`, runs a client's whole TURN
+allocation through a simulated relay: Allocate, CreatePermission, a
+channel-bound echo, Refresh and Delete.
 
 ```sh
 cmake -S . -B build && cmake --build build -j
 build/tests/byoio_ice_nat_sim_tests -tc="*rescued by TURN*"
+build/tests/byoio_netsim_turn_tests
 ```
 
 How the pieces fit, and every protocol state machine in use, is in
