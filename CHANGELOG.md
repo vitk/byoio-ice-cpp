@@ -32,7 +32,17 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Changed
+
+- **Documentation only: the commit history was rewritten.** On 2026-12-09
+  the maintainer's address was replaced by the account's `noreply` address
+  in the author, committer and tagger fields of the 228 commits before this
+  one and of all 27 release tags, which stops publishing it. Every commit
+  and tag object has a new hash. File contents, messages, authors' names
+  and dates are the same, every release tag still points at the tree it
+  did, and a message that cited a hash cites the new one. Four commits made
+  through GitHub's web interface lose their Verified mark: no signature
+  survives a rewrite. Nothing a consumer builds changes.
 
 ## [0.19.1] — 2026-12-08
 
@@ -236,7 +246,7 @@ _Nothing yet._
 - **`byoio::turn::verify_message_integrity` is visible through
   `byoio/turn/client.hpp` again.** A consumer that included that header alone
   could name it and `verify_message_integrity_sha256` in `byoio::turn` until
-  0.17.0; 3070ee7 took both `using` lines for dead code, because the library
+  0.17.0; 4598be9 took both `using` lines for dead code, because the library
   itself calls them through `byoio::stun` or through `turn/server.hpp`. Found
   while checking, for this release, that nothing a consumer compiles is
   removed. `tests/turn_client_names.cpp` includes the header and nothing else
