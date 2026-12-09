@@ -44,6 +44,26 @@ people reading the history -- not a compatibility promise.
   through GitHub's web interface lose their Verified mark: no signature
   survives a rewrite. Nothing a consumer builds changes.
 
+### Fixed
+
+- **A check signed with the previous session's credentials is answered only
+  while an ICE restart runs, and, with consent freshness on, only on a pair
+  still in service.** RFC 8445 §9 keeps the previous data path in service
+  for the duration of a restart and flushes the rest of the previous state.
+  The agent kept the credentials of the session before the last
+  `restart_ice()` for the rest of its life, and went on answering the peer's
+  checks with them after the restart had succeeded or failed, so the peer's
+  consent on a pair this endpoint had left never ran out. They are now
+  dropped when the restart concludes, on either outcome. With consent
+  freshness on they answered more than the previous pair: during the restart
+  such a check was answered on any path, on a pair whose consent had already
+  run out included, although the 0.19.0 entry says that a pair like that is
+  not used after the restart. The check is now answered only on a previous
+  pair whose consent has not run out on the agent's clock, which the read
+  path judges too, as it does a late consent response. Without consent
+  freshness nothing records the pairs in service, so there the credentials
+  alone answer, as before. Found by a review of 0.19.1.
+
 ## [0.19.1] — 2026-12-08
 
 ### Fixed

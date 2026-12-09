@@ -223,8 +223,21 @@ checks go out on the previous schedule, to the previous pair, under the
 previous session's credentials, until a new pair is nominated for the
 component or consent is lost; a `ConsentLost` during the restart is about
 the previous pair. For the same reason a request from the peer that
-previous session's credentials is answered, and nothing else is done with
-it: it teaches no candidate and triggers no check.
+authenticates with the previous session's credentials is answered, and
+nothing else is done with it: it teaches no candidate and triggers no check.
+With consent freshness on, it is answered only on a pair that is still in
+service: the previous pair of a component the restart has not given a new
+pair, while that pair's consent has not run out. Consent is judged on the
+agent's clock here as everywhere else, so a request read by an adapter that
+was late for its timer is not answered after the deadline either; its
+arrival is what reports the `ConsentLost`. A pair whose consent ran out
+before the restart is not answered during it either. Without
+consent freshness, and for an ICE-lite agent, nothing records which pairs
+are in service, so such a request is answered whatever path it arrives on.
+That lasts as long as the restart does. Once it concludes, with a new pair
+nominated or with `Failed`, the previous session is over: such a request is
+then dropped, and the peer's consent on that pair runs out. Answered for
+longer, it would keep that consent alive on a pair this endpoint has left.
 
 A restart can fail: the new checklist runs out of pairs. Section 12.1 keeps
 the previous selected pair in service only while the restart runs, so its

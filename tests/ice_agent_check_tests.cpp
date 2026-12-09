@@ -1237,6 +1237,352 @@ TEST_CASE("a request signed with the previous session's credentials is answered 
     CHECK(!alice.poll_write().has_value());
 }
 
+namespace {
+// A check from `sender` to this agent under a transaction id never used
+// before, so that nothing can drop it as a repeat of one already answered.
+Bytes fresh_check(const IceCredentials& sender, const IceCredentials& recipient,
+                  const OpenSSLCrypto& crypto) {
+    StunMessage m;
+    m.method = kMethodBinding;
+    m.cls = MsgClass::Request;
+    m.txn_id = random_txn_id(crypto);
+    m.attrs.push_back(Attr{kAttrUsername, TextAttr{recipient.ufrag + ":" + sender.ufrag}});
+    m.attrs.push_back(Attr{kAttrPriority, Priority{100}});
+    m.attrs.push_back(Attr{kAttrIceControlled, IceControlled{7}});
+    Bytes bytes = unwrap(encode(m));
+    REQUIRE(add_message_integrity(bytes, to_span(short_term_key(recipient.pwd)), crypto));
+    REQUIRE(add_fingerprint(bytes, crypto));
+    return bytes;
+}
+
+// A controlling agent, optionally running consent freshness on the pair it
+// is nominated, with the retransmission policy given.
+IceAgentConfig controlling_config(bool consent, RetxPolicy policy) {
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlling;
+    cfg.consent = consent;
+    cfg.retx_policy = policy;
+    return cfg;
+}
+IceAgentConfig controlled_peer(IceAgentConfig alice) {
+    alice.local = {"bob", "bob-password"};
+    alice.remote = {"alice", "alice-password"};
+    alice.role = IceRole::Controlled;
+    return alice;
+}
+
+// Adds the same two candidates on both sides and runs the session: the
+// first one, and the next under the new credentials (the addresses are
+// reused; the credentials are what a restart changes).
+void run_session(Agent& alice, Agent& bob, TransportAddress alice_addr, TransportAddress bob_addr) {
+    (void)alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp)));
+    (void)alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp)));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    (void)bob.handle_write(add_local_candidate(host_candidate(bob_addr, kComponentRtp)));
+    (void)bob.handle_write(add_remote_candidate(host_candidate(alice_addr, kComponentRtp)));
+    REQUIRE(bob.handle_write(start_ice_checks()));
+    pump(alice, bob);
+}
+
+// The README's loop for alice with the peer silent, nothing of hers
+// delivered, until she reports `kind`: the time of the turn that reported
+// it, or nothing if `max_turns` pass without the event.
+std::optional<Agent::time_type> alice_alone_until(Agent& alice, IceAgentEvent::Kind kind,
+                                                  int max_turns = 400) {
+    for (int i = 0; i < max_turns; ++i) {
+        const auto next = alice.poll_timeout();
+        if (!next.has_value()) break;
+        (void)alice.handle_timeout(*next);  // advances the clock itself
+        while (auto ev = alice.poll_event()) {
+            if (ev->kind == kind) return *next;
+        }
+    }
+    return std::nullopt;
+}
+
+const IceCredentials previous_local{"alice", "alice-password"};
+const IceCredentials previous_peer{"bob", "bob-password"};
+const IceCredentials current_local{"alice2", "alice2-password"};
+const IceCredentials current_peer{"bob2", "bob2-password"};
+}  // namespace
+
+// The previous pair is in service only while the restart runs. Once the new
+// checklist has completed, the previous session is over (RFC 8445 §9): a
+// check its credentials still sign is dropped, or the peer would keep its
+// consent on a pair this endpoint has left. Run with consent freshness off
+// and on: with it on, it is the previous pair's own consent that keeps that
+// path in service during the restart.
+TEST_CASE(
+    "a request signed with the previous session's credentials is not answered once the restart "
+    "has succeeded") {
+    for (const bool consent : {false, true}) {
+        const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26268);
+        const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26269);
+        const auto cfg = controlling_config(consent, kDefaultRetxPolicy);
+        Agent alice{cfg};
+        Agent bob{controlled_peer(cfg)};
+        OpenSSLCrypto crypto;
+        run_session(alice, bob, alice_addr, bob_addr);
+        REQUIRE(alice.state() == ChecklistState::Completed);
+        REQUIRE(bob.state() == ChecklistState::Completed);
+        REQUIRE(alice.handle_write(restart_ice(current_local, current_peer)));
+        REQUIRE(bob.handle_write(restart_ice(current_peer, current_local)));
+        run_session(alice, bob, alice_addr, bob_addr);
+        REQUIRE(alice.state() == ChecklistState::Completed);
+        (void)drain_events(alice);
+        while (alice.poll_write()) {
+        }
+
+        // The time pump() stopped at.
+        Agent::time_type now{std::chrono::milliseconds(2000)};
+        alice.set_now(now);
+        REQUIRE(alice.handle_read(IceInboundDatagram{
+            alice_addr, bob_addr, fresh_check(previous_peer, previous_local, crypto)}));
+        CHECK(!alice.poll_write().has_value());
+        // The current session is answered as before.
+        alice.set_now(now);
+        REQUIRE(alice.handle_read(IceInboundDatagram{
+            alice_addr, bob_addr, fresh_check(current_peer, current_local, crypto)}));
+        CHECK(only_response(alice).cls == MsgClass::Success);
+    }
+}
+
+// The other way a restart ends. The new checklist fails, and with it the
+// previous session: its consent is reported lost and its credentials stop
+// answering, as they do when the restart succeeds.
+TEST_CASE(
+    "a request signed with the previous session's credentials is not answered once the restart "
+    "has failed") {
+    for (const bool consent : {false, true}) {
+        const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26268);
+        const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26269);
+        const auto fast = RetxPolicy{
+            .rto = std::chrono::milliseconds(10), .max_retrans = 1, .final_wait_multiplier = 1.0};
+        const auto cfg = controlling_config(consent, fast);
+        Agent alice{cfg};
+        Agent bob{controlled_peer(cfg)};
+        OpenSSLCrypto crypto;
+        run_session(alice, bob, alice_addr, bob_addr);
+        REQUIRE(alice.state() == ChecklistState::Completed);
+        // Alice restarts and the peer does not follow: nothing answers the
+        // new session's checks.
+        REQUIRE(alice.handle_write(restart_ice(current_local, current_peer)));
+        (void)alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp)));
+        (void)alice.handle_write(add_remote_candidate(host_candidate(bob_addr, kComponentRtp)));
+        REQUIRE(alice.handle_write(start_ice_checks()));
+
+        // The time pump() stopped at. While the restart runs, the previous
+        // session's check is answered.
+        Agent::time_type now{std::chrono::milliseconds(2000)};
+        alice.set_now(now);
+        REQUIRE(alice.handle_read(IceInboundDatagram{
+            alice_addr, bob_addr, fresh_check(previous_peer, previous_local, crypto)}));
+        CHECK(only_response(alice).cls == MsgClass::Success);
+
+        // The README's loop until the agent reports Failed: a timeout
+        // advances the clock itself, and the clock is set before a read.
+        bool failed = false;
+        for (int i = 0; i < 20000 && !failed; ++i) {
+            const auto next = alice.poll_timeout();
+            REQUIRE(next.has_value());
+            now = *next;
+            (void)alice.handle_timeout(now);
+            bob.set_now(now);
+            route(alice, bob);
+            (void)bob.handle_timeout(now);
+            alice.set_now(now);
+            route(bob, alice);
+            while (auto ev = alice.poll_event()) {
+                failed = failed || ev->kind == IceAgentEvent::Kind::Failed;
+            }
+        }
+        REQUIRE(failed);
+        while (alice.poll_write()) {
+        }
+        REQUIRE(alice.handle_read(IceInboundDatagram{
+            alice_addr, bob_addr, fresh_check(previous_peer, previous_local, crypto)}));
+        CHECK(!alice.poll_write().has_value());
+    }
+}
+
+// With consent freshness on, the paths still in service are known: they are
+// the consent targets. A pair whose consent ran out before the restart is
+// not one of them, so a check signed with the previous session's
+// credentials is not answered on it, though the restart has only just
+// begun. The credentials alone used to answer on it.
+TEST_CASE(
+    "a pair whose consent ran out before a restart is not answered with the previous "
+    "session's credentials during it") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26268);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26269);
+    const auto cfg = controlling_config(true, kDefaultRetxPolicy);
+    Agent alice{cfg};
+    Agent bob{controlled_peer(cfg)};
+    OpenSSLCrypto crypto;
+    run_session(alice, bob, alice_addr, bob_addr);
+    REQUIRE(alice.state() == ChecklistState::Completed);
+    // The peer goes silent: the README's loop, nothing of alice's delivered,
+    // until consent on the pair runs out.
+    const auto lost_at = alice_alone_until(alice, IceAgentEvent::Kind::ConsentLost);
+    REQUIRE(lost_at.has_value());
+    alice.set_now(*lost_at);
+    REQUIRE(alice.handle_write(restart_ice(current_local, current_peer)));
+    while (alice.poll_write()) {
+    }
+
+    alice.set_now(*lost_at);
+    REQUIRE(alice.handle_read(IceInboundDatagram{
+        alice_addr, bob_addr, fresh_check(previous_peer, previous_local, crypto)}));
+    CHECK(!alice.poll_write().has_value());
+    // The current session is answered as before.
+    alice.set_now(*lost_at);
+    REQUIRE(alice.handle_read(IceInboundDatagram{
+        alice_addr, bob_addr, fresh_check(current_peer, current_local, crypto)}));
+    CHECK(only_response(alice).cls == MsgClass::Success);
+}
+
+// Consent can run out while the restart is running. From then on that pair
+// is out of service as well: the previous session's check, answered a
+// moment before, is not answered any more.
+TEST_CASE(
+    "consent lost during a restart ends the answering of the previous session's "
+    "credentials") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26268);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26269);
+    const auto cfg = controlling_config(true, kDefaultRetxPolicy);
+    Agent alice{cfg};
+    Agent bob{controlled_peer(cfg)};
+    OpenSSLCrypto crypto;
+    run_session(alice, bob, alice_addr, bob_addr);
+    REQUIRE(alice.state() == ChecklistState::Completed);
+    // The time pump() stopped at. Alice restarts and does not start the new
+    // checklist: the restart runs for as long as this test needs it to.
+    Agent::time_type now{std::chrono::milliseconds(2000)};
+    alice.set_now(now);
+    REQUIRE(alice.handle_write(restart_ice(current_local, current_peer)));
+
+    // While consent on the previous pair holds, its check is answered.
+    alice.set_now(now);
+    REQUIRE(alice.handle_read(IceInboundDatagram{
+        alice_addr, bob_addr, fresh_check(previous_peer, previous_local, crypto)}));
+    CHECK(only_response(alice).cls == MsgClass::Success);
+
+    // The peer is silent from here on: the README's loop, nothing of
+    // alice's delivered, until consent on the previous pair runs out.
+    const auto lost_at = alice_alone_until(alice, IceAgentEvent::Kind::ConsentLost);
+    REQUIRE(lost_at.has_value());
+    while (alice.poll_write()) {
+    }
+    alice.set_now(*lost_at);
+    REQUIRE(alice.handle_read(IceInboundDatagram{
+        alice_addr, bob_addr, fresh_check(previous_peer, previous_local, crypto)}));
+    CHECK(!alice.poll_write().has_value());
+}
+
+// The paths still in service are the previous pairs. A check signed with
+// the previous session's credentials is answered on the previous pair. On
+// another local address, or from another source, it is not a path this
+// endpoint sends on: with consent freshness on it is dropped. Without
+// consent freshness the agent has no record of the paths in service, so the
+// credentials alone are what it goes by, as long as the restart runs.
+TEST_CASE(
+    "during a restart the previous session's credentials are answered on the previous pair "
+    "only") {
+    for (const bool consent : {false, true}) {
+        const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26268);
+        const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26269);
+        const auto other_local = TransportAddress::ipv4({127, 0, 0, 1}, 26270);
+        const auto other_peer = TransportAddress::ipv4({127, 0, 0, 1}, 26271);
+        const auto cfg = controlling_config(consent, kDefaultRetxPolicy);
+        Agent alice{cfg};
+        Agent bob{controlled_peer(cfg)};
+        OpenSSLCrypto crypto;
+        run_session(alice, bob, alice_addr, bob_addr);
+        REQUIRE(alice.state() == ChecklistState::Completed);
+        // The time pump() stopped at. Alice restarts and does not start the
+        // new checklist.
+        Agent::time_type now{std::chrono::milliseconds(2000)};
+        alice.set_now(now);
+        REQUIRE(alice.handle_write(restart_ice(current_local, current_peer)));
+        const auto expect_answered = [&](bool answered) {
+            if (answered) {
+                CHECK(only_response(alice).cls == MsgClass::Success);
+            } else {
+                CHECK(!alice.poll_write().has_value());
+            }
+        };
+
+        // On the previous pair: answered there, signed with the password of
+        // the session the request was signed for.
+        alice.set_now(now);
+        REQUIRE(alice.handle_read(IceInboundDatagram{
+            alice_addr, bob_addr, fresh_check(previous_peer, previous_local, crypto)}));
+        const auto out = alice.poll_write();
+        REQUIRE(out.has_value());
+        CHECK(out->to == bob_addr);
+        CHECK(out->local == alice_addr);
+        const auto signed_before = byoio::stun::verify_message_integrity(
+            to_span(out->bytes), to_span(short_term_key(previous_local.pwd)), crypto);
+        const auto signed_after = byoio::stun::verify_message_integrity(
+            to_span(out->bytes), to_span(short_term_key(current_local.pwd)), crypto);
+        REQUIRE(signed_before);
+        REQUIRE(signed_after);
+        CHECK(signed_before.value());
+        CHECK_FALSE(signed_after.value());
+        CHECK(!alice.poll_write().has_value());
+        // From the previous peer, arriving on another local address.
+        alice.set_now(now);
+        REQUIRE(alice.handle_read(IceInboundDatagram{
+            other_local, bob_addr, fresh_check(previous_peer, previous_local, crypto)}));
+        expect_answered(!consent);
+        // From another source, arriving on the previous local address.
+        alice.set_now(now);
+        REQUIRE(alice.handle_read(IceInboundDatagram{
+            alice_addr, other_peer, fresh_check(previous_peer, previous_local, crypto)}));
+        expect_answered(!consent);
+    }
+}
+
+// Consent is a deadline on the agent's clock, and the read path reaches it
+// as well as the timer: a previous session's check that arrives after the
+// deadline is not answered, though no timer has run. The check's arrival
+// reports the consent lost, as a late consent response would.
+TEST_CASE(
+    "the previous session's credentials are not answered once consent has run out on the "
+    "agent's clock, timer or no timer") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26268);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26269);
+    const auto cfg = controlling_config(true, kDefaultRetxPolicy);
+    Agent alice{cfg};
+    Agent bob{controlled_peer(cfg)};
+    OpenSSLCrypto crypto;
+    run_session(alice, bob, alice_addr, bob_addr);
+    REQUIRE(alice.state() == ChecklistState::Completed);
+    // The time pump() stopped at, so consent was last good no later. Alice
+    // restarts and does not start the new checklist.
+    Agent::time_type now{std::chrono::milliseconds(2000)};
+    alice.set_now(now);
+    REQUIRE(alice.handle_write(restart_ice(current_local, current_peer)));
+
+    // While consent holds, the check is answered.
+    alice.set_now(now);
+    REQUIRE(alice.handle_read(IceInboundDatagram{
+        alice_addr, bob_addr, fresh_check(previous_peer, previous_local, crypto)}));
+    CHECK(only_response(alice).cls == MsgClass::Success);
+    CHECK(!has_kind(drain_events(alice), IceAgentEvent::Kind::ConsentLost));
+
+    // Past the deadline, and no timer has run: an adapter late for its
+    // timer read this request first.
+    now += cfg.consent_timeout + std::chrono::seconds(1);
+    alice.set_now(now);
+    REQUIRE(alice.handle_read(IceInboundDatagram{
+        alice_addr, bob_addr, fresh_check(previous_peer, previous_local, crypto)}));
+    CHECK(!alice.poll_write().has_value());
+    CHECK(has_kind(drain_events(alice), IceAgentEvent::Kind::ConsentLost));
+}
+
 // RFC 8445 §7.3.1.3: a peer-reflexive remote candidate's "priority is the
 // value of the PRIORITY attribute in the Binding request". A request without
 // one, from a source that is not a remote candidate, used to teach a

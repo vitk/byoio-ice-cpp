@@ -180,20 +180,37 @@ inline Candidate IceAgent<CP>::synthetic_local(const TransportAddress& addr) {
 // on it. The peer signs those checks with the credentials of the session it
 // is still sending on. One that authenticates as such gets a success
 // response, signed with that session's password, and nothing else: it
-// teaches no candidate, triggers no check and nominates nothing. The
-// credentials tried are those of the session before the last restart, then
-// those of every pair consent is still checked on.
+// teaches no candidate, triggers no check and nominates nothing.
+//
+// Only a path still in service gets that. With consent freshness on, the
+// consent targets are those paths: the request is answered if it arrived on
+// a target's pair (its local base and its remote address) and the pair's
+// consent has not run out on the agent's clock. RFC 7675 §5.1: "After
+// consent is lost, the same ICE credentials MUST NOT be used on the affected
+// 5-tuple again." A pair whose consent ran out before or during the restart
+// is therefore not answered, and neither is a pair a new nomination has
+// replaced; a request from anywhere else is dropped. Without consent
+// freshness, and for an ICE-lite agent, nothing records which pairs are in
+// service, so the credentials of the session before the last restart answer
+// on any path, until the restart concludes (retire_previous_session()).
 template <class CP>
 inline void IceAgent<CP>::answer_previous_session(const IceInboundDatagram& dg) {
-    std::vector<std::pair<const IceCredentials*, const IceCredentials*>> sessions;
-    if (prev_local_ && prev_remote_) sessions.emplace_back(&*prev_local_, &*prev_remote_);
-    for (const auto& [component, target] : consent_target_) {
-        if (consent_lost_reported_.count(component) != 0) continue;
-        sessions.emplace_back(&target.local, &target.peer);
+    if (prev_local_ && prev_remote_) {
+        if (auto previous =
+                parse_inbound_check(to_span(dg.data), *prev_local_, prev_remote_->ufrag, crypto_)) {
+            send_success_response(dg, previous.value().txn_id, prev_local_->pwd);
+        }
+        return;
     }
-    for (const auto& [local, peer] : sessions) {
-        if (auto previous = parse_inbound_check(to_span(dg.data), *local, peer->ufrag, crypto_)) {
-            send_success_response(dg, previous.value().txn_id, local->pwd);
+    for (const auto& [component, target] : consent_target_) {
+        if (target.local_base != dg.local || target.remote != dg.from) continue;
+        // The one judge of expiry: a pair whose consent ran out on the
+        // agent's clock is not answered, whether or not a timer has reported
+        // that yet. This reports it.
+        if (consent_expired(component, agent_now_)) continue;
+        if (auto previous =
+                parse_inbound_check(to_span(dg.data), target.local, target.peer.ufrag, crypto_)) {
+            send_success_response(dg, previous.value().txn_id, target.local.pwd);
             return;
         }
     }

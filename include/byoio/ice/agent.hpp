@@ -653,9 +653,15 @@ private:
     // RFC 8445 §9 lets data keep flowing on the previous selected pair while
     // a restart runs, and RFC 7675 §5.1 has the peer's consent freshness
     // continue on it. A request that is not this session's is answered if it
-    // authenticates as the previous session's, and nothing else is done with
-    // it.
+    // belongs to a path still in service, and nothing else is done with it.
+    // With consent freshness on, it arrived on a previous pair whose consent
+    // has not run out on the agent's clock; without it, it authenticates as
+    // the previous session's.
     void answer_previous_session(const IceInboundDatagram& dg);
+
+    // Ends the answering of the previous session's checks when a restart
+    // concludes, with Completed or with Failed.
+    void retire_previous_session();
 
     void drain_consent_transaction(std::uint16_t component);
 
@@ -739,8 +745,11 @@ private:
     std::unordered_map<std::uint16_t, TimePoint> consent_last_ok_;  // last valid consent response
     std::unordered_set<std::uint16_t> consent_lost_reported_;       // latch: ConsentLost emitted
     std::uint64_t consent_prng_ = 1;
-    // The session before the last restart(): its credentials still answer to
-    // a request the peer signs with them while the restart runs.
+    // The session before the last restart(), kept only by an agent without
+    // consent freshness, an ICE-lite agent included: its credentials answer
+    // a request the peer signs with them while the restart runs, on any
+    // path, and are dropped when it concludes (retire_previous_session()).
+    // An agent with consent freshness on answers by consent target instead.
     std::optional<IceCredentials> prev_local_, prev_remote_;
     std::deque<IceOutboundDatagram> outbound_;
     std::deque<IceAgentEvent> events_;

@@ -321,6 +321,21 @@ inline void IceAgent<CP>::on_nominated(std::uint16_t component, std::size_t idx,
     }
 }
 
+// RFC 8445 §9 has an ICE restart flush all previous states of the data
+// streams, the roles excepted, and keep the previous data path in service
+// only while the restart runs; RFC 7675 §5.1 asks for consent freshness on
+// the previous pair for exactly that time. The credentials of the session
+// before the restart answered the peer's checks until here. Kept past it,
+// they answered for good: the peer's consent on a pair this endpoint has
+// left never ran out, and it went on sending there. This is for an agent
+// without consent freshness, an ICE-lite agent included; one with it answers
+// by consent target, which a new nomination replaces and a failure clears.
+template <class CP>
+inline void IceAgent<CP>::retire_previous_session() {
+    prev_local_.reset();
+    prev_remote_.reset();
+}
+
 template <class CP>
 inline void IceAgent<CP>::maybe_conclude() {
     if (concluded_) return;
@@ -333,6 +348,9 @@ inline void IceAgent<CP>::maybe_conclude() {
     const auto st = checklist_.state(cfg_.components);
     if (st == ChecklistState::Completed) {
         concluded_ = true;
+        // The restart has succeeded: the new pair is nominated, and the
+        // previous session is over.
+        retire_previous_session();
         events_.push_back(IceAgentEvent{IceAgentEvent::Kind::Completed, 0, {}, {}});
         return;
     }
@@ -381,6 +399,9 @@ inline void IceAgent<CP>::maybe_conclude() {
         consent_target_.clear();
         consent_last_ok_.clear();
         consent_next_send_.clear();
+        // The restart has failed: the previous session is over with its
+        // consent.
+        retire_previous_session();
         events_.push_back(IceAgentEvent{IceAgentEvent::Kind::Failed, 0, {}, {}});
     }
 }

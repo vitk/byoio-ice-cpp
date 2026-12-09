@@ -359,10 +359,16 @@ inline result<void, Error> IceAgent<CP>::restart(IceCredentials new_local,
     // the restart runs, and RFC 7675 §5.1 has an endpoint that does so
     // "continue to perform consent freshness on that candidate pair". The
     // peer does the same, with the credentials it still holds, so those are
-    // what its checks are answered with. Each target already holds the
-    // credentials of the session its pair was nominated under.
-    prev_local_ = cfg_.local;
-    prev_remote_ = cfg_.remote;
+    // what its checks are answered with (answer_previous_session()). Each
+    // target already holds the credentials of the session its pair was
+    // nominated under, and with consent freshness on they are all the
+    // answering goes by. Without it, and for an ICE-lite agent, nothing
+    // records which pairs are still in service, so the credentials of the
+    // session are what answer, on any path, until the restart concludes.
+    if (!(cfg_.consent && !cfg_.lite)) {
+        prev_local_ = cfg_.local;
+        prev_remote_ = cfg_.remote;
+    }
     cfg_.local = std::move(new_local);
     cfg_.remote = std::move(new_remote);
     checklist_ = Checklist{};
