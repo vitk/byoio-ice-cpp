@@ -34,6 +34,7 @@ TEST_CASE("repeat USE-CANDIDATE does not keep consent alive") {
     cfg.consent = true;
     cfg.consent_period = std::chrono::seconds(2);
     cfg.consent_timeout = std::chrono::seconds(10);
+    cfg.accelerated_clock = true;
     Agent alice{cfg};
     OpenSSLCrypto crypto;
     REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));

@@ -32,7 +32,24 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Changed (breaking while 0.x)
+
+- **`Start()` refuses consent timers that RFC 7675 §5.1 rules out.**
+  `consent_period` and `consent_timeout` were not validated. With consent
+  freshness on, a period of zero scheduled every consent check for the
+  present time: an adapter whose clock advances only on its timeouts never
+  reached the consent deadline, and a request went out on every turn. A
+  period under 5s sent checks less than 4s apart, which §5.1 forbids, and a
+  period or timeout near the clock's largest value overflowed. An agent
+  with consent freshness on that is not ICE-lite is now refused at
+  `Start()`, with an `Invalid` error, for a period or a timeout that is not
+  positive or longer than half the clock's range, and, unless the new
+  `accelerated_clock` field of `IceAgentConfig` is set, for a period under
+  5s or a timeout over 30s. **A configuration that shortened the timers no
+  longer starts**: one that runs on a clock a test or a simulation advances
+  by hand sets `accelerated_clock = true`. A jittered interval is never
+  shorter than one tick of the clock. Found by a review of 0.19.1; in every
+  earlier release.
 
 ## [0.19.2] — 2026-12-09
 

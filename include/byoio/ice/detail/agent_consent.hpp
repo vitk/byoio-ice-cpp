@@ -12,6 +12,52 @@ namespace byoio::ice {
 
 // ---- Consent freshness (RFC 7675) ----
 
+// RFC 7675 §5.1 says an implementation "MUST NOT set the period between
+// checks to less than 4 seconds", and each interval is 0.8 to 1.2 times the
+// basic period, so the period keeps that rule from 5 seconds up. The same
+// section has consent expire "after 30 seconds". Both are numbers of a clock
+// that runs as a wall clock does: IceAgentConfig::accelerated_clock says
+// this one does not, and the two are not asked. What is asked of every
+// agent: a timer that is positive, since a period of zero schedules every
+// check for the present time and a clock that moves only on its timeouts
+// then never reaches the deadline; and a timer the clock can count, since
+// both are added to a time of day, which one past half the clock's range
+// would overflow.
+template <class CP>
+inline result<void, Error> IceAgent<CP>::check_consent_timers() const {
+    if (cfg_.consent_period <= Duration::zero()) {
+        return Error{ErrorCategory::Invalid, 0,
+                     "consent_period must be positive: a zero period schedules every consent "
+                     "check for the present time"};
+    }
+    if (cfg_.consent_timeout <= Duration::zero()) {
+        return Error{ErrorCategory::Invalid, 0, "consent_timeout must be positive"};
+    }
+    const Duration longest = Duration::max() / 2;
+    if (cfg_.consent_period > longest) {
+        return Error{ErrorCategory::Invalid, 0,
+                     "consent_period is longer than half the clock's range"};
+    }
+    if (cfg_.consent_timeout > longest) {
+        return Error{ErrorCategory::Invalid, 0,
+                     "consent_timeout is longer than half the clock's range"};
+    }
+    if (!cfg_.accelerated_clock) {
+        if (cfg_.consent_period < std::chrono::seconds(5)) {
+            return Error{ErrorCategory::Invalid, 0,
+                         "consent_period must be at least 5s, so that no two consent checks "
+                         "come less than 4s apart; set accelerated_clock for a clock that is "
+                         "advanced by hand"};
+        }
+        if (cfg_.consent_timeout > std::chrono::seconds(30)) {
+            return Error{ErrorCategory::Invalid, 0,
+                         "consent_timeout must be at most 30s; set accelerated_clock for a clock "
+                         "that is advanced by hand"};
+        }
+    }
+    return {};
+}
+
 template <class CP>
 inline void IceAgent<CP>::run_consent(TimePoint now_time) {
     for (auto it = consent_checks_.begin(); it != consent_checks_.end();) {
@@ -154,7 +200,11 @@ inline Duration IceAgent<CP>::next_consent_interval() {
     consent_prng_ ^= consent_prng_ << 17;
     const double frac = static_cast<double>(consent_prng_ % 1000) / 1000.0;  // [0, 1)
     const double factor = 0.8 + frac * 0.4;                                  // [0.8, 1.2)
-    return std::chrono::duration_cast<Duration>(cfg_.consent_period * factor);
+    // Never shorter than one tick of the clock: with a period of a few ticks
+    // the product would truncate to nothing now and then, and schedule the
+    // next check for the present time.
+    return std::max(std::chrono::duration_cast<Duration>(cfg_.consent_period * factor),
+                    Duration{1});
 }
 
 }  // namespace byoio::ice

@@ -833,6 +833,7 @@ TEST_SUITE("ICE over SimNetwork: full NAT-traversal scenario matrix (M12d)") {
             alice_cfg.consent = consent;
             alice_cfg.consent_period = std::chrono::milliseconds(300);
             alice_cfg.consent_timeout = std::chrono::seconds(5);
+            alice_cfg.accelerated_clock = true;  // a second of binding time is a long time here
 
             Peer alice{net, lan, gcfg, alice_cfg};
             Peer bob{net, pub, gcfg, controlled_cfg()};

@@ -208,6 +208,17 @@ cryptographic RNG -- §5.1's jitter goal is spreading load across many
 sessions, not security, so determinism (and reproducible tests) was chosen
 over unpredictability.
 
+`Start()` refuses a configuration the consent timers cannot be run with:
+always a `consent_period` or `consent_timeout` that is not positive (a
+period of zero would schedule every check for the present time), or longer
+than half the clock's range; and unless `accelerated_clock` is set, a period
+under 5s, which with the jitter would send checks less than 4s apart, or a
+timeout over 30s, the two numbers of §5.1. `accelerated_clock` is for an
+agent whose clock a test or a simulation advances by hand: it lets the two
+timers be shortened, and nothing more. A jittered interval is never shorter
+than one tick of the clock. An ICE-lite agent, and one with consent
+freshness off, is not asked.
+
 ### ICE restart (RFC 8445 §9)
 
 `restart_ice(new_local, new_remote)` resets the checklist and the candidate

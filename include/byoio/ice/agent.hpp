@@ -97,14 +97,28 @@ struct IceAgentConfig {
     // nominated pair once ICE concludes. Ignored when `lite` is set (a
     // lite agent never generates consent checks, only answers them).
     bool consent = false;
-    Duration consent_period{std::chrono::seconds(5)};    // RFC 7675 §5.1 default; jittered ±20%
-    Duration consent_timeout{std::chrono::seconds(30)};  // RFC 7675 §5.1 consent expiry
-    std::size_t max_candidate_pairs = 100;               // per agent; zero is normalized to one
+    // The basic period between two consent checks. Each interval is drawn
+    // from 0.8 to 1.2 times it (§5.1), so the default, which is the one §5.1
+    // asks for, spaces the checks 4 to 6 seconds apart.
+    Duration consent_period{std::chrono::seconds(5)};
+    // Consent runs out this long after the last valid response (§5.1: after
+    // 30 seconds).
+    Duration consent_timeout{std::chrono::seconds(30)};
+    std::size_t max_candidate_pairs = 100;  // per agent; zero is normalized to one
     // Upper bound on candidates stored per side (local and remote
     // independently). Unset defaults to max(256, max_candidate_pairs); an
     // explicit zero is normalized to one. Bounds memory and per-packet
     // lookups against large signaling or peer-reflexive floods.
     std::optional<std::size_t> max_candidates{};
+    // For an agent whose clock runs faster than a wall clock, as in a test
+    // or a simulation that advances time by hand. RFC 7675 §5.1 has no two
+    // consent checks come less than 4 seconds apart and consent expire after
+    // 30 seconds, so Start refuses a period under 5 seconds, which with the
+    // jitter would send them closer, or a timeout over 30 seconds. With this
+    // set the two timers may be shortened. Either way they must be positive
+    // and no longer than half the clock's range, and neither is looked at
+    // unless `consent` is set and `lite` is not.
+    bool accelerated_clock = false;
 };
 
 // Application commands. Non-trickle usage: add every local and remote
@@ -630,6 +644,11 @@ private:
     void maybe_conclude();
 
     // ---- Consent freshness (RFC 7675) ----
+
+    // Whether the consent timers can be run with. Start asks it of an agent
+    // that will send consent checks, before it touches anything; see
+    // IceAgentConfig::accelerated_clock.
+    [[nodiscard]] result<void, Error> check_consent_timers() const;
 
     // Drives every nominated component's consent schedule: judge expiry
     // first, then send a check when one is due.

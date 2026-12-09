@@ -605,6 +605,7 @@ TEST_CASE("pre-Start end-of-candidates does not latch failure or disable consent
     cfg.trickle = true;
     cfg.consent = true;
     cfg.consent_period = std::chrono::milliseconds(200);
+    cfg.accelerated_clock = true;
     cfg.retx_policy = RetxPolicy{.rto = std::chrono::milliseconds(50)};
     Agent alice{cfg};
     OpenSSLCrypto crypto;

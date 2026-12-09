@@ -177,6 +177,15 @@ inline result<void, Error> IceAgent<CP>::start() {
         // pair. Restart under fresh credentials is restart()'s job.
         return Error{ErrorCategory::Invalid, 0, "ICE checks already started"};
     }
+    // Consent checks begin with Start, and a restart starts again, so this
+    // is where the timers they run on are asked for, and before anything is
+    // touched: a refused configuration leaves the agent as it was. An
+    // ICE-lite agent sends no consent checks, so it is not asked.
+    if (cfg_.consent && !cfg_.lite) {
+        if (auto checked = check_consent_timers(); !checked) {
+            return checked;
+        }
+    }
     // A USE-CANDIDATE accepted before Start() must survive the rebuild:
     // snapshot the affected pairs by identity (local base + remote
     // address + component -- the checklist's own redundancy key: two

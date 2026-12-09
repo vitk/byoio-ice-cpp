@@ -396,8 +396,9 @@ struct ConsentPair {
         return TransportAddress::ipv4({127, 0, 0, 1}, port);
     }
     // A probe every 100 ms, and consent expires 300 ms after its last valid
-    // response. With `two_components` each agent also has an RTCP component,
-    // on the next pair of ports: 26262 on alice, 26263 on bob.
+    // response: on an accelerated clock, which Start asks the flag for. With
+    // `two_components` each agent also has an RTCP component, on the next
+    // pair of ports: 26262 on alice, 26263 on bob.
     explicit ConsentPair(bool two_components = false)
         : alice_cfg{[two_components] {
               IceAgentConfig cfg;
@@ -408,6 +409,7 @@ struct ConsentPair {
               cfg.consent = true;
               cfg.consent_period = std::chrono::milliseconds(100);
               cfg.consent_timeout = std::chrono::milliseconds(300);
+              cfg.accelerated_clock = true;
               if (two_components) cfg.components = {kComponentRtp, kComponentRtcp};
               return cfg;
           }()},
@@ -431,7 +433,7 @@ struct ConsentPair {
             (void)alice.handle_write(
                 add_remote_candidate(host_candidate(address(26263), kComponentRtcp)));
         }
-        (void)alice.handle_write(start_ice_checks());
+        REQUIRE(alice.handle_write(start_ice_checks()));
         (void)bob.handle_write(add_local_candidate(host_candidate(address(26261), kComponentRtp)));
         (void)bob.handle_write(add_remote_candidate(host_candidate(address(26260), kComponentRtp)));
         if (two_components) {
@@ -596,6 +598,7 @@ TEST_SUITE("IceAgent consent freshness (RFC 7675)") {
         alice_cfg.consent = true;
         alice_cfg.consent_period = std::chrono::milliseconds(100);
         alice_cfg.consent_timeout = std::chrono::milliseconds(300);
+        alice_cfg.accelerated_clock = true;
         Agent alice{alice_cfg};
 
         IceAgentConfig bob_cfg;
@@ -1188,6 +1191,303 @@ TEST_SUITE("IceAgent consent freshness (RFC 7675)") {
     }
 }
 
+namespace {
+
+// Consent freshness on, as a consumer writes it, and nothing else: the
+// timers are the defaults unless a case sets them.
+IceAgentConfig consent_config() {
+    IceAgentConfig cfg;
+    cfg.local = {"aufrag", "apwd"};
+    cfg.remote = {"bufrag", "bpwd"};
+    cfg.role = IceRole::Controlling;
+    cfg.tiebreaker = 100;
+    cfg.consent = true;
+    return cfg;
+}
+
+IceAgentConfig full_peer() {
+    IceAgentConfig cfg;
+    cfg.local = {"bufrag", "bpwd"};
+    cfg.remote = {"aufrag", "apwd"};
+    cfg.role = IceRole::Controlled;
+    cfg.tiebreaker = 50;
+    return cfg;
+}
+
+const TransportAddress timers_alice = TransportAddress::ipv4({127, 0, 0, 1}, 20050);
+const TransportAddress timers_bob = TransportAddress::ipv4({127, 0, 0, 1}, 20051);
+
+// Both sides started with one host candidate each, on a fixed step, until
+// they complete. Returns whether they did.
+bool complete(Agent& alice, Agent& bob) {
+    REQUIRE(alice.handle_write(add_local_candidate(host_candidate(timers_alice, kComponentRtp))));
+    REQUIRE(alice.handle_write(add_remote_candidate(host_candidate(timers_bob, kComponentRtp))));
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    REQUIRE(bob.handle_write(add_local_candidate(host_candidate(timers_bob, kComponentRtp))));
+    REQUIRE(bob.handle_write(add_remote_candidate(host_candidate(timers_alice, kComponentRtp))));
+    REQUIRE(bob.handle_write(start_ice_checks()));
+    pump(alice, bob);
+    (void)drain_events(alice);
+    (void)drain_events(bob);
+    return alice.state() == ChecklistState::Completed && bob.state() == ChecklistState::Completed;
+}
+
+// Whether alice writes anything when its clock is driven, a second at a
+// time, through `seconds` of handle_timeout() calls after `from`.
+bool writes_in(Agent& alice, Agent::time_type from, int seconds) {
+    bool wrote = false;
+    for (int i = 1; i <= seconds; ++i) {
+        const auto at = from + std::chrono::seconds(i);
+        alice.set_now(at);
+        (void)alice.handle_timeout(at);
+        while (alice.poll_write()) wrote = true;
+    }
+    return wrote;
+}
+
+}  // namespace
+
+// RFC 7675 §5.1: "Implementations MUST NOT set the period between checks to
+// less than 4 seconds", which the jitter of 0.8 to 1.2 times the basic
+// period keeps true of a period of 5 seconds or more, and "Consent expires
+// after 30 seconds." Start asks for both, before it touches anything, of an
+// agent that will send consent checks. IceAgentConfig::accelerated_clock, for
+// a clock a test or a simulation advances by hand, lets the two timers be
+// shortened. What no agent is let: a timer that is not positive, or one
+// longer than half the clock's range.
+TEST_SUITE("IceAgent consent timers at Start (RFC 7675 §5.1)") {
+    // The configuration a consumer writes: consent on, and nothing else.
+    TEST_CASE(
+        "the default consent timers are accepted, and the checks go out four to six "
+        "seconds apart") {
+        IceAgentConfig cfg;
+        cfg.local = {"aufrag", "apwd"};
+        cfg.remote = {"bufrag", "bpwd"};
+        cfg.role = IceRole::Controlling;
+        cfg.tiebreaker = 100;
+        cfg.consent = true;
+        REQUIRE(cfg.consent_period == std::chrono::seconds(5));
+        REQUIRE(cfg.consent_timeout == std::chrono::seconds(30));
+        REQUIRE(!cfg.accelerated_clock);
+        Agent alice{cfg};
+        Agent bob{full_peer()};
+        REQUIRE(complete(alice, bob));
+
+        // The README's loop, the peer answering: one consent check on every
+        // wake-up, and no two less than 4 or as much as 6 seconds apart.
+        std::optional<Agent::time_type> previous;
+        int checks = 0;
+        for (int turn = 0; turn < 12; ++turn) {
+            const auto next = alice.poll_timeout();
+            REQUIRE(next.has_value());
+            (void)alice.handle_timeout(*next);  // advances the clock itself
+            while (auto out = alice.poll_write()) {
+                const auto decoded = byoio::stun::decode(to_span(out->bytes));
+                REQUIRE(decoded);
+                CHECK(decoded.value().cls == byoio::stun::MsgClass::Request);
+                if (previous) {
+                    const auto gap = *next - *previous;
+                    CHECK(gap >= std::chrono::seconds(4));
+                    CHECK(gap < std::chrono::seconds(6));
+                }
+                previous = *next;
+                ++checks;
+                bob.set_now(*next);
+                (void)bob.handle_read(IceInboundDatagram{out->to, out->local, out->bytes});
+            }
+            bob.set_now(*next);
+            (void)bob.handle_timeout(*next);
+            alice.set_now(*next);
+            route(bob, alice);
+        }
+        CHECK(checks == 12);
+        CHECK(!has_kind(drain_events(alice), IceAgentEvent::Kind::ConsentLost));
+    }
+
+    // A zero period is what a review of 0.19.1 found: every consent check is
+    // scheduled for the present time, so an adapter whose clock advances only
+    // on its timeouts never reaches the consent deadline.
+    TEST_CASE(
+        "Start refuses a consent timer that is not positive, on an accelerated clock too, "
+        "and leaves the agent as it was") {
+        for (const bool accelerated : {false, true}) {
+            for (const bool the_period : {true, false}) {
+                for (const Duration bad :
+                     {Duration::zero(), Duration{-1}, Duration{-std::chrono::seconds(1)}}) {
+                    IceAgentConfig cfg = consent_config();
+                    cfg.accelerated_clock = accelerated;
+                    Duration& timer = the_period ? cfg.consent_period : cfg.consent_timeout;
+                    timer = bad;
+                    const char* name = the_period ? "consent_period" : "consent_timeout";
+                    Agent alice{cfg};
+                    REQUIRE(alice.handle_write(
+                        add_local_candidate(host_candidate(timers_alice, kComponentRtp))));
+                    const auto before = alice.state();
+                    const auto started = alice.handle_write(start_ice_checks());
+                    REQUIRE(!started);
+                    CHECK(started.error().category == ErrorCategory::Invalid);
+                    CHECK(started.error().message.value_or("").find(name) != std::string::npos);
+                    // As it was: nothing started, nothing to wait for or to send, and Start is
+                    // refused again the same way, not as one already made.
+                    CHECK(alice.state() == before);
+                    CHECK(!alice.poll_timeout().has_value());
+                    CHECK(!alice.poll_write().has_value());
+                    const auto again = alice.handle_write(start_ice_checks());
+                    REQUIRE(!again);
+                    CHECK(again.error().message == started.error().message);
+                }
+            }
+        }
+    }
+
+    TEST_CASE("Start refuses a consent period under five seconds unless the clock is accelerated") {
+        for (const Duration period : {Duration{1}, Duration{std::chrono::milliseconds(4999)},
+                                      Duration{std::chrono::seconds(4)}}) {
+            INFO("period " << period.count() << "ns");
+            IceAgentConfig cfg = consent_config();
+            cfg.consent_period = period;
+            Agent alice{cfg};
+            const auto started = alice.handle_write(start_ice_checks());
+            REQUIRE(!started);
+            CHECK(started.error().category == ErrorCategory::Invalid);
+            CHECK(started.error().message.value_or("").find("consent_period must be at least 5s") !=
+                  std::string::npos);
+
+            // The same timers with the flag set: Start is let.
+            cfg.accelerated_clock = true;
+            Agent fast{cfg};
+            REQUIRE(fast.handle_write(start_ice_checks()));
+        }
+    }
+
+    TEST_CASE(
+        "Start refuses a consent timeout over thirty seconds unless the clock is accelerated") {
+        for (const Duration timeout :
+             {Duration{std::chrono::seconds(30)} + Duration{1}, Duration{std::chrono::seconds(31)},
+              Duration{std::chrono::minutes(5)}}) {
+            INFO("timeout " << timeout.count() << "ns");
+            IceAgentConfig cfg = consent_config();
+            cfg.consent_timeout = timeout;
+            Agent alice{cfg};
+            const auto started = alice.handle_write(start_ice_checks());
+            REQUIRE(!started);
+            CHECK(started.error().category == ErrorCategory::Invalid);
+            CHECK(started.error().message.value_or("").find(
+                      "consent_timeout must be at most 30s") != std::string::npos);
+
+            cfg.accelerated_clock = true;
+            Agent fast{cfg};
+            REQUIRE(fast.handle_write(start_ice_checks()));
+        }
+    }
+
+    // Both timers are added to a time of day: the jittered interval to the
+    // present time, the timeout to the last valid response. One past half the
+    // clock's range overflows that, which is undefined behaviour whatever the
+    // clock is.
+    TEST_CASE(
+        "Start refuses a consent timer longer than half the clock's range, on an accelerated "
+        "clock too") {
+        const Duration longest = Duration::max() / 2;
+        for (const bool accelerated : {false, true}) {
+            for (const bool the_period : {true, false}) {
+                IceAgentConfig cfg = consent_config();
+                cfg.accelerated_clock = accelerated;
+                Duration& timer = the_period ? cfg.consent_period : cfg.consent_timeout;
+                timer = longest + Duration{1};
+                const char* name = the_period ? "consent_period" : "consent_timeout";
+                Agent alice{cfg};
+                const auto started = alice.handle_write(start_ice_checks());
+                REQUIRE(!started);
+                CHECK(started.error().message.value_or("").find(name) != std::string::npos);
+                CHECK(started.error().message.value_or("").find(
+                          "longer than half the clock's range") != std::string::npos);
+            }
+            // The boundary itself is let: a period there on either clock...
+            IceAgentConfig cfg = consent_config();
+            cfg.accelerated_clock = accelerated;
+            cfg.consent_period = longest;
+            Agent alice{cfg};
+            REQUIRE(alice.handle_write(start_ice_checks()));
+        }
+        // ... and a timeout there on an accelerated clock only, since it is over thirty seconds.
+        IceAgentConfig cfg = consent_config();
+        cfg.consent_timeout = longest;
+        Agent alice{cfg};
+        REQUIRE(!alice.handle_write(start_ice_checks()));
+        cfg.accelerated_clock = true;
+        Agent fast{cfg};
+        REQUIRE(fast.handle_write(start_ice_checks()));
+    }
+
+    // An ICE-lite agent never sends a consent check, and with consent
+    // freshness off there are none to time: the timers are never read, so
+    // they are not asked for. Both still complete, and send nothing after.
+    TEST_CASE(
+        "an ICE-lite agent, or one with consent freshness off, is not asked for consent "
+        "timers") {
+        for (const bool lite : {true, false}) {
+            IceAgentConfig cfg = consent_config();
+            if (lite) {
+                cfg.lite = true;  // forced Controlled: the peer below nominates
+            } else {
+                cfg.consent = false;
+            }
+            cfg.consent_period = Duration::zero();
+            cfg.consent_timeout = Duration{-1};
+            Agent alice{cfg};
+            IceAgentConfig peer = full_peer();
+            peer.role = IceRole::Controlling;
+            peer.tiebreaker = 60;
+            peer.lite = false;
+            Agent bob{peer};
+            REQUIRE(complete(alice, bob));
+            CHECK(!writes_in(alice, Agent::time_type{}, 120));
+        }
+    }
+
+    // The jittered interval is a product truncated to the clock's ticks. With
+    // a period of one tick, half the intervals would come out as nothing, and
+    // the next check would be scheduled for the present time again.
+    TEST_CASE(
+        "on an accelerated clock a one-tick period never schedules a check for the present "
+        "time") {
+        IceAgentConfig cfg = consent_config();
+        cfg.consent_period = Duration{1};
+        cfg.consent_timeout = std::chrono::milliseconds(300);
+        cfg.accelerated_clock = true;
+        Agent alice{cfg};
+        Agent bob{full_peer()};
+        REQUIRE(complete(alice, bob));
+
+        // The README's loop, the peer answering: every wake-up is later than
+        // the one before, and each one sends a check.
+        std::optional<Agent::time_type> previous;
+        int checks = 0;
+        for (int turn = 0; turn < 400; ++turn) {
+            const auto next = alice.poll_timeout();
+            REQUIRE(next.has_value());
+            if (previous) CHECK(*next > *previous);
+            previous = *next;
+            (void)alice.handle_timeout(*next);  // advances the clock itself
+            while (auto out = alice.poll_write()) {
+                const auto decoded = byoio::stun::decode(to_span(out->bytes));
+                REQUIRE(decoded);
+                CHECK(decoded.value().cls == byoio::stun::MsgClass::Request);
+                ++checks;
+                bob.set_now(*next);
+                (void)bob.handle_read(IceInboundDatagram{out->to, out->local, out->bytes});
+            }
+            bob.set_now(*next);
+            (void)bob.handle_timeout(*next);
+            alice.set_now(*next);
+            route(bob, alice);
+        }
+        CHECK(checks == 400);
+        CHECK(!has_kind(drain_events(alice), IceAgentEvent::Kind::ConsentLost));
+    }
+}
+
 TEST_SUITE("IceAgent ICE restart (RFC 8445 §9)") {
     TEST_CASE("restart_ice resets state and a fresh generation converges under new credentials") {
         const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 20060);
@@ -1280,6 +1580,7 @@ TEST_SUITE("IceAgent ICE restart (RFC 8445 §9)") {
         alice_cfg.role = IceRole::Controlling;
         alice_cfg.consent = true;
         alice_cfg.consent_period = std::chrono::milliseconds(20);
+        alice_cfg.accelerated_clock = true;
         Agent alice{alice_cfg};
 
         IceAgentConfig bob_cfg;
