@@ -32,6 +32,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.19.2] — 2026-12-09
+
 ### Changed
 
 - **Documentation only: the commit history was rewritten.** On 2026-12-09
@@ -75,7 +79,8 @@ people reading the history -- not a compatibility promise.
   pair whose consent has not run out on the agent's clock, which the read
   path judges too, as it does a late consent response. Without consent
   freshness nothing records the pairs in service, so there the credentials
-  alone answer, as before. Found by a review of 0.19.1.
+  alone answer, as before. Found by a review of 0.19.1. The responder came in
+  with 0.19.0, so both defects are in 0.19.0 and 0.19.1.
 
 ## [0.19.1] — 2026-12-08
 
