@@ -1296,7 +1296,7 @@ std::optional<Agent::time_type> alice_alone_until(Agent& alice, IceAgentEvent::K
         if (!next.has_value()) break;
         (void)alice.handle_timeout(*next);  // advances the clock itself
         while (auto ev = alice.poll_event()) {
-            if (ev->kind == kind) return *next;
+            if (ev->kind == kind) return next;
         }
     }
     return std::nullopt;

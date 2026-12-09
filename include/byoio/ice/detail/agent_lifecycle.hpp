@@ -365,7 +365,7 @@ inline result<void, Error> IceAgent<CP>::restart(IceCredentials new_local,
     // answering goes by. Without it, and for an ICE-lite agent, nothing
     // records which pairs are still in service, so the credentials of the
     // session are what answer, on any path, until the restart concludes.
-    if (!(cfg_.consent && !cfg_.lite)) {
+    if (!cfg_.consent || cfg_.lite) {
         prev_local_ = cfg_.local;
         prev_remote_ = cfg_.remote;
     }

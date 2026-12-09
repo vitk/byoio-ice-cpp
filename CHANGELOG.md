@@ -51,6 +51,11 @@ people reading the history -- not a compatibility promise.
   completes through a TURN relay, and the TURN allocation lifecycle over a
   simulated relay. The READMEs of the examples and of the transport adapter
   say the same about POSIX. No library statement changed.
+- **Documentation only: `.clang-tidy` no longer calls the clang-tidy job
+  non-fatal.** A comment in that file still said tidy was advisory, 'not
+  CI-fatal', from before the CI job began to fail on a finding (0.6.0). The
+  file's settings are unchanged; the README's Testing section already
+  described the job as blocking.
 
 ### Fixed
 

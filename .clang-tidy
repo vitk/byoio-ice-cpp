@@ -1,6 +1,7 @@
 # clang-tidy config for byoio-ice-cpp.  Focused, low-noise rule set for a
 # header-only C++20 sans-IO library.  Run: `clang-tidy -p build include/...`.
-# `WarningsAsErrors` is empty so tidy is advisory, not CI-fatal (see docs).
+# `WarningsAsErrors` is empty, so a local run is advisory; CI passes
+# `--warnings-as-errors=*` and fails the job on a finding (README, Testing).
 Checks: >
   -*,
   bugprone-*,
