@@ -187,8 +187,11 @@ private:
     static void read_offered(const core::Bytes& bytes, std::vector<std::uint16_t>& offered) {
         const std::size_t count = std::to_integer<unsigned>(bytes[27]);
         for (std::size_t i = 0; i < count; ++i) {
-            offered.push_back((std::to_integer<unsigned>(bytes[28 + 2 * i]) << 8) |
-                              std::to_integer<unsigned>(bytes[29 + 2 * i]));
+            // Said in a cast: MSVC's /W4 makes this narrowing a C4244 error, and
+            // the Linux flags (-Wall -Wextra -Wpedantic) say nothing of it.
+            offered.push_back(
+                static_cast<std::uint16_t>((std::to_integer<unsigned>(bytes[28 + 2 * i]) << 8) |
+                                           std::to_integer<unsigned>(bytes[29 + 2 * i])));
         }
     }
     // The STUN Security Features of a nonce issued with `count` password
