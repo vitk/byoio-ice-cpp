@@ -525,10 +525,10 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
         REQUIRE(o.has_value());
         const auto resp = decode_response(to_span(o->bytes));
         CHECK(resp.cls == MsgClass::Success);
-        // RFC 8489 §9.2.4's final paragraph: absent PASSWORD-ALGORITHM(S)
-        // negotiation (not implemented here), every response signs with
-        // MESSAGE-INTEGRITY (SHA1), regardless of which algorithm
-        // authenticated the request.
+        // RFC 8489 §9.2.4's final paragraph: a request that names neither
+        // PASSWORD-ALGORITHMS nor PASSWORD-ALGORITHM is processed as MD5, and
+        // its response is signed with MESSAGE-INTEGRITY, whichever attribute
+        // authenticated it.
         CHECK(has_integrity(resp));
         CHECK(!has_integrity_sha256(resp));
         byoio::crypto::OpenSSLCrypto crypto;
@@ -553,8 +553,9 @@ TEST_SUITE("StunServerAgent: long-term auth / integrity mirroring") {
         const auto resp = decode_response(to_span(o->bytes));
         // Accepted (not 401): proves the server actually verified via SHA256
         // rather than failing on a SHA1 check against a SHA256-keyed policy.
-        // The response's own algorithm is a separate, unnegotiated decision
-        // and is always SHA1 (RFC 8489 §9.2.4's final paragraph).
+        // The response's own attribute follows the request: MESSAGE-INTEGRITY
+        // for one that named no password algorithm (RFC 8489 §9.2.4's last
+        // paragraph).
         CHECK(resp.cls == MsgClass::Success);
         CHECK(has_integrity(resp));
         CHECK(!has_integrity_sha256(resp));
@@ -604,7 +605,10 @@ TEST_CASE("issued nonces fit the RFC 8489 §14.10 length budget and round-trip")
     // §14.10: "The NONCE attribute MUST be fewer than 128 characters."
     // Regression: the hex encoding produced 149.
     CHECK(nonce.size() < 128);
-    CHECK(nonce.starts_with("byoio1:"));
+    // RFC 8489 §9.2: the NONCE starts with the nonce cookie, and the policy
+    // here lists MD5, so the cookie announces password algorithms. (Until
+    // 0.19.2 the token began with "byoio1:" and carried no cookie.)
+    CHECK(nonce.starts_with("obMatJos2gAAA"));
 }
 
 TEST_CASE("long-term server rejects expired, tampered and cross-source nonces") {

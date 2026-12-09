@@ -193,7 +193,7 @@ gitignored comes along) and follows the README's "Install + pkg-config" and
 ctest, install, then a consumer built three ways -- through pkg-config,
 through `find_package`, and through FetchContent pinned to that commit. The
 consumer checks what it computes and exits non-zero when an expectation
-fails. ctest must report all 25 suites passed: "0 tests failed out of 0" is
+fails. ctest must report all 26 suites passed: "0 tests failed out of 0" is
 a run that registered nothing. A compiler warning anywhere fails the run.
 
 The version must also agree wherever it is written: the three sites in the

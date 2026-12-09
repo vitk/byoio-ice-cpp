@@ -151,8 +151,12 @@ this exact lifecycle over real loopback UDP with no external TURN server;
 Configure the authentication realm with
 `TurnServerAgent<> server(&credentials, "service.example")`; the default is
 `example.org`. A request cannot choose another realm. Source-bound nonces expire
-within one hour and are renewed with 438. The legacy MD5 challenge flow is
-supported; full PASSWORD-ALGORITHMS negotiation remains unsupported.
+within one hour and are renewed with 438. Password algorithms are negotiated
+(RFC 8489 §9.2): each challenge lists what the policy can derive keys for as
+PASSWORD-ALGORITHMS, and a request that echoes the list and names
+PASSWORD-ALGORITHM is answered with MESSAGE-INTEGRITY-SHA256; a request naming
+neither attribute is processed as MD5. The policy is `CredentialPolicy` from
+`stun/server.hpp`; the rules are in `stun/auth.hpp`, shared with the STUN server.
 
 Each pending client request retains its own signing key, so a challenge on one
 operation cannot invalidate another operation's response. Repeated authentication

@@ -32,7 +32,7 @@
 #   JOBS                  parallel compile jobs. Default: 4, the CI runner's.
 #
 # Needs cmake >= 3.22, a C++20 compiler, pkg-config and OpenSSL's development
-# headers. The default build registers the 25 test suites and no example:
+# headers. The default build registers the 26 test suites and no example:
 # nothing here needs coturn or libnice, so no test skips and no fixture is
 # started.
 set -uo pipefail
@@ -42,7 +42,7 @@ ROOT=$(cd "$S/../.." && pwd)
 W=${RELCHECK_DIR:-$ROOT/tmp/release-check}   # logs
 O=$W/out                                   # everything a run builds
 BYOIO_REPOSITORY=${BYOIO_REPOSITORY:-$ROOT}
-EXPECT_SUITES=25   # what the default build registers (tests/CMakeLists.txt)
+EXPECT_SUITES=26   # what the default build registers (tests/CMakeLists.txt)
 JOBS=${JOBS:-4}    # parallel compile jobs
 fail=0
 rev=""
@@ -383,20 +383,20 @@ cmd_selftest() {
     rejects "byoioConfigVersion.cmake not installed" "byoioConfigVersion.cmake says ''" installed_problems
 
     step "a ctest summary"
-    accepts "$EXPECT_SUITES suites passed" ctest_problem "$(log ok '100% tests passed, 0 tests failed out of 25')"
+    accepts "$EXPECT_SUITES suites passed" ctest_problem "$(log ok '100% tests passed, 0 tests failed out of 26')"
     # CTest 4.5 and later name no failure when there is none.
     accepts "$EXPECT_SUITES suites passed, as CTest 4.5 words it" ctest_problem \
-        "$(log ok45 '100% tests passed out of 25')"
+        "$(log ok45 '100% tests passed out of 26')"
     rejects "nothing registered" "out of 0" ctest_problem "$(log none '100% tests passed, 0 tests failed out of 0')"
     rejects "nothing registered, as CTest 4.5 words it" "out of 0" ctest_problem \
         "$(log none45 '100% tests passed out of 0')"
-    rejects "one suite fewer" "out of 24" ctest_problem "$(log fewer '100% tests passed, 0 tests failed out of 24')"
-    rejects "one suite fewer, as CTest 4.5 words it" "out of 24" ctest_problem \
-        "$(log fewer45 '100% tests passed out of 24')"
+    rejects "one suite fewer" "out of 25" ctest_problem "$(log fewer '100% tests passed, 0 tests failed out of 25')"
+    rejects "one suite fewer, as CTest 4.5 words it" "out of 25" ctest_problem \
+        "$(log fewer45 '100% tests passed out of 25')"
     rejects "one suite failed" "1 tests failed" ctest_problem \
-        "$(log one '99% tests passed, 1 tests failed out of 25\n\nThe following tests FAILED:\n\t12 - byoio_stun_tests (Failed)')"
+        "$(log one '99% tests passed, 1 tests failed out of 26\n\nThe following tests FAILED:\n\t12 - byoio_stun_tests (Failed)')"
     rejects "a failed test under a full percentage" "1 tests failed" ctest_problem \
-        "$(log contra '100% tests passed, 1 tests failed out of 25')"
+        "$(log contra '100% tests passed, 1 tests failed out of 26')"
     rejects "no summary line" "no summary line" ctest_problem "$t/absent.log"
 
     step "how a rejection is reported"

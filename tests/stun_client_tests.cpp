@@ -347,10 +347,10 @@ TEST_SUITE("StunClientTransaction: SHA256 HMAC uses the MD5-derived key (no nego
         REQUIRE(out2.has_value());
         const auto txn2 = stun_txn_of(to_span(out2->bytes));
 
-        // RFC 8489 §9.2.2: absent PASSWORD-ALGORITHM negotiation, the key is
-        // always the MD5-derived ha1, regardless of which integrity attribute
-        // carries the MAC -- a real server would sign this response exactly
-        // this way (HMAC-SHA256 over the same MD5 ha1 the request used).
+        // RFC 8489 §9.2.2: this challenge lists no password algorithm (its
+        // nonce carries no cookie), so none is named and the key is the
+        // MD5-derived ha1, whichever integrity attribute carries the MAC -- a
+        // real server would sign this response exactly this way.
         byoio::crypto::OpenSSLCrypto crypto;
         auto key = long_term_key_md5("alice", "example.org", "secret", crypto);
         auto resp = make_binding_success(txn2, TransportAddress::ipv4({192, 0, 2, 1}, 32853));

@@ -16,6 +16,7 @@
 #include "byoio/stun/integrity.hpp"
 #include "byoio/stun/message.hpp"
 #include "byoio/turn/attr.hpp"
+#include "byoio/turn/client.hpp"
 #include "byoio/turn/codec.hpp"
 #include "byoio/turn/server.hpp"
 #include "doctest.h"
@@ -321,10 +322,10 @@ TEST_SUITE("TurnServerAgent: SHA1/SHA256 sibling consistency") {
         REQUIRE(out.has_value());
         auto resp = decode_resp(to_span(out->bytes));
         CHECK(resp.cls == MsgClass::Success);
-        // RFC 8489 §9.2.4's final paragraph: absent PASSWORD-ALGORITHM(S)
-        // negotiation (not implemented here), every response signs with
-        // MESSAGE-INTEGRITY (SHA1), regardless of which algorithm
-        // authenticated the request.
+        // RFC 8489 §9.2.4's final paragraph: a request that names neither
+        // PASSWORD-ALGORITHMS nor PASSWORD-ALGORITHM is processed as MD5, and
+        // its response is signed with MESSAGE-INTEGRITY, whichever attribute
+        // authenticated it.
         bool has_sha256 = false, has_sha1 = false;
         for (const auto& ra : resp.attrs) {
             if (ra.type == kAttrMessageIntegritySha256) has_sha256 = true;
@@ -475,5 +476,438 @@ TEST_SUITE("TurnServerAgent: request dispatch and validation edges") {
         h.deliver(client, make_channel_data_msg(0x4100, from_hex("cafebabe")));
         CHECK(find_action(h.actions, ServerAction::Kind::SendToPeer) == nullptr);
         CHECK(!h.try_write().has_value());
+    }
+}
+
+TEST_SUITE("TurnServerAgent: password algorithms (RFC 8489 §9.2.4)") {
+    // Real HMACs throughout: NullCrypto's cannot tell one key from another.
+    // The rules are the STUN server's, pinned in stun_auth_tests.cpp -- both
+    // servers go through byoio::stun::authenticate_long_term_request(). What
+    // is this server's own is the Allocate whose response waits for the relay,
+    // and the signing of the requests that follow an allocation.
+    using RealServer = TurnServerAgent<byoio::crypto::OpenSSLCrypto>;
+    using byoio::crypto::OpenSSLCrypto;
+
+    // A policy that keeps passwords: it has a key under both algorithms.
+    class PasswordPolicy : public CredentialPolicy {
+    public:
+        std::vector<std::uint16_t> algorithms{kPwdAlgSha256, kPwdAlgMd5};
+        [[nodiscard]] std::vector<std::uint16_t> password_algorithms() const override {
+            return algorithms;
+        }
+        [[nodiscard]] std::optional<std::string> long_term_password(
+            std::string_view username, std::string_view /*realm*/) const override {
+            if (username == "alice") return "secret";
+            return std::nullopt;
+        }
+    };
+    // A policy that keeps H(A1) alone: an MD5 key, and nothing to derive another.
+    class Ha1Policy : public CredentialPolicy {
+    public:
+        [[nodiscard]] std::optional<Bytes> long_term_key(std::string_view username,
+                                                         std::string_view realm) const override {
+            if (username != "alice") return std::nullopt;
+            return long_term_key_md5(username, realm, "secret", OpenSSLCrypto{});
+        }
+    };
+
+    enum class Integrity { Sha1, Sha256 };
+
+    // "alice"'s key under `algorithm`; the MD5 one where none can be derived.
+    Bytes key_of(std::uint16_t algorithm) {
+        const auto key =
+            long_term_key_for("alice", "example.org", "secret", algorithm, OpenSSLCrypto{});
+        if (key) return *key;
+        return long_term_key_md5("alice", "example.org", "secret", OpenSSLCrypto{});
+    }
+
+    bool verifies(ByteSpan raw, const Bytes& key, Integrity kind) {
+        OpenSSLCrypto crypto;
+        const auto verdict = kind == Integrity::Sha1
+                                 ? verify_message_integrity(raw, to_span(key), crypto)
+                                 : verify_message_integrity_sha256(raw, to_span(key), crypto);
+        return verdict && verdict.value();
+    }
+
+    struct Challenge {
+        std::string nonce;
+        std::optional<std::vector<std::uint16_t>> algorithms;
+        bool realm_is_default = false;
+        bool signed_response = false;
+        std::uint16_t code = 0;
+    };
+
+    Challenge challenge_of(RealServer & agent) {
+        REQUIRE(agent.handle_read({client, make_allocate(random_txn_id(test_id_crypto))}));
+        auto out = agent.poll_write();
+        REQUIRE(out);
+        const auto response = decode_resp(to_span(out->bytes));
+        Challenge challenge;
+        challenge.code = error_code_of(response).value_or(0);
+        challenge.nonce = text_of_attr(response, kAttrNonce).value_or("");
+        challenge.realm_is_default =
+            text_of_attr(response, kAttrRealm) == std::optional<std::string>{"example.org"};
+        if (const auto list = password_algorithms_of(response)) {
+            challenge.algorithms = algorithms_of(*list);
+        }
+        challenge.signed_response = has_stun_attr(response, kAttrMessageIntegrity) ||
+                                    has_stun_attr(response, kAttrMessageIntegritySha256);
+        return challenge;
+    }
+    template <class Policy>
+    Challenge challenge_from(Policy & policy) {
+        RealServer agent{&policy};
+        return challenge_of(agent);
+    }
+
+    // USERNAME, REALM, NONCE and whatever `pair` names, on a request.
+    void add_long_term(TurnMessage & m, std::string nonce, const AlgorithmPair& pair) {
+        m.attrs.push_back(shared_attr(kAttrUsername, AttrValue{TextAttr{"alice"}}));
+        m.attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{"example.org"}}));
+        m.attrs.push_back(shared_attr(kAttrNonce, AttrValue{TextAttr{std::move(nonce)}}));
+        add_algorithm_pair(m, pair);
+    }
+
+    Bytes sign_request(TurnMessage m, Integrity kind, const Bytes& key) {
+        Bytes enc = unwrap(byoio::turn::encode(m));
+        OpenSSLCrypto crypto;
+        const auto ok = kind == Integrity::Sha1
+                            ? add_message_integrity(enc, to_span(key), crypto)
+                            : add_message_integrity_sha256(enc, to_span(key), crypto);
+        REQUIRE(ok);
+        return enc;
+    }
+
+    // An Allocate under `nonce` carrying `pair`, signed under the key of
+    // `signed_as` -- by default the algorithm it names, or MD5.
+    Bytes allocate_naming(TxnId txn, std::string nonce, const AlgorithmPair& pair, Integrity kind,
+                          std::optional<std::uint16_t> signed_as = std::nullopt) {
+        TurnMessage m;
+        m.method = kMethodAllocate;
+        m.txn_id = txn;
+        m.attrs.push_back({kAttrRequestedTransport, TurnAttrValue{RequestedTransport{kProtoUdp}}});
+        add_long_term(m, std::move(nonce), pair);
+        return sign_request(std::move(m), kind,
+                            key_of(signed_as.value_or(pair.algorithm.value_or(kPwdAlgMd5))));
+    }
+
+    // A Refresh under `nonce` carrying `pair`, signed under the key of the
+    // algorithm it names, or MD5's.
+    Bytes refresh_naming(TxnId txn, std::uint32_t lifetime, std::string nonce,
+                         const AlgorithmPair& pair, Integrity kind) {
+        TurnMessage m;
+        m.method = kMethodRefresh;
+        m.txn_id = txn;
+        m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{lifetime}}});
+        add_long_term(m, std::move(nonce), pair);
+        return sign_request(std::move(m), kind, key_of(pair.algorithm.value_or(kPwdAlgMd5)));
+    }
+
+    TEST_CASE(
+        "a challenge lists the policy's algorithms under a nonce cookie that announces them") {
+        Challenge challenge;
+        SUBCASE("a policy that keeps H(A1) alone lists MD5") {
+            Ha1Policy policy;
+            challenge = challenge_from(policy);
+            CHECK(challenge.algorithms == std::vector<std::uint16_t>{kPwdAlgMd5});
+        }
+        SUBCASE("a policy that keeps passwords lists both, most preferred first") {
+            PasswordPolicy policy;
+            challenge = challenge_from(policy);
+            CHECK(challenge.algorithms == std::vector<std::uint16_t>{kPwdAlgSha256, kPwdAlgMd5});
+        }
+        CHECK(challenge.code == 401);
+        CHECK(challenge.realm_is_default);
+        // §9.2.4: "The response SHOULD NOT contain a USERNAME, USERHASH,
+        // MESSAGE-INTEGRITY, or MESSAGE-INTEGRITY-SHA256 attribute."
+        CHECK_FALSE(challenge.signed_response);
+        CHECK(challenge.nonce.size() < 128);
+        CHECK(challenge.nonce.starts_with("obMatJos2gAAA"));
+        CHECK(nonce_announces_password_algorithms(challenge.nonce));
+    }
+
+    TEST_CASE(
+        "a policy that offers nothing challenges with no list and a nonce that announces "
+        "nothing") {
+        PasswordPolicy policy;
+        policy.algorithms.clear();
+        const auto challenge = challenge_from(policy);
+        CHECK(challenge.code == 401);
+        CHECK_FALSE(challenge.algorithms.has_value());
+        CHECK(challenge.nonce.starts_with("obMatJos2AAAA"));
+        CHECK_FALSE(nonce_announces_password_algorithms(challenge.nonce));
+    }
+
+    TEST_CASE(
+        "an Allocate naming an algorithm is authenticated with that algorithm's key, and the "
+        "success that waits for its relay is signed with MESSAGE-INTEGRITY-SHA256") {
+        PasswordPolicy policy;
+        Harness<OpenSSLCrypto> h;
+        h.agent = RealServer{&policy};
+        const auto challenge = challenge_of(h.agent);
+        REQUIRE(challenge.algorithms);
+        std::uint16_t named = kPwdAlgSha256;
+        Bytes key = key_of(kPwdAlgSha256);
+        Bytes other = key_of(kPwdAlgMd5);
+        SUBCASE("SHA-256, the first on the list") {}
+        SUBCASE("MD5, the second") {
+            named = kPwdAlgMd5;
+            key = key_of(kPwdAlgMd5);
+            other = key_of(kPwdAlgSha256);
+        }
+        h.deliver(client,
+                  allocate_naming(random_txn_id(test_id_crypto), challenge.nonce,
+                                  {pwd_list(*challenge.algorithms), named}, Integrity::Sha256));
+        REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) != nullptr);
+        h.relay_bound(client, relayed);
+        const auto out = h.drain_one();
+        const auto response = decode_resp(to_span(out.bytes));
+        CHECK(response.cls == MsgClass::Success);
+        // §9.2.4: "Any response generated by the server MUST include the MESSAGE-
+        // INTEGRITY-SHA256 attribute, computed using the username and password
+        // utilized to authenticate the request".
+        CHECK(count_attr(response, kAttrMessageIntegritySha256) == 1);
+        CHECK(count_attr(response, kAttrMessageIntegrity) == 0);
+        CHECK(verifies(to_span(out.bytes), key, Integrity::Sha256));
+        CHECK_FALSE(verifies(to_span(out.bytes), other, Integrity::Sha256));
+    }
+
+    TEST_CASE("the requests after a negotiated Allocate are signed as each of them asks") {
+        PasswordPolicy policy;
+        Harness<OpenSSLCrypto> h;
+        h.agent = RealServer{&policy};
+        const auto challenge = challenge_of(h.agent);
+        REQUIRE(challenge.algorithms);
+        h.deliver(client, allocate_naming(random_txn_id(test_id_crypto), challenge.nonce,
+                                          {pwd_list(*challenge.algorithms), kPwdAlgSha256},
+                                          Integrity::Sha256));
+        h.relay_bound(client, relayed);
+        REQUIRE(decode_resp(to_span(h.drain_one().bytes)).cls == MsgClass::Success);
+
+        std::uint16_t named = kPwdAlgSha256;
+        Integrity integrity = Integrity::Sha256;
+        SUBCASE("a Refresh naming SHA-256 again") {}
+        SUBCASE("a Refresh naming neither attribute, as an earlier client sends it") {
+            named = 0;
+            integrity = Integrity::Sha1;
+        }
+        const AlgorithmPair pair =
+            named ? AlgorithmPair{pwd_list(*challenge.algorithms), named} : AlgorithmPair{};
+        h.deliver(client, refresh_naming(random_txn_id(test_id_crypto), 300, challenge.nonce, pair,
+                                         integrity));
+        const auto out = h.drain_one();
+        const auto response = decode_resp(to_span(out.bytes));
+        CHECK(response.cls == MsgClass::Success);
+        CHECK(count_attr(response, kAttrMessageIntegritySha256) == (named ? 1u : 0u));
+        CHECK(count_attr(response, kAttrMessageIntegrity) == (named ? 0u : 1u));
+        CHECK(verifies(to_span(out.bytes), key_of(named ? named : kPwdAlgMd5), integrity));
+    }
+
+    TEST_CASE(
+        "an Allocate naming neither attribute is processed as MD5 and answered with "
+        "MESSAGE-INTEGRITY") {
+        PasswordPolicy policy;
+        Harness<OpenSSLCrypto> h;
+        h.agent = RealServer{&policy};
+        const auto challenge = challenge_of(h.agent);
+        h.deliver(client, allocate_naming(random_txn_id(test_id_crypto), challenge.nonce, {},
+                                          Integrity::Sha1));
+        REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) != nullptr);
+        h.relay_bound(client, relayed);
+        const auto out = h.drain_one();
+        const auto response = decode_resp(to_span(out.bytes));
+        CHECK(response.cls == MsgClass::Success);
+        CHECK(count_attr(response, kAttrMessageIntegrity) == 1);
+        CHECK(count_attr(response, kAttrMessageIntegritySha256) == 0);
+        CHECK(verifies(to_span(out.bytes), key_of(kPwdAlgMd5), Integrity::Sha1));
+    }
+
+    TEST_CASE(
+        "under a nonce that announces algorithms, a request naming them has to echo its "
+        "list and pick from it") {
+        PasswordPolicy policy;
+        Harness<OpenSSLCrypto> h;
+        h.agent = RealServer{&policy};
+        const auto challenge = challenge_of(h.agent);
+        REQUIRE(challenge.algorithms);
+        const auto issued = pwd_list(*challenge.algorithms);
+        AlgorithmPair pair{issued, kPwdAlgSha256};
+        SUBCASE("the list in another order") {
+            pair.list = pwd_list({kPwdAlgMd5, kPwdAlgSha256});
+        }
+        SUBCASE("an algorithm outside the list") {
+            pair.algorithm = 0x7fff;
+        }
+        SUBCASE("PASSWORD-ALGORITHM without PASSWORD-ALGORITHMS") {
+            pair.list = std::nullopt;
+        }
+        SUBCASE("PASSWORD-ALGORITHMS without PASSWORD-ALGORITHM") {
+            pair.algorithm = std::nullopt;
+        }
+        SUBCASE("a list with an entry more than the nonce's") {
+            pair.list = pwd_list({kPwdAlgSha256, kPwdAlgMd5, 0x7fff});
+        }
+        h.deliver(client, allocate_naming(random_txn_id(test_id_crypto), challenge.nonce, pair,
+                                          Integrity::Sha256));
+        const auto response = decode_resp(to_span(h.drain_one().bytes));
+        CHECK(response.cls == MsgClass::Error);
+        CHECK(error_code_of(response) == std::optional<std::uint16_t>{400});
+        CHECK_FALSE(text_of_attr(response, kAttrNonce).has_value());
+        // No allocation was started for it.
+        CHECK(h.actions.empty());
+    }
+
+    TEST_CASE("a wrong key under a named algorithm is a 401 that carries the algorithms") {
+        PasswordPolicy policy;
+        Harness<OpenSSLCrypto> h;
+        h.agent = RealServer{&policy};
+        const auto challenge = challenge_of(h.agent);
+        REQUIRE(challenge.algorithms);
+        // Names SHA-256; signed with the MD5 key.
+        h.deliver(client, allocate_naming(random_txn_id(test_id_crypto), challenge.nonce,
+                                          {pwd_list(*challenge.algorithms), kPwdAlgSha256},
+                                          Integrity::Sha256, kPwdAlgMd5));
+        const auto response = decode_resp(to_span(h.drain_one().bytes));
+        CHECK(response.cls == MsgClass::Error);
+        CHECK(error_code_of(response) == std::optional<std::uint16_t>{401});
+        // §9.2.4: "The response MUST include a PASSWORD-ALGORITHMS attribute."
+        CHECK(password_algorithms_of(response) == pwd_list(*challenge.algorithms));
+        CHECK(h.actions.empty());
+    }
+
+    TEST_CASE("a nonce that is not the server's is stale, not a 400") {
+        PasswordPolicy policy;
+        Harness<OpenSSLCrypto> h;
+        h.agent = RealServer{&policy};
+        RealServer other{&policy};
+        // The same policy, so the list is the one this server offers too.
+        const auto foreign = challenge_of(other);
+        REQUIRE(foreign.algorithms);
+        h.deliver(client, allocate_naming(random_txn_id(test_id_crypto), foreign.nonce,
+                                          {pwd_list(*foreign.algorithms), kPwdAlgSha256},
+                                          Integrity::Sha256));
+        const auto response = decode_resp(to_span(h.drain_one().bytes));
+        CHECK(response.cls == MsgClass::Error);
+        CHECK(error_code_of(response) == std::optional<std::uint16_t>{438});
+        CHECK(h.actions.empty());
+    }
+
+    TEST_CASE(
+        "the 438 of a stale nonce lists the algorithms and is signed with the request's key") {
+        PasswordPolicy policy;
+        Harness<OpenSSLCrypto> h;
+        h.agent = RealServer{&policy};
+        h.agent.set_now(TimePoint{});
+        const auto challenge = challenge_of(h.agent);
+        REQUIRE(challenge.algorithms);
+        h.agent.set_now(TimePoint{} + std::chrono::hours(1));
+        h.deliver(client, allocate_naming(random_txn_id(test_id_crypto), challenge.nonce,
+                                          {pwd_list(*challenge.algorithms), kPwdAlgSha256},
+                                          Integrity::Sha256));
+        const auto out = h.drain_one();
+        const auto response = decode_resp(to_span(out.bytes));
+        CHECK(error_code_of(response) == std::optional<std::uint16_t>{438});
+        // §9.2.4: "This response MUST include NONCE, REALM, and PASSWORD-
+        // ALGORITHMS attributes".
+        CHECK(text_of_attr(response, kAttrRealm) == std::optional<std::string>{"example.org"});
+        CHECK(password_algorithms_of(response) == pwd_list(*challenge.algorithms));
+        const auto renewed = text_of_attr(response, kAttrNonce);
+        REQUIRE(renewed);
+        CHECK(*renewed != challenge.nonce);
+        CHECK(renewed->starts_with("obMatJos2gAAA"));
+        CHECK(count_attr(response, kAttrMessageIntegritySha256) == 1);
+        CHECK(count_attr(response, kAttrMessageIntegrity) == 0);
+        CHECK(verifies(to_span(out.bytes), key_of(kPwdAlgSha256), Integrity::Sha256));
+        CHECK_FALSE(verifies(to_span(out.bytes), key_of(kPwdAlgMd5), Integrity::Sha256));
+
+        // The renewed nonce admits the same request.
+        h.deliver(client, allocate_naming(random_txn_id(test_id_crypto), *renewed,
+                                          {pwd_list(*challenge.algorithms), kPwdAlgSha256},
+                                          Integrity::Sha256));
+        CHECK(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) != nullptr);
+    }
+
+    TEST_CASE("an Allocate that ends without its relay is refused with a 508 signed as it asked") {
+        PasswordPolicy policy;
+        Harness<OpenSSLCrypto> h;
+        h.agent = RealServer{&policy};
+        h.agent.set_now(test_now);  // the clock the harness advances
+        const auto challenge = challenge_of(h.agent);
+        REQUIRE(challenge.algorithms);
+        h.deliver(client, allocate_naming(random_txn_id(test_id_crypto), challenge.nonce,
+                                          {pwd_list(*challenge.algorithms), kPwdAlgSha256},
+                                          Integrity::Sha256));
+        SUBCASE("the relay cannot be bound") {
+            h.relay_error(client);
+        }
+        SUBCASE("the relay is never reported") {
+            h.advance(std::chrono::seconds(41));
+        }
+        const auto out = h.drain_one();
+        const auto response = decode_resp(to_span(out.bytes));
+        CHECK(error_code_of(response) == std::optional<std::uint16_t>{508});
+        CHECK(count_attr(response, kAttrMessageIntegritySha256) == 1);
+        CHECK(count_attr(response, kAttrMessageIntegrity) == 0);
+        CHECK(verifies(to_span(out.bytes), key_of(kPwdAlgSha256), Integrity::Sha256));
+    }
+
+    TEST_CASE(
+        "a client and a server that keeps passwords end on SHA-256, and the request after "
+        "the Allocate keeps naming it") {
+        PasswordPolicy policy;
+        Harness<OpenSSLCrypto> h;
+        h.agent = RealServer{&policy};
+        const auto endpoint = TransportAddress::ipv4({198, 51, 100, 1}, 3478);
+        TurnClient<OpenSSLCrypto> tc{
+            endpoint, TurnClient<OpenSSLCrypto>::Credentials{"alice", "example.org", "secret", ""}};
+        tc.set_now(TimePoint{});
+
+        TurnClientCmd allocate{};
+        allocate.kind = TurnClientCmd::Kind::Allocate;
+        REQUIRE(tc.handle_write(allocate));
+        auto probe = tc.poll_write();
+        REQUIRE(probe);
+        h.deliver(client, probe->bytes);
+        auto challenge = h.drain_one();
+        REQUIRE(tc.handle_read({endpoint, challenge.bytes}));
+        auto authenticated = tc.poll_write();
+        REQUIRE(authenticated);
+        auto request = decode_resp(to_span(authenticated->bytes));
+        // The first algorithm both have, with the list as it came.
+        CHECK(password_algorithms_of(request) == pwd_list({kPwdAlgSha256, kPwdAlgMd5}));
+        CHECK(password_algorithm_of(request) == kPwdAlgSha256);
+        CHECK(count_attr(request, kAttrMessageIntegritySha256) == 1);
+        CHECK(count_attr(request, kAttrMessageIntegrity) == 0);
+        CHECK(verifies(to_span(authenticated->bytes), key_of(kPwdAlgSha256), Integrity::Sha256));
+
+        h.deliver(client, authenticated->bytes);
+        REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) != nullptr);
+        h.relay_bound(client, relayed);
+        auto success = h.drain_one();
+        CHECK(verifies(to_span(success.bytes), key_of(kPwdAlgSha256), Integrity::Sha256));
+        REQUIRE(tc.handle_read({endpoint, success.bytes}));
+        auto allocated = tc.poll_read();
+        REQUIRE(allocated);
+        CHECK(allocated->kind == TurnClientEvent::Kind::Allocated);
+
+        // The Refresh after it names SHA-256 again, and is answered the same way.
+        TurnClientCmd refresh{};
+        refresh.kind = TurnClientCmd::Kind::Refresh;
+        refresh.lifetime = 300;
+        REQUIRE(tc.handle_write(refresh));
+        auto refresh_bytes = tc.poll_write();
+        REQUIRE(refresh_bytes);
+        request = decode_resp(to_span(refresh_bytes->bytes));
+        CHECK(password_algorithm_of(request) == kPwdAlgSha256);
+        CHECK(count_attr(request, kAttrMessageIntegritySha256) == 1);
+        CHECK(count_attr(request, kAttrMessageIntegrity) == 0);
+        CHECK(verifies(to_span(refresh_bytes->bytes), key_of(kPwdAlgSha256), Integrity::Sha256));
+        h.deliver(client, refresh_bytes->bytes);
+        auto refreshed = h.drain_one();
+        CHECK(verifies(to_span(refreshed.bytes), key_of(kPwdAlgSha256), Integrity::Sha256));
+        REQUIRE(tc.handle_read({endpoint, refreshed.bytes}));
+        auto event = tc.poll_read();
+        REQUIRE(event);
+        CHECK(event->kind == TurnClientEvent::Kind::AllocationRefreshed);
     }
 }

@@ -55,7 +55,8 @@ inline result<void, Error> TurnServerAgent<CP>::handle_relay_bound(TransportAddr
     resp.attrs.push_back(make_xor_mapped(client));
     resp.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{pa.lifetime}}});
     return finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp,
-                           pa.request_key, pa.had_fingerprint);
+                           pa.request_key, pa.had_fingerprint, byoio::stun::kPwdAlgMd5,
+                           pa.response_sha256);
 }
 
 template <class CP>
@@ -74,7 +75,8 @@ inline result<void, Error> TurnServerAgent<CP>::handle_relay_error(TransportAddr
     resp.txn_id = pa.txn_id;
     resp.attrs.push_back(make_error_code(kErrInsufficientCapacity, "Insufficient Capacity"));
     return finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm, resp,
-                           pa.request_key, pa.had_fingerprint);
+                           pa.request_key, pa.had_fingerprint, byoio::stun::kPwdAlgMd5,
+                           pa.response_sha256);
 }
 
 template <class CP>

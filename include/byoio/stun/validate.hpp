@@ -10,12 +10,17 @@
 // existed in a different subset). Everything after the transaction-id match
 // lives here now; the callers decode with their own codec (STUN vs TURN
 // attribute variants) and precompute the challenge-error bit with their own
-// ERROR-CODE peek.
+// ERROR-CODE peek. The password-algorithm rules of RFC 8489 §9.2.5 that are
+// about a response's shape (not about retrying, which is the callers') live
+// here too.
 #pragma once
+
+#include <string_view>
 
 #include "byoio/core/bytes.hpp"
 #include "byoio/core/result.hpp"
 #include "byoio/stun/attr.hpp"
+#include "byoio/stun/auth.hpp"
 #include "byoio/stun/integrity.hpp"
 #include "byoio/stun/message.hpp"
 
@@ -49,11 +54,29 @@ struct ResponseCheck {
     // (§9.2.5), and never trust an unsigned Success (before the 401 dance
     // completes there is no key to verify one with).
     bool long_term = false;
+    // Our request named a password algorithm (RFC 8489 §9.2.4): the response
+    // is then signed with MESSAGE-INTEGRITY-SHA256, and one signed with
+    // MESSAGE-INTEGRITY instead counts as unverifiable.
+    bool require_sha256 = false;
 };
 
 namespace detail {
 inline bool raw_has_attr(ByteSpan msg, std::uint16_t type) {
     return byoio::stun::detail::find_attr_value_offset(msg, type).has_value();
+}
+
+// Whether a raw message's NONCE value is a nonce cookie announcing password
+// algorithms (RFC 8489 §9.2, §18.1).
+inline bool nonce_announces_algorithms(ByteSpan msg) {
+    auto off = find_attr_value_offset(msg, kAttrNonce);
+    if (!off) return false;
+    const std::size_t value_off = off.value();
+    if (value_off > msg.size()) return false;
+    const auto* p = byoio::core::as_u8(msg.data());
+    const std::size_t len = byoio::core::load_be16(p + value_off - 2);
+    if (len > msg.size() - value_off) return false;
+    return nonce_announces_password_algorithms(
+        std::string_view{reinterpret_cast<const char*>(p + value_off), len});
 }
 }  // namespace detail
 
@@ -77,6 +100,15 @@ template <class CP>
     if (check.response_method != check.request_method) {
         return ResponseVerdict::Discard;
     }
+    // RFC 8489 §9.2.5, of every response but a 401 or a 438: one whose NONCE
+    // starts with the nonce cookie announcing 'Password algorithms' "but
+    // PASSWORD-ALGORITHMS is not present, the response MUST be ignored". (For
+    // a 401 or a 438 the same condition forbids a retry; the callers decide
+    // that, in read_challenge_algorithms().)
+    if (check.long_term && !check.is_challenge_error && detail::nonce_announces_algorithms(raw) &&
+        !detail::raw_has_attr(raw, kAttrPasswordAlgorithms)) {
+        return ResponseVerdict::Discard;
+    }
     // RFC 8489 §6.3: "If the FINGERPRINT extension is being used, the agent
     // checks that the FINGERPRINT attribute is present and contains the
     // correct value. If any errors are detected, the message is silently
@@ -96,12 +128,16 @@ template <class CP>
             // integrity attribute regardless of which the request used; the
             // HMAC function and the password-derivation algorithm are
             // independent axes (§9.2.2). Short-term (ICE) responses must
-            // use MESSAGE-INTEGRITY exactly.
+            // use MESSAGE-INTEGRITY exactly. And once the request named a
+            // password algorithm (§9.2.4), only MESSAGE-INTEGRITY-SHA256
+            // counts: a response signed with MESSAGE-INTEGRITY instead is
+            // left unverified.
+            const bool has_sha256 = detail::raw_has_attr(raw, kAttrMessageIntegritySha256);
             bool verified = false;
-            if (check.long_term && detail::raw_has_attr(raw, kAttrMessageIntegritySha256)) {
+            if (check.long_term && has_sha256) {
                 auto v = verify_message_integrity_sha256(raw, request_key, crypto);
                 verified = v && v.value();
-            } else {
+            } else if (!check.require_sha256) {
                 auto v = verify_message_integrity(raw, request_key, crypto);
                 verified = v && v.value();
             }

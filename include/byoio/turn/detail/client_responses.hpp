@@ -53,6 +53,7 @@ inline result<void, Error> TurnClient<CP>::handle_response(Pending& p, const Tur
     check.require_fingerprint = false;  // TurnClient never sends FINGERPRINT
     check.signed_request = p.signed_request;
     check.long_term = true;  // TURN always uses long-term credentials (RFC 8656 §5)
+    check.require_sha256 = p.names_password_algorithm;
     auto verdict =
         byoio::stun::check_response(raw, check, to_span(p.request_key), crypto_provider_);
     if (!verdict) return {};  // defensive: malformed counts as a discard
@@ -332,28 +333,32 @@ inline result<void, Error> TurnClient<CP>::handle_challenge(Pending& p, const Tu
             }
         }
     }
+    // RFC 8489 §9.2.5 has the nonce cookie tested first. A challenge whose
+    // nonce announces password algorithms but lists none had the list taken
+    // away on the road (§9.2.1), and one listing nothing a key can be derived
+    // for cannot be answered: the client "MUST NOT retry the request with a
+    // new transaction".
+    const auto algorithms = byoio::stun::read_challenge_algorithms(msg, nonce);
+    if (algorithms.refuse) {
+        fail_reissue(p, Error{ErrorCategory::Auth, code, std::string{algorithms.refusal}});
+        return {};
+    }
     if (creds_.username.empty() || creds_.password.empty() ||
         !byoio::stun::retry_authentication_challenge(code, p.auth_realm, realm, nonce,
                                                      p.auth_rounds)) {
-        terminal_recover(p.method, p.lifetime);
-        auto event = TurnClientEvent{};
-        event.kind = p.method == kMethodCreatePermission ? TurnClientEvent::Kind::PermissionError
-                                                         : TurnClientEvent::Kind::Error;
-        event.peer = p.peer;
-        event.channel = p.channel;
-        event.error =
-            Error{ErrorCategory::Auth, code, "invalid or repeated authentication challenge"};
-        emit(std::move(event));
+        fail_reissue(
+            p, Error{ErrorCategory::Auth, code, "invalid or repeated authentication challenge"});
         return {};
     }
     // The challenge's credentials are adopted by reissue(), and only if the
     // request can be built under them.
-    return reissue(p, std::move(realm), std::move(nonce));
+    return reissue(p, std::move(realm), std::move(nonce), algorithms);
 }
 
 template <class CP>
-inline result<void, Error> TurnClient<CP>::reissue(Pending& p, std::string realm,
-                                                   std::string nonce) {
+inline result<void, Error> TurnClient<CP>::reissue(
+    Pending& p, std::string realm, std::string nonce,
+    const byoio::stun::ChallengeAlgorithms& algorithms) {
     auto old_txn = p.txn_id;
     auto new_id = byoio::stun::random_txn_id(crypto_provider_);
     // Re-decode the original request, patch txn id + USERNAME/NONCE/REALM, re-encode.
@@ -364,11 +369,10 @@ inline result<void, Error> TurnClient<CP>::reissue(Pending& p, std::string realm
     }
     auto& m = decoded.value();
     m.txn_id = new_id;
-    // Strip any existing MESSAGE-INTEGRITY from the decoded message (it was
-    // computed over the old txn id / nonce and must not be re-encoded).
-    m.attrs.erase(std::remove_if(m.attrs.begin(), m.attrs.end(),
-                                 [](const TurnAttr& a) { return a.type == kAttrMessageIntegrity; }),
-                  m.attrs.end());
+    // Strip the integrity attributes from the decoded message (they were
+    // computed over the old txn id / nonce and must not be re-encoded);
+    // build_request() signs again.
+    byoio::stun::erase_integrity(m);
     // Built before anything about the transaction changes. A challenge can be
     // too large to re-issue under: a REALM long enough that the request has
     // no room left for MESSAGE-INTEGRITY. The transaction then ends, and the
@@ -379,6 +383,14 @@ inline result<void, Error> TurnClient<CP>::reissue(Pending& p, std::string realm
     Credentials next = creds_;
     next.realm = std::move(realm);
     next.nonce = std::move(nonce);
+    // A challenge that lists password algorithms is negotiated with. One that
+    // lists none leaves what an earlier one negotiated in place: §9.2.5 has
+    // every request after a listed challenge signed with
+    // MESSAGE-INTEGRITY-SHA256 only.
+    if (algorithms.listed) {
+        next.password_algorithms = algorithms.listed;
+        next.password_algorithm = algorithms.algorithm;
+    }
     auto built = build_request(m, next);
     if (!built) {
         fail_reissue(p, built.error());
@@ -390,6 +402,7 @@ inline result<void, Error> TurnClient<CP>::reissue(Pending& p, std::string realm
     p.request_key = std::move(built.value().request_key);
     p.encoded = std::move(built.value().encoded);
     p.signed_request = true;  // reissue() always runs post-challenge, with a nonce in hand
+    p.names_password_algorithm = built.value().names_password_algorithm;
     p.auth_realm = std::move(built.value().auth_realm);
     p.retx.arm(now());
     pending_[new_id] = std::move(p);

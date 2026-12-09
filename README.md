@@ -246,7 +246,7 @@ the sans-IO design principle this library follows). The namespaces mirror the de
 
 | RFC | Title | Coverage |
 | --- | --- | --- |
-| 8489 | Session Traversal Utilities for NAT (STUN) | full codec (short- and long-term credentials, MESSAGE-INTEGRITY/SHA256, USERHASH, PASSWORD-ALGORITHMS, FINGERPRINT — sent and verified where the RFC requires); client + server state machines. PASSWORD-ALGORITHMS *negotiation* remains partial — see conformance |
+| 8489 | Session Traversal Utilities for NAT (STUN) | full codec (short- and long-term credentials, MESSAGE-INTEGRITY/SHA256, USERHASH, PASSWORD-ALGORITHMS, FINGERPRINT — sent and verified where the RFC requires); client + server state machines, with password-algorithm negotiation (§9.2) in both. Username anonymity (`USERHASH` in requests) is not negotiated — see conformance |
 | 8656 | Traversal Using Relays around NAT (TURN) | codec + `TurnClient` + `TurnServer` (Allocate/Refresh/Permissions/Channels/Send/Data; 401/437/440/441/442/443/486/508; allocation/permission/channel expiry) |
 | 7983 | Multiplexing Scheme Updates for SRTP/DTLS | demux `classify(first byte)` — STUN vs ChannelData vs DTLS/SRTP/ZRTP |
 | 7064 | STUN URI | `stun:`/`stuns:` parsing (default ports 3478/5349, IPv4/bracketed IPv6) + sans-IO `StunDiscovery`/`DnsResolver` |
@@ -938,15 +938,18 @@ is the committed, curated list of RFCs this project cares about.
 - **M12c** `StunClientTransaction`/`StunServerAgent` and `TurnClient`/`TurnServerAgent` driven over `SimNetwork` through real NAT configs — done
 - **M12d** full `CandidateGatherer` + `IceAgent` NAT-traversal scenario matrix (`ice_nat_sim_tests`) + docs — done
 - **M13** long-term credential negotiation (RFC 8489 §9.2.1, §9.2.4, §9.2.5)
-  — next. A 401 lists the algorithms the server accepts
-  (`PASSWORD-ALGORITHMS`); the client answers with the first of them it
-  supports (`PASSWORD-ALGORITHM`) and authenticates with
-  MESSAGE-INTEGRITY-SHA256 from then on; and a response that drops the list
-  after its nonce announced it is not retried: a bid-down. The two
-  attributes are in the codec; the flow between them is not.
+  — done. A 401 or 438 lists the algorithms the server can derive keys for
+  (`PASSWORD-ALGORITHMS`) under a nonce cookie that announces the feature;
+  the client answers with the list as it came and the first algorithm on it
+  that it supports (`PASSWORD-ALGORITHM`), and both sides sign with
+  MESSAGE-INTEGRITY-SHA256 from then on. A challenge whose nonce announces
+  the feature without the list, or that lists nothing the client can use,
+  is not retried: a bid-down. A policy that keeps H(A1) alone offers MD5;
+  one that overrides `CredentialPolicy::long_term_password()` can offer
+  SHA-256. Username anonymity (`USERHASH` in requests) is not negotiated.
 
-After M13, and not before it: both-lite selection with several pairs per
-component on the Controlled side (RFC 8445 §8.2), and any further transport.
+Next: both-lite selection with several pairs per component on the Controlled
+side (RFC 8445 §8.2), and any further transport.
 Each gap stays in [`docs/conformance.md`](docs/conformance.md) until it is
 done.
 

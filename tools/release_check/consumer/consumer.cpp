@@ -99,6 +99,37 @@ std::uint16_t error_code_of(const byoio::core::Bytes& datagram) {
     return 0;
 }
 
+// The algorithms a datagram's PASSWORD-ALGORITHMS lists, or none.
+std::vector<std::uint16_t> password_algorithms_of(const byoio::core::Bytes& datagram) {
+    const auto message = byoio::turn::decode(byoio::core::to_span(datagram));
+    if (!message) return {};
+    if (const auto listed = byoio::stun::password_algorithms_of(message.value()))
+        return byoio::stun::algorithms_of(*listed);
+    return {};
+}
+
+// The algorithm a datagram's PASSWORD-ALGORITHM names, or none.
+std::optional<std::uint16_t> password_algorithm_of(const byoio::core::Bytes& datagram) {
+    const auto message = byoio::turn::decode(byoio::core::to_span(datagram));
+    if (!message) return std::nullopt;
+    return byoio::stun::password_algorithm_of(message.value());
+}
+
+// Whether a datagram's NONCE begins with the RFC 8489 §9.2 nonce cookie announcing
+// password algorithms.
+bool nonce_announces_algorithms(const byoio::core::Bytes& datagram) {
+    const auto message = byoio::turn::decode(byoio::core::to_span(datagram));
+    if (!message) return false;
+    for (const auto& attribute : message.value().attrs) {
+        if (attribute.type != byoio::stun::kAttrNonce) continue;
+        if (const auto* stun_attribute = std::get_if<byoio::stun::AttrValue>(&attribute.value)) {
+            if (const auto* nonce = std::get_if<byoio::stun::TextAttr>(stun_attribute))
+                return byoio::stun::nonce_announces_password_algorithms(nonce->s);
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
 int main() {
@@ -149,12 +180,25 @@ int main() {
     (void)turn_server.handle_read({client_address, first});
     const auto challenge = queued_by(turn_server);
     expect(error_code_of(challenge) == 401, "the TURN server challenges it with 401");
+    // RFC 8489 §9.2: the challenge lists the password algorithms the policy
+    // can derive keys for -- this one keeps H(A1), so MD5 alone -- under a
+    // nonce cookie that announces them.
+    expect(
+        password_algorithms_of(challenge) == std::vector<std::uint16_t>{byoio::stun::kPwdAlgMd5} &&
+            nonce_announces_algorithms(challenge),
+        "the 401 lists PASSWORD-ALGORITHMS under a nonce cookie that announces them");
 
     (void)turn_client.handle_read({server_address, challenge});
     const auto signed_request = queued_by(turn_client);
+    // §9.2.5: the list as it came, the first algorithm on it the client
+    // supports, and MESSAGE-INTEGRITY-SHA256 from here on.
     expect(method_of(signed_request) == byoio::turn::kMethodAllocate &&
-               carries(signed_request, byoio::turn::kAttrMessageIntegrity),
-           "the TURN client re-issues the Allocate with MESSAGE-INTEGRITY");
+               password_algorithms_of(signed_request) == password_algorithms_of(challenge) &&
+               password_algorithm_of(signed_request).value_or(0) == byoio::stun::kPwdAlgMd5 &&
+               carries(signed_request, byoio::stun::kAttrMessageIntegritySha256) &&
+               !carries(signed_request, byoio::turn::kAttrMessageIntegrity),
+           "the TURN client re-issues the Allocate with the list, PASSWORD-ALGORITHM MD5 and "
+           "MESSAGE-INTEGRITY-SHA256");
 
     (void)turn_server.handle_read({client_address, signed_request});
     std::uint32_t operation = 0;
@@ -176,6 +220,11 @@ int main() {
     const auto granted = queued_by(turn_server);
     expect(method_of(granted) == byoio::turn::kMethodAllocate && error_code_of(granted) == 0,
            "the TURN server grants the allocation");
+    // §9.2.4: a response to a request that named an algorithm is signed
+    // MESSAGE-INTEGRITY-SHA256.
+    expect(carries(granted, byoio::stun::kAttrMessageIntegritySha256) &&
+               !carries(granted, byoio::turn::kAttrMessageIntegrity),
+           "the grant is signed MESSAGE-INTEGRITY-SHA256, as its request asked");
 
     (void)turn_client.handle_read({server_address, granted});
     bool allocated = false;

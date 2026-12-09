@@ -14,8 +14,9 @@
 // TURN-specific attributes (XOR-RELAYED-ADDRESS, LIFETIME, XOR-PEER-ADDRESS,
 // DATA, CHANNEL-NUMBER, ICMP) are first-class.  Shared STUN attributes are held
 // as a byoio::stun::AttrValue inside TurnAttrValue (delegation).  Authentication
-// uses the codec-agnostic byoio::stun::verify_message_integrity /
-// add_message_integrity helpers, which operate on the serialized bytes.
+// is the one long-term check both servers run, byoio::stun::authenticate_
+// term_request() in byoio/stun/auth.hpp, which verifies and signs the
+// serialized bytes.
 //
 // No sockets: the adapter reads datagrams, calls handle_read(), feeds relay
 // events via handle_event(), drives time via handle_timeout(), and drains
@@ -63,6 +64,11 @@ using byoio::core::result;
 using byoio::core::to_span;
 using byoio::core::TransportAddress;
 using byoio::stun::add_fingerprint;
+// The three integrity helpers among the lines below (add_message_integrity and
+// the two verify_message_integrity ones) are exported for a consumer that
+// includes this header alone, as fuzz/turn_server_stateful_fuzz.cpp does. The
+// library itself names them through byoio::stun, so they look like dead code to
+// a search of the tree: tests/turn_server_names.cpp names them.
 using byoio::stun::add_message_integrity;
 using byoio::stun::attr_comprehension_required;
 using byoio::stun::AttrValue;
@@ -358,6 +364,10 @@ private:
         TimePoint created_at{};
         std::uint32_t generation = 0;  // matches the emitted action's token
         bool had_fingerprint = false;  // echo FINGERPRINT on deferred responses
+        // RFC 8489 §9.2.4: the deferred response carries MESSAGE-INTEGRITY-SHA256
+        // when the request named a password algorithm, MESSAGE-INTEGRITY when
+        // it named neither.
+        bool response_sha256 = false;
     };
     // If the adapter never reports the relay-bind result, the pending entry
     // (which 437-locks the 5-tuple, suppresses retransmissions via in_flight_
@@ -527,13 +537,6 @@ private:
         return false;
     }
 
-    static bool req_integrity_is_sha256(const TurnMessage& m) noexcept {
-        for (const auto& a : m.attrs) {
-            if (a.type == kAttrMessageIntegritySha256) return true;
-        }
-        return false;
-    }
-
     static std::optional<std::string> text_attr(const TurnMessage& m, std::uint16_t type) {
         for (const auto& a : m.attrs) {
             if (a.type == type) {
@@ -552,10 +555,6 @@ private:
     static TurnAttr make_error_code(std::uint16_t code, std::string reason) {
         AttrValue av(std::in_place_type<ErrorCode>, ErrorCode{code, std::move(reason)});
         return TurnAttr{kAttrErrorCode, TurnAttrValue{std::move(av)}};
-    }
-    static TurnAttr make_text(std::uint16_t type, std::string s) {
-        AttrValue av(std::in_place_type<TextAttr>, TextAttr{std::move(s)});
-        return TurnAttr{type, TurnAttrValue{std::move(av)}};
     }
     static TurnAttr make_unknown_attributes(std::vector<std::uint16_t> types) {
         byoio::stun::AttrValue av(std::in_place_type<byoio::stun::UnknownAttrs>,
@@ -614,7 +613,7 @@ private:
     std::uint32_t desired_lifetime(const TurnMessage& req, bool allow_delete) const;
 
     result<void, Error> handle_allocate(const TurnMessage& req, TransportAddress src,
-                                        std::optional<Bytes> request_key);
+                                        std::optional<Bytes> request_key, bool response_sha256);
 
     result<void, Error> handle_refresh(const TurnMessage& req, TransportAddress src);
 
@@ -663,13 +662,22 @@ private:
                                         const std::optional<std::string>& realm,
                                         const TurnMessage& resp,
                                         const std::optional<Bytes>& request_key = std::nullopt,
-                                        bool had_fingerprint = false);
+                                        bool had_fingerprint = false,
+                                        std::uint16_t request_algorithm = byoio::stun::kPwdAlgMd5,
+                                        bool response_sha256 = false);
 
     result<void, Error> send_error(const TurnMessage& req, TransportAddress src, std::uint16_t code,
                                    std::string_view reason);
 
     // Extract the REALM from a request (or use the server's default).
     std::string realm_of(const TurnMessage& req) const;
+
+    // The password algorithms a challenge lists (RFC 8489 §9.2.4); an agent
+    // with no policy offers none.
+    [[nodiscard]] std::vector<std::uint16_t> offered_algorithms() const {
+        return creds_ ? byoio::stun::offered_password_algorithms(*creds_)
+                      : std::vector<std::uint16_t>{};
+    }
 };
 
 // Compile-time check that the default instantiation satisfies the sans-IO Protocol

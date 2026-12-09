@@ -32,6 +32,32 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+### Added
+
+- **Password-algorithm negotiation in the long-term credential mechanism
+  (RFC 8489 §9.2).** A server's 401 and 438 list the algorithms it can derive
+  keys for (`PASSWORD-ALGORITHMS`), and the request echoes that list and
+  names one of them (`PASSWORD-ALGORITHM`); it is authenticated with the key
+  of that algorithm and answered with `MESSAGE-INTEGRITY-SHA256`. A request
+  naming neither attribute is processed as MD5 and answered with
+  `MESSAGE-INTEGRITY`, as before; one whose list is not the one its nonce was
+  issued with, or that names an algorithm outside it, is a 400.
+  `CredentialPolicy` gains two methods with defaults: `password_algorithms()`
+  (MD5 alone, which is all a policy that returns H(A1) from `long_term_key()`
+  can offer) and `long_term_password(username, realm)`, which a policy that
+  keeps passwords overrides to offer SHA-256 as well. `StunClientCmd` and
+  `TurnClient::Credentials` gain `password_algorithms` and
+  `password_algorithm`, which a later request carries (RFC 8489 §9.2.3.2).
+  The rules are written once in `stun/auth.hpp`; both servers and both
+  clients go through them. Milestone M13.
+- **A client refuses a bid-down (RFC 8489 §9.2.5).** A 401 or 438 whose
+  nonce announces password algorithms without listing them, or that lists
+  nothing a key can be derived for, is not retried: the transaction ends
+  with an `Auth` error. Any other response whose nonce announces algorithms
+  it does not list is ignored. After a listed challenge a response signed
+  with `MESSAGE-INTEGRITY` instead of `MESSAGE-INTEGRITY-SHA256` counts as an
+  integrity violation.
+
 ### Changed (breaking while 0.x)
 
 - **`Start()` refuses consent timers that RFC 7675 §5.1 rules out.**
@@ -50,6 +76,19 @@ people reading the history -- not a compatibility promise.
   by hand sets `accelerated_clock = true`. A jittered interval is never
   shorter than one tick of the clock. Found by a review of 0.19.1; in every
   earlier release.
+
+### Changed
+
+- **Every 401 and 438 is different on the wire.** Both servers' challenges
+  carry `PASSWORD-ALGORITHMS`, and their NONCE values start with the RFC
+  8489 §9.2 nonce cookie (`obMatJos2` and four characters) instead of the
+  library's own `byoio1:` prefix. A nonce an earlier release issued is
+  stale, so a server replaced mid-negotiation answers 438 and the client
+  re-authenticates. Both clients, once a challenge listed algorithms, sign
+  every later request with `MESSAGE-INTEGRITY-SHA256` where they signed with
+  `MESSAGE-INTEGRITY`. A client of an earlier release is still served: its
+  request names no algorithm.
+
 
 ## [0.19.2] — 2026-12-09
 

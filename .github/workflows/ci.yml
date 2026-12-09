@@ -205,7 +205,7 @@ jobs:
         # `git archive` of the pushed commit, then the README's install
         # flow against a scratch prefix and the consumer built three ways.
         # The consumer checks what it computes; the check requires ctest to
-        # have run all 25 suites ("0 tests failed out of 0" is not a pass).
+        # have run all 26 suites ("0 tests failed out of 0" is not a pass).
         run: tools/release_check/release-check.sh check "$GITHUB_SHA"
 
   const-time:
@@ -290,7 +290,7 @@ jobs:
             cxx: clang++
             opts: -DBYOIO_SANITIZERS=ON
           # libFuzzer runtime is Clang-only (fuzz/CMakeLists.txt gates on it);
-          # includes the 25 test suites plus the 7 short fuzz regression runs and the
+          # includes the 26 test suites plus the 7 short fuzz regression runs and the
           # 2 deterministic seed-reachability checks.
           - name: clang-fuzz
             cxx: clang++

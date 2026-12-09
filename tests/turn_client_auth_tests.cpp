@@ -307,9 +307,9 @@ TEST_SUITE("TurnClient sans-IO: SHA256 HMAC uses the MD5-derived key (no negotia
         REQUIRE(out2.has_value());
         const auto txn2 = turn_txn_of(to_span(out2->bytes));
 
-        // RFC 8489 §9.2.2 (inherited via RFC 8656 §5): absent PASSWORD-ALGORITHM
-        // negotiation, the key is always the MD5-derived ha1, regardless of
-        // which integrity attribute carries the MAC.
+        // RFC 8489 §9.2.2 (inherited via RFC 8656 §5): this challenge lists
+        // no password algorithm, so none is named and the key is the
+        // MD5-derived ha1, whichever integrity attribute carries the MAC.
         byoio::crypto::OpenSSLCrypto crypto;
         auto key = byoio::stun::long_term_key_md5("alice", "example.org", "secret", crypto);
         TransportAddress relayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
@@ -503,5 +503,336 @@ TEST_SUITE("TurnClient sans-IO: a request that cannot be built") {
         REQUIRE(again != nullptr);
         CHECK(again->error.message == signed_message_limit);
         CHECK(h.tc.poll_write() == std::nullopt);
+    }
+}
+
+TEST_SUITE("TurnClient: password algorithms (RFC 8489 §9.2.5)") {
+    // Real HMACs throughout: NullCrypto's cannot tell one key from another.
+    // The rules are the STUN client's, pinned in stun_auth_tests.cpp -- both
+    // clients refuse, echo and choose through byoio::stun::read_challenge_
+    // algorithms(). What is this client's own is that its credentials outlive
+    // a transaction, and that a re-issue takes the old signature off.
+    using RealClient = TurnClient<byoio::crypto::OpenSSLCrypto>;
+    using byoio::crypto::OpenSSLCrypto;
+
+    struct RealHarness {
+        RealClient tc;
+        RealHarness() : tc(server, RealClient::Credentials{"alice", "example.org", "secret", ""}) {
+            tc.set_now(test_now);
+            // The first request of every test here: an Allocate, which the
+            // server challenges.
+            TurnClientCmd allocate{};
+            allocate.kind = TurnClientCmd::Kind::Allocate;
+            REQUIRE(tc.handle_write(allocate));
+        }
+        Bytes take() {
+            auto out = tc.poll_write();
+            REQUIRE(out);
+            return out->bytes;
+        }
+        void deliver(Bytes bytes) { REQUIRE(tc.handle_read({server, std::move(bytes)})); }
+    };
+
+    Bytes key_of(std::uint16_t algorithm) {
+        return *byoio::stun::long_term_key_for("alice", "example.org", "secret", algorithm,
+                                               OpenSSLCrypto{});
+    }
+
+    bool verifies(ByteSpan raw, const Bytes& key, bool sha256) {
+        OpenSSLCrypto crypto;
+        const auto verdict =
+            sha256 ? byoio::stun::verify_message_integrity_sha256(raw, to_span(key), crypto)
+                   : byoio::stun::verify_message_integrity(raw, to_span(key), crypto);
+        return verdict && verdict.value();
+    }
+
+    // SHA-256 behind an unassigned algorithm that has parameters of its own:
+    // the first supported one is SHA-256, and the list has to go back as it came.
+    PwdAlgorithms listed_sha256() {
+        PwdAlgorithms list;
+        list.algs.push_back({0x7fff, Bytes{std::byte{1}, std::byte{2}}});
+        list.algs.push_back({kPwdAlgSha256, {}});
+        list.algs.push_back({kPwdAlgMd5, {}});
+        return list;
+    }
+
+    // Nonces as canned challenges carry them. A client reads only the cookie.
+    const std::string kAnnouncing = "obMatJos2gAAA" + std::string(40, 'q');
+    const std::string kPlain = "nonce123";
+    const std::string kSilent = "obMatJos2AAAA" + std::string(40, 'q');
+
+    // A 401 or a 438 to an Allocate, from a server that supports RFC 8489.
+    Bytes make_challenge(TxnId txn, std::uint16_t code, std::string nonce,
+                         const std::optional<PwdAlgorithms>& list) {
+        TurnMessage m;
+        m.method = kMethodAllocate;
+        m.cls = MsgClass::Error;
+        m.txn_id = txn;
+        m.attrs.push_back(shared_attr(
+            kAttrErrorCode,
+            AttrValue{ErrorCode{code, code == 401 ? "Unauthenticated" : "Stale Nonce"}}));
+        m.attrs.push_back(shared_attr(kAttrRealm, AttrValue{TextAttr{"example.org"}}));
+        m.attrs.push_back(shared_attr(kAttrNonce, AttrValue{TextAttr{std::move(nonce)}}));
+        if (list) m.attrs.push_back(shared_attr(kAttrPasswordAlgorithms, AttrValue{*list}));
+        return unwrap(byoio::turn::encode(m));
+    }
+
+    // An Allocate success signed with `sha256`'s attribute under `key`, and
+    // carrying `nonce` when it has one.
+    Bytes make_success(TxnId txn, const Bytes& key, bool sha256,
+                       std::optional<std::string> nonce = std::nullopt) {
+        auto message = byoio::turn::decode(
+            to_span(make_alloc_success(txn, TransportAddress::ipv4({198, 51, 100, 50}, 50000),
+                                       TransportAddress::ipv4({192, 0, 2, 1}, 32853), 600)));
+        REQUIRE(message);
+        if (nonce) {
+            message.value().attrs.push_back(
+                shared_attr(kAttrNonce, AttrValue{TextAttr{std::move(*nonce)}}));
+        }
+        Bytes enc = unwrap(byoio::turn::encode(message.value()));
+        OpenSSLCrypto crypto;
+        const auto ok = sha256
+                            ? byoio::stun::add_message_integrity_sha256(enc, to_span(key), crypto)
+                            : byoio::stun::add_message_integrity(enc, to_span(key), crypto);
+        REQUIRE(ok);
+        return enc;
+    }
+
+    struct Sent {
+        std::optional<PwdAlgorithms> list;
+        std::optional<std::uint16_t> algorithm;
+        std::size_t sha1 = 0;
+        std::size_t sha256 = 0;
+        std::string nonce;
+    };
+
+    Sent read(const Bytes& raw) {
+        auto message = byoio::turn::decode(to_span(raw));
+        REQUIRE(message);
+        Sent out;
+        if (auto list = password_algorithms_of(message.value())) out.list = std::move(list);
+        out.algorithm = password_algorithm_of(message.value());
+        out.sha1 = count_attr(message.value(), kAttrMessageIntegrity);
+        out.sha256 = count_attr(message.value(), kAttrMessageIntegritySha256);
+        out.nonce = text_of_attr(message.value(), kAttrNonce).value_or("");
+        return out;
+    }
+
+    // A request that negotiated `algorithm` out of `list`: it carries the
+    // list as it came, names the algorithm, and is signed with
+    // MESSAGE-INTEGRITY-SHA256 under that algorithm's key -- with no
+    // MESSAGE-INTEGRITY beside it.
+    void check_negotiated(const Bytes& raw, const PwdAlgorithms& list, std::uint16_t algorithm) {
+        const auto sent = read(raw);
+        REQUIRE(sent.list);
+        CHECK(*sent.list == list);
+        CHECK(sent.algorithm == algorithm);
+        CHECK(sent.sha256 == 1);
+        CHECK(sent.sha1 == 0);
+        CHECK(verifies(to_span(raw), key_of(algorithm), true));
+    }
+
+    // The client's refusal of a challenge: an authentication error saying
+    // `why`, nothing allocated, nothing more to send.
+    void check_refused(RealHarness & h, std::uint16_t code, std::string_view why) {
+        CHECK_FALSE(h.tc.poll_write().has_value());
+        CHECK_FALSE(h.tc.allocated());
+        const auto event = h.tc.poll_read();
+        REQUIRE(event);
+        CHECK(event->kind == TurnClientEvent::Kind::Error);
+        CHECK(event->error.category == ErrorCategory::Auth);
+        CHECK(event->error.code == code);
+        CHECK(event->error.message == std::optional<std::string>{std::string{why}});
+    }
+
+    // The first exchange: the unsigned Allocate, and the listed challenge
+    // answered for it. Returns the bytes of the re-issued request.
+    Bytes negotiate(RealHarness & h) {
+        const auto probe = h.take();
+        const auto probe_shape = read(probe);
+        // §9.2.3.1: "the first request is sent as if there were no
+        // authentication or message integrity applied".
+        CHECK_FALSE(probe_shape.list.has_value());
+        CHECK_FALSE(probe_shape.algorithm.has_value());
+        CHECK(probe_shape.sha1 == 0);
+        CHECK(probe_shape.sha256 == 0);
+        h.deliver(make_challenge(turn_txn_of(to_span(probe)), 401, kAnnouncing, listed_sha256()));
+        const auto retry = h.take();
+        check_negotiated(retry, listed_sha256(), kPwdAlgSha256);
+        CHECK(read(retry).nonce == kAnnouncing);
+        CHECK_FALSE(h.tc.poll_read().has_value());
+        return retry;
+    }
+
+    TEST_CASE(
+        "a challenge that lists algorithms is answered with the list, the first supported "
+        "one, and MESSAGE-INTEGRITY-SHA256") {
+        RealHarness h;
+        const auto retry = negotiate(h);
+        h.deliver(make_success(turn_txn_of(to_span(retry)), key_of(kPwdAlgSha256), true));
+        const auto event = h.tc.poll_read();
+        REQUIRE(event);
+        CHECK(event->kind == TurnClientEvent::Kind::Allocated);
+    }
+
+    TEST_CASE("a challenge whose nonce announces algorithms it does not list is not retried") {
+        // §9.2.5: the client "MUST NOT retry the request with a new transaction".
+        RealHarness h;
+        const auto probe = h.take();
+        std::uint16_t code = 401;
+        SUBCASE("a 401") {}
+        SUBCASE("a 438") {
+            code = 438;
+        }
+        h.deliver(make_challenge(turn_txn_of(to_span(probe)), code, kAnnouncing, std::nullopt));
+        check_refused(h, code, kRefusalDroppedAlgorithms);
+    }
+
+    TEST_CASE("a challenge listing nothing a key can be derived for is not retried") {
+        RealHarness h;
+        const auto probe = h.take();
+        h.deliver(
+            make_challenge(turn_txn_of(to_span(probe)), 401, kAnnouncing, pwd_list({0x7fff})));
+        check_refused(h, 401, kRefusalUnsupportedAlgorithms);
+    }
+
+    TEST_CASE(
+        "a challenge that lists nothing is answered as before, and a list under a nonce "
+        "that announces nothing is followed") {
+        RealHarness h;
+        const auto probe = h.take();
+        std::optional<PwdAlgorithms> listed;
+        std::string nonce = kPlain;
+        SUBCASE("no cookie and no list") {}
+        SUBCASE("a list under a cookie that announces nothing") {
+            nonce = kSilent;
+            listed = listed_sha256();
+        }
+        h.deliver(make_challenge(turn_txn_of(to_span(probe)), 401, nonce, listed));
+        const auto retry = h.take();
+        const auto sent = read(retry);
+        CHECK(sent.nonce == nonce);
+        CHECK(sent.list == listed);
+        if (listed) {
+            check_negotiated(retry, *listed, kPwdAlgSha256);
+        } else {
+            // Neither attribute, and MESSAGE-INTEGRITY under the MD5 key: the
+            // request a challenge without a list always got.
+            CHECK_FALSE(sent.algorithm.has_value());
+            CHECK(sent.sha1 == 1);
+            CHECK(sent.sha256 == 0);
+            CHECK(verifies(to_span(retry), key_of(kPwdAlgMd5), false));
+        }
+    }
+
+    TEST_CASE("after a listed challenge a response signed with MESSAGE-INTEGRITY is discarded") {
+        RealHarness h;
+        const auto retry = negotiate(h);
+        const auto txn = turn_txn_of(to_span(retry));
+        const std::uint16_t named = kPwdAlgSha256;
+        SUBCASE("MESSAGE-INTEGRITY over the negotiated key") {
+            h.deliver(make_success(txn, key_of(named), false));
+            CHECK_FALSE(h.tc.poll_read().has_value());
+            CHECK_FALSE(h.tc.allocated());
+        }
+        SUBCASE("MESSAGE-INTEGRITY-SHA256 over the MD5 key") {
+            h.deliver(make_success(txn, key_of(kPwdAlgMd5), true));
+            CHECK_FALSE(h.tc.poll_read().has_value());
+            CHECK_FALSE(h.tc.allocated());
+        }
+        SUBCASE("MESSAGE-INTEGRITY-SHA256 over the negotiated key") {
+            h.deliver(make_success(txn, key_of(named), true));
+            const auto event = h.tc.poll_read();
+            REQUIRE(event);
+            CHECK(event->kind == TurnClientEvent::Kind::Allocated);
+        }
+    }
+
+    TEST_CASE("a response whose nonce announces algorithms it does not list is ignored") {
+        RealHarness h;
+        const auto retry = negotiate(h);
+        const auto txn = turn_txn_of(to_span(retry));
+        // §9.2.5, of every response but a challenge: a NONCE that starts with
+        // the nonce cookie announcing password algorithms, "but
+        // PASSWORD-ALGORITHMS is not present, the response MUST be ignored".
+        SUBCASE("announcing a list it does not carry") {
+            h.deliver(make_success(txn, key_of(kPwdAlgSha256), true, kAnnouncing));
+            CHECK_FALSE(h.tc.poll_read().has_value());
+            CHECK_FALSE(h.tc.allocated());
+            // Still alive: the same response without the nonce allocates.
+            h.deliver(make_success(txn, key_of(kPwdAlgSha256), true));
+            REQUIRE(h.tc.poll_read());
+            CHECK(h.tc.allocated());
+        }
+        SUBCASE("announcing nothing") {
+            h.deliver(make_success(txn, key_of(kPwdAlgSha256), true, kSilent));
+            CHECK(h.tc.poll_read().has_value());
+        }
+    }
+
+    TEST_CASE("a 438 on a negotiated request re-issues it with one pair and one signature") {
+        RealHarness h;
+        const auto retry = negotiate(h);
+        const std::string renewed = "obMatJos2gAAA" + std::string(40, 'r');
+        h.deliver(make_challenge(turn_txn_of(to_span(retry)), 438, renewed, listed_sha256()));
+        const auto again = h.take();
+        check_negotiated(again, listed_sha256(), kPwdAlgSha256);
+        CHECK(read(again).nonce == renewed);
+        CHECK(turn_txn_of(to_span(again)) != turn_txn_of(to_span(retry)));
+        CHECK_FALSE(h.tc.poll_read().has_value());
+        // And its response still has to be signed as it is.
+        const auto txn = turn_txn_of(to_span(again));
+        h.deliver(make_success(txn, key_of(kPwdAlgSha256), false));
+        CHECK_FALSE(h.tc.poll_read().has_value());
+        h.deliver(make_success(txn, key_of(kPwdAlgSha256), true));
+        REQUIRE(h.tc.poll_read());
+    }
+
+    TEST_CASE("a 438 that lists nothing keeps what was negotiated") {
+        RealHarness h;
+        const auto retry = negotiate(h);
+        h.deliver(make_challenge(turn_txn_of(to_span(retry)), 438, kSilent, std::nullopt));
+        const auto again = h.take();
+        // §9.2.5: "all the subsequent requests MUST be authenticated using
+        // MESSAGE-INTEGRITY-SHA256 only". A challenge that lists nothing does
+        // not take back what an earlier one negotiated.
+        check_negotiated(again, listed_sha256(), kPwdAlgSha256);
+        CHECK(read(again).nonce == kSilent);
+    }
+
+    TEST_CASE(
+        "every request after a negotiated Allocate names the algorithm, and accepts only a "
+        "response signed as it was") {
+        RealHarness h;
+        const auto retry = negotiate(h);
+        h.deliver(make_success(turn_txn_of(to_span(retry)), key_of(kPwdAlgSha256), true));
+        REQUIRE(h.tc.poll_read());
+
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
+        TurnClientCmd permission{};
+        permission.kind = TurnClientCmd::Kind::CreatePermission;
+        permission.peer = peer;
+        REQUIRE(h.tc.handle_write(permission));
+        const auto request = h.take();
+        check_negotiated(request, listed_sha256(), kPwdAlgSha256);
+        const auto message = byoio::turn::decode(to_span(request));
+        REQUIRE(message);
+        CHECK(message.value().method == kMethodCreatePermission);
+
+        // A response signed with MESSAGE-INTEGRITY does not conclude it; one
+        // signed as the request was does.
+        const auto txn = turn_txn_of(to_span(request));
+        OpenSSLCrypto crypto;
+        Bytes legacy = make_createperm_success(txn);
+        REQUIRE(byoio::stun::add_message_integrity(legacy, to_span(key_of(kPwdAlgSha256)), crypto));
+        h.deliver(std::move(legacy));
+        CHECK_FALSE(h.tc.poll_read().has_value());
+        Bytes as_sent = make_createperm_success(txn);
+        REQUIRE(byoio::stun::add_message_integrity_sha256(as_sent, to_span(key_of(kPwdAlgSha256)),
+                                                          crypto));
+        h.deliver(std::move(as_sent));
+        const auto event = h.tc.poll_read();
+        REQUIRE(event);
+        CHECK(event->kind == TurnClientEvent::Kind::PermissionOk);
     }
 }

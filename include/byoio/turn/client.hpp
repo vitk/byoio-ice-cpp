@@ -183,6 +183,13 @@ public:
         std::string realm;
         std::string password;
         std::string nonce;  // current nonce from the server
+        // The password algorithms of the challenge that was answered, and the
+        // algorithm chosen from its list (RFC 8489 §9.2.5). Both empty until a
+        // challenge lists any; with them every request carries the two
+        // attributes and MESSAGE-INTEGRITY-SHA256. (Given initialisers so that
+        // a four-field `Credentials{u, r, p, n}` compiles under -Wextra.)
+        std::optional<byoio::stun::PwdAlgorithms> password_algorithms = std::nullopt;
+        std::optional<std::uint16_t> password_algorithm = std::nullopt;
     };
 
     TurnClient(TransportAddress server, Credentials creds,
@@ -438,9 +445,12 @@ private:
         RetxState retx;
         // Whether `encoded` carries MESSAGE-INTEGRITY (i.e. creds_.nonce was
         // already established when this request was sent). Once true, the
-        // response to this specific request must be re-authenticated with
+        // the response to this specific request must be re-authenticated with
         // the same key before being trusted (RFC 8489 §9.2.5).
         bool signed_request = false;
+        // Whether this request named a password algorithm (RFC 8489 §9.2.4):
+        // its response must then be signed with MESSAGE-INTEGRITY-SHA256.
+        bool names_password_algorithm = false;
         // RFC 8489 §9.2.5: a response arrived but failed integrity
         // verification (retransmission continued); reported at give-up.
         bool saw_integrity_violation = false;
@@ -544,12 +554,15 @@ private:
 
     // A request as it goes on the wire. Before the 401 challenge (nonce
     // empty) the request carries no auth attrs. After the challenge, add
-    // USERNAME/REALM/NONCE + MESSAGE-INTEGRITY (RFC 8489 §9.2).
+    // USERNAME/REALM/NONCE + MESSAGE-INTEGRITY (RFC 8489 §9.2); after a
+    // challenge that listed password algorithms, PASSWORD-ALGORITHMS +
+    // PASSWORD-ALGORITHM + MESSAGE-INTEGRITY-SHA256 (RFC 8489 §9.2.5).
     struct BuiltRequest {
         Bytes encoded;
-        Bytes request_key;       // the key MESSAGE-INTEGRITY was computed with
+        Bytes request_key;       // the key the integrity attribute was computed with
         std::string auth_realm;  // the realm it was signed with, if any
         bool signed_request = false;
+        bool names_password_algorithm = false;
     };
 
     // Encode (and, past the challenge, sign) a request under `creds`.
@@ -564,18 +577,37 @@ private:
             replace_text_attr(m, kAttrUsername, creds.username);
             replace_text_attr(m, kAttrRealm, creds.realm);
             replace_text_attr(m, kAttrNonce, creds.nonce);
+            if (creds.password_algorithm) {
+                // RFC 8489 §9.2.5: after a challenge that listed password
+                // algorithms, the request carries the list back and names the
+                // algorithm chosen from it.
+                if (!creds.password_algorithms) {
+                    return Error{ErrorCategory::Invalid, 0,
+                                 "a password algorithm requires the list it was chosen from"};
+                }
+                byoio::stun::replace_password_algorithm_attributes(m, *creds.password_algorithms,
+                                                                   *creds.password_algorithm);
+            }
         }
         auto encoded_r = byoio::turn::encode(m);
         if (!encoded_r) return encoded_r.error();
         BuiltRequest built;
         built.encoded = std::move(encoded_r.value());
         if (!creds.nonce.empty()) {
-            built.request_key = current_key(creds);
-            if (auto r = add_message_integrity(built.encoded, to_span(built.request_key),
-                                               crypto_provider_);
-                !r)
-                return r.error();
+            auto key = current_key(creds);
+            if (!key) return key.error();
+            built.request_key = std::move(key.value());
+            // RFC 8489 §9.2.5: a request that names a password algorithm is
+            // authenticated with MESSAGE-INTEGRITY-SHA256; any other with
+            // MESSAGE-INTEGRITY.
+            auto r = creds.password_algorithm
+                         ? byoio::stun::add_message_integrity_sha256(
+                               built.encoded, to_span(built.request_key), crypto_provider_)
+                         : add_message_integrity(built.encoded, to_span(built.request_key),
+                                                 crypto_provider_);
+            if (!r) return r.error();
             built.signed_request = true;
+            built.names_password_algorithm = creds.password_algorithm.has_value();
             built.auth_realm = creds.realm;
         }
         return built;
@@ -586,16 +618,24 @@ private:
         p.request_key = std::move(built.request_key);
         p.encoded = std::move(built.encoded);
         p.signed_request = built.signed_request;
+        p.names_password_algorithm = built.names_password_algorithm;
         p.auth_realm = std::move(built.auth_realm);
         p.retx.arm(now());
         enqueue_outbound(p.encoded);
     }
 
-    // Current HMAC key: the long-term key, always MD5 (RFC 8489 §9.2.2);
-    // PASSWORD-ALGORITHM is not negotiated.
-    [[nodiscard]] Bytes current_key(const Credentials& creds) const {
-        return byoio::stun::long_term_key_md5(creds.username, creds.realm, creds.password,
-                                              crypto_provider_);
+    // The key a request is signed with: the long-term key of the algorithm
+    // the request names (RFC 8489 §18.5.1), or MD5's (§9.2.2) when it names
+    // none. An error for an algorithm no key can be derived for.
+    [[nodiscard]] result<Bytes, Error> current_key(const Credentials& creds) const {
+        if (!creds.password_algorithm) {
+            return byoio::stun::long_term_key_md5(creds.username, creds.realm, creds.password,
+                                                  crypto_provider_);
+        }
+        auto key = byoio::stun::long_term_key_for(creds.username, creds.realm, creds.password,
+                                                  *creds.password_algorithm, crypto_provider_);
+        if (!key) return Error{ErrorCategory::Invalid, 0, "unsupported password algorithm"};
+        return std::move(key.value());
     }
 
     [[nodiscard]] static bool has_attr(const TurnMessage& msg, std::uint16_t type) noexcept {
@@ -649,9 +689,11 @@ private:
     result<void, Error> handle_challenge(Pending& p, const TurnMessage& msg, std::uint16_t code);
 
     // Re-issue the original request with a fresh transaction id and the new nonce.
-    // Re-issue `p` under the realm and nonce of a challenge. The challenge's
-    // credentials are adopted only if the request can be built under them.
-    result<void, Error> reissue(Pending& p, std::string realm, std::string nonce);
+    // Re-issue `p` under the realm and nonce of a challenge, and the password
+    // algorithms it listed. The challenge's credentials are adopted only if
+    // the request can be built under them.
+    result<void, Error> reissue(Pending& p, std::string realm, std::string nonce,
+                                const byoio::stun::ChallengeAlgorithms& algorithms);
 
     static void replace_text_attr(TurnMessage& m, std::uint16_t type, std::string_view s);
 

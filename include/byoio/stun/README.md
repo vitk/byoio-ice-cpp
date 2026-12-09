@@ -15,15 +15,15 @@ Binding requests carrying a few extra attributes.
 | `message.hpp` | `StunMessage`, `MsgClass`, IANA method constants, the 14-bit message-type encode/decode (RFC 8489 §5 / App. A) |
 | `attr.hpp` | Attribute type constants, typed value structs, the `AttrValue` discriminated union, decode/encode for each attribute's value bytes |
 | `codec.hpp` | `decode()`/`encode()` for a whole message, RFC 7983 `classify()` demux, `decode_header()`/`for_each_attr()` (reused by `byoio::turn`) |
-| `auth.hpp` | Short-term key (the password itself) and long-term key derivation (`ha1 = H(user:realm:pass)`, MD5 or SHA-256), plus USERHASH. Strings are hashed as given: nothing here applies OpaqueString (RFC 8265) |
+| `auth.hpp` | Short-term key (the password itself) and long-term key derivation (`ha1 = H(user:realm:pass)`, MD5 or SHA-256), plus USERHASH. Strings are hashed as given: nothing here applies OpaqueString (RFC 8265). The password-algorithm negotiation of RFC 8489 §9.2 is written here once: the nonce cookie, the reading of PASSWORD-ALGORITHMS and PASSWORD-ALGORITHM, a server's `authenticate_long_term_request()` and a client's `read_challenge_algorithms()` |
 | `integrity.hpp` | `add_message_integrity[_sha256]()`/`add_fingerprint()` (append + sign) and the matching `verify_*()` functions |
 | `retx.hpp` | `RetxPolicy`/`RetxState`: parameterizable exponential-backoff retransmission, shared by `StunClientTransaction`, `TurnClient`, and ICE's `CheckClientTransaction` |
 | `client.hpp` | `StunClientTransaction`: one Binding transaction, client side |
 | `server.hpp` | `StunServerAgent`: the Binding handler TURN's server also builds on |
 | `uri.hpp` | `parse_stun_uri()` (RFC 7064) + the sans-IO `StunDiscovery` machine and `DnsResolver` concept |
 | `txn_id.hpp` | `random_txn_id(crypto)`: the one place a fresh 96-bit transaction ID is drawn, from the `CryptoProvider` (RFC 8489 §5) |
-| `nonce.hpp` | `ServerNonces`: source-bound, expiring NONCE values that an issuing server can verify (RFC 8489 §14.10) |
-| `validate.hpp` | `check_response()`: the response-validation pipeline the three clients share (class and method, FINGERPRINT, integrity, the unsigned 401/438 exemption) |
+| `nonce.hpp` | `ServerNonces`: source-bound, expiring NONCE values that an issuing server can verify (RFC 8489 §14.10); each starts with the §9.2 nonce cookie and remembers the password algorithms its challenge listed |
+| `validate.hpp` | `check_response()`: the response-validation pipeline the three clients share (class and method, FINGERPRINT, integrity, the unsigned 401/438 exemption), and two rules of RFC 8489 §9.2.5 about a response's shape: MESSAGE-INTEGRITY-SHA256 only once the request named a password algorithm, and no response whose nonce announces algorithms it does not list |
 
 ## A Binding exchange, precisely
 
@@ -88,8 +88,16 @@ Clients allow at most three challenge retries per operation (including the
 initial 401). Another 401 requires changed credentials; 438 preserves the realm
 and can renew an opaque nonce even if its value is repeated. Unsigned 401/438
 are supported; supplied integrity on a challenge to a signed request must verify.
-Full password-algorithm negotiation and nonce-cookie security-feature bits remain
-unsupported. Entropy follows the platform caveat documented in `txn_id.hpp`.
+Password algorithms are negotiated (RFC 8489 §9.2): a challenge lists what the
+policy can derive keys for as PASSWORD-ALGORITHMS, the nonce cookie announces
+that, and a request echoes the list and names PASSWORD-ALGORITHM. A request
+naming an algorithm is authenticated with that algorithm's key and answered
+with MESSAGE-INTEGRITY-SHA256; one naming neither is processed as MD5 and
+answered with MESSAGE-INTEGRITY. A policy that returns H(A1) from
+`long_term_key()` offers MD5 alone; one that overrides `long_term_password()`
+can list `kPwdAlgSha256` too, most preferred first. Username anonymity
+(`USERHASH` in requests) is not negotiated. Entropy follows the platform
+caveat documented in `txn_id.hpp`.
 
 `StunServerAgent` additionally caches the last 40 seconds of transaction
 IDs (RFC 8489 §6.3.1): a retransmitted request (same source and txn ID) gets the
@@ -123,6 +131,7 @@ port (defaulting to 3478/5349 per RFC 7064).
 | `tests/stun_tests.cpp` | Message/attribute codec round-trips, RFC 5769 + RFC 8489 Appendix B.1 vectors, RFC 7983 demux |
 | `tests/stun_client_tests.cpp` | `StunClientTransaction`: success, 401/438 reauth, 300 alternate server, timeout |
 | `tests/stun_server_tests.cpp` | `StunServerAgent`: Binding handling, retransmission idempotency, 420/400 errors |
+| `tests/stun_auth_tests.cpp` | Password-algorithm negotiation (RFC 8489 §9.2): the helpers in `auth.hpp`, the nonce cookie, the STUN server's side and the STUN client's, and a client against a server |
 | `tests/stun_uri_tests.cpp` | `parse_stun_uri()` cases + `StunDiscovery` driven with a fake `DnsResolver` |
 
 See [`tests/README.md`](../../../tests/README.md) for the full test-suite

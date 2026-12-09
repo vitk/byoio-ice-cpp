@@ -85,6 +85,22 @@ public:
                                                              std::string_view /*realm*/) const {
         return std::nullopt;
     }
+    // The password algorithms this server derives keys for (RFC 8489 §9.2.4,
+    // §18.5.1), most preferred first. Every 401 and 438 lists them as
+    // PASSWORD-ALGORITHMS, and the nonce cookie announces the feature (§9.2).
+    // MD5 alone by default: it is the only algorithm a key from
+    // long_term_key() serves. A policy that overrides long_term_password()
+    // lists SHA-256 here, and may leave MD5 out.
+    [[nodiscard]] virtual std::vector<std::uint16_t> password_algorithms() const {
+        return {kPwdAlgMd5};
+    }
+    // The user's password in `realm`, for the algorithms whose key is derived
+    // from it (§18.5.1): SHA-256 always, and MD5 when long_term_key() has no
+    // key for the user. A policy that keeps H(A1) alone (§9.2.2) has none.
+    [[nodiscard]] virtual std::optional<std::string> long_term_password(
+        std::string_view /*username*/, std::string_view /*realm*/) const {
+        return std::nullopt;
+    }
 };
 
 // ---- Method handler concept (lets TURN register extra methods) ----
@@ -235,15 +251,11 @@ private:
     // proceed.
     std::optional<result<void, Error>> authenticate(const StunMessage& req, TransportAddress src,
                                                     ByteSpan raw) {
-        // RFC 8489 defines two integrity algorithms (§14.5/§14.6); a request may
-        // carry either (or, during migration, both). Verify with whichever
-        // algorithm the request actually used -- previously this always called
-        // the SHA1 verifier, so a SHA256-only request with a perfectly valid
-        // MAC was rejected with 401. Prefer SHA256 when both are present, per
-        // RFC 8489's bid-down-resistant intent.
-        const bool has_sha256 = has_attr(req, kAttrMessageIntegritySha256);
-        const bool has_sha1 = has_attr(req, kAttrMessageIntegrity);
-        if (!has_sha256 && !has_sha1) {
+        // RFC 8489 §9.2.4, first bullet: a request with no integrity attribute
+        // is answered with 401. A request may carry MESSAGE-INTEGRITY,
+        // MESSAGE-INTEGRITY-SHA256 or, during migration, both; which one
+        // authenticated it is decided in authenticate_long_term_request().
+        if (!has_attr(req, kAttrMessageIntegritySha256) && !has_attr(req, kAttrMessageIntegrity)) {
             return send_error(req, src, 401, "Unauthenticated");
         }
         auto username = text_attr(req, kAttrUsername);
@@ -251,18 +263,13 @@ private:
             return send_error(req, src, 400, "Bad Request");
         }
         if (realm_of(req) != default_realm_) return send_error(req, src, 401, "Unauthenticated");
-        auto key = creds_->long_term_key(*username, default_realm_);
-        if (!key) {
-            return send_error(req, src, 401, "Unauthenticated");
-        }
-        auto verified = has_sha256 ? verify_message_integrity_sha256(raw, to_span(*key), crypto_)
-                                   : verify_message_integrity(raw, to_span(*key), crypto_);
-        if (!verified || !verified.value()) {
-            return send_error(req, src, 401, "Unauthenticated");
-        }
-        const auto nonce = text_attr(req, kAttrNonce);
-        if (!nonce || !nonces_.valid(*nonce, src, now(), crypto_))
-            return send_error(req, src, 438, "Stale Nonce");
+        // RFC 8489 §9.2.4 from the third bullet to the last: the password
+        // algorithm check, the key, the integrity, the nonce. Written once for
+        // both servers (byoio/stun/auth.hpp).
+        const auto auth = authenticate_long_term_request(*creds_, *username, default_realm_,
+                                                         *text_attr(req, kAttrNonce), req, raw, src,
+                                                         now(), crypto_, nonces_);
+        if (auth.error) return send_error(req, src, auth.error, auth.reason);
         return std::nullopt;
     }
 
@@ -281,33 +288,31 @@ private:
         auto enc_r = encode(resp);
         if (!enc_r) return enc_r.error();
         Bytes enc = std::move(enc_r.value());
-        // RFC 8489 §9.2.4's final paragraph: a response MUST use
+        // RFC 8489 §9.2.4's final paragraph: a response carries
         // MESSAGE-INTEGRITY-SHA256 unless the request was processed as though
         // PASSWORD-ALGORITHM was MD5 (because it contained neither
-        // PASSWORD-ALGORITHMS nor PASSWORD-ALGORITHM) -- in which case
-        // MESSAGE-INTEGRITY (SHA1) MUST be used instead. This server never
-        // implements that negotiation, so every request falls into the latter
-        // case: the response always signs with SHA1, regardless of which
-        // integrity attribute authenticated the request (that's a separate
-        // decision -- see authenticate()'s algorithm selection -- not
-        // something to mirror here).
+        // PASSWORD-ALGORITHMS nor PASSWORD-ALGORITHM) -- then MESSAGE-INTEGRITY
+        // is used instead. The key is the one the request authenticated with:
+        // the long-term key for its username, derived under the algorithm the
+        // request names, or MD5.
         const bool has_integrity =
             has_attr(req, kAttrMessageIntegritySha256) || has_attr(req, kAttrMessageIntegrity);
         if (sign && has_integrity && creds_ && realm_of(req) == default_realm_) {
-            // Long-term: key = ha1 for the username that authenticated the
+            // Long-term: the key for the username that authenticated the
             // request. Sign exactly once (authenticate() already rejected
             // malformed/multi-USERNAME requests, but a duplicated USERNAME
-            // here used to append a second -- malformed -- MESSAGE-INTEGRITY
-            // attribute to the response), and propagate a signing failure
-            // instead of sending the response unsigned.
+            // here used to append a second -- malformed -- integrity attribute
+            // to the response), and propagate a signing failure instead of
+            // sending the response unsigned.
             for (const auto& a : req.attrs) {
                 if (a.type != kAttrUsername) continue;
                 if (const auto* t = std::get_if<TextAttr>(&a.value)) {
-                    auto key = creds_->long_term_key(t->s, default_realm_);
+                    auto key = long_term_key_of(*creds_, t->s, default_realm_,
+                                                request_password_algorithm(req), crypto_);
                     if (key) {
-                        if (auto r = add_message_integrity(enc, to_span(*key), crypto_); !r) {
-                            return r.error();
-                        }
+                        auto r = add_long_term_response_integrity(
+                            enc, to_span(*key), request_names_password_algorithm(req), crypto_);
+                        if (!r) return r.error();
                     }
                     break;
                 }
@@ -345,9 +350,11 @@ private:
         resp.txn_id = req.txn_id;
         resp.attrs.push_back({kAttrErrorCode, ErrorCode{code, std::string{reason}}});
         if (code == 401 || code == 438) {
-            // Unauthenticated: challenge with REALM + NONCE.
-            resp.attrs.push_back({kAttrRealm, TextAttr{default_realm_}});
-            resp.attrs.push_back({kAttrNonce, TextAttr{nonces_.issue(src, now(), crypto_)}});
+            // RFC 8489 §9.2.4: a challenge carries REALM, a NONCE and the
+            // password algorithms -- the list the request under that nonce has
+            // to carry back.
+            add_challenge_attributes(resp, default_realm_, src, now(), offered_algorithms(),
+                                     nonces_, crypto_);
         }
         if (code == 420) {
             // Unknown Attribute: list the unknown comprehension-required attrs.
@@ -360,6 +367,12 @@ private:
             resp.attrs.push_back({kAttrUnknownAttributes, std::move(ua)});
         }
         return send_response(req, src, resp, code != 401);
+    }
+
+    // The password algorithms a challenge lists (RFC 8489 §9.2.4); an agent
+    // with no policy offers none.
+    [[nodiscard]] std::vector<std::uint16_t> offered_algorithms() const {
+        return creds_ ? offered_password_algorithms(*creds_) : std::vector<std::uint16_t>{};
     }
 
     // Extract the REALM from a request (or use the server's default).

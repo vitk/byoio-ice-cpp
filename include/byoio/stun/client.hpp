@@ -72,6 +72,15 @@ struct StunClientCmd {
     std::string nonce;                    // learned from 401/438 challenge
     bool fingerprint = false;
     bool long_term = false;  // Start with an anonymous challenge probe when nonce is unknown.
+    // The password algorithms of the challenge that was answered, and the
+    // algorithm chosen from its list (RFC 8489 §9.2.5), as
+    // read_challenge_algorithms() reports them. Both empty for a first request
+    // (§9.2.3.1) and for one answered by a challenge that listed none. With
+    // them the request carries both attributes and MESSAGE-INTEGRITY-SHA256.
+    // (Given initialisers so that a shorter braced `StunClientCmd{...}`
+    // compiles under -Wextra.)
+    std::optional<PwdAlgorithms> password_algorithms = std::nullopt;
+    std::optional<std::uint16_t> password_algorithm = std::nullopt;
 };
 
 // ---- Types pulled out by the adapter ----
@@ -132,6 +141,7 @@ public:
         check.require_fingerprint = cmd_.fingerprint;
         check.signed_request = !request_key_.empty();
         check.long_term = cmd_.long_term || !cmd_.realm.empty();
+        check.require_sha256 = !request_key_.empty() && cmd_.password_algorithm.has_value();
         auto verdict = check_response(to_span(dg.data), check, to_span(request_key_), crypto_);
         if (!verdict) return {};  // defensive: malformed counts as a discard
         if (verdict.value() == ResponseVerdict::Discard) return {};
@@ -157,6 +167,14 @@ public:
                          "long-term authentication requires credentials"};
         if (cmd.long_term && !cmd.nonce.empty() && cmd.realm.empty())
             return Error{ErrorCategory::Invalid, 0, "a long-term nonce requires a realm"};
+        if (cmd.password_algorithm && !cmd.long_term && cmd.realm.empty())
+            return Error{ErrorCategory::Invalid, 0,
+                         "a password algorithm requires long-term authentication"};
+        if (cmd.password_algorithm && !cmd.password_algorithms)
+            return Error{ErrorCategory::Invalid, 0,
+                         "a password algorithm requires the list it was chosen from"};
+        if (cmd.password_algorithm && !password_algorithm_supported(*cmd.password_algorithm))
+            return Error{ErrorCategory::Invalid, 0, "unsupported password algorithm"};
         cmd_ = std::move(cmd);
         auth_rounds_ = 0;
         done_ = false;
@@ -283,6 +301,16 @@ private:
         if (!cmd_.nonce.empty()) {
             m.attrs.push_back({kAttrNonce, TextAttr{cmd_.nonce}});
         }
+        // After a challenge that listed password algorithms the request
+        // carries the list back and names the algorithm chosen from it (RFC
+        // 8489 §9.2.5); a first request (§9.2.3.1), and one answered by a
+        // challenge that listed none, does not.
+        const bool names_algorithm =
+            cmd_.password_algorithm.has_value() && !probe && !cmd_.realm.empty();
+        if (names_algorithm) {
+            replace_password_algorithm_attributes(m, *cmd_.password_algorithms,
+                                                  *cmd_.password_algorithm);
+        }
         Bytes key;
         if (cmd_.username && cmd_.password && !probe) {
             if (cmd_.realm.empty()) {
@@ -290,6 +318,15 @@ private:
                 const auto& pw = *cmd_.password;
                 key.assign(reinterpret_cast<const std::byte*>(pw.data()),
                            reinterpret_cast<const std::byte*>(pw.data()) + pw.size());
+            } else if (cmd_.password_algorithm) {
+                // Long-term, negotiated: the key of the algorithm the request
+                // names (RFC 8489 §18.5.1).
+                auto derived = long_term_key_for(*cmd_.username, cmd_.realm, *cmd_.password,
+                                                 *cmd_.password_algorithm, crypto_);
+                if (!derived) {
+                    return Error{ErrorCategory::Invalid, 0, "unsupported password algorithm"};
+                }
+                key = std::move(derived.value());
             } else {
                 // Long-term: key = ha1 = MD5(user:realm:password).
                 key = long_term_key_md5(*cmd_.username, cmd_.realm, *cmd_.password, crypto_);
@@ -299,7 +336,12 @@ private:
         if (!enc_r) return enc_r.error();
         Bytes enc = std::move(enc_r.value());
         if (!key.empty()) {
-            if (auto r = add_message_integrity(enc, to_span(key), crypto_); !r) return r.error();
+            // RFC 8489 §9.2.5: a request that names a password algorithm is
+            // authenticated with MESSAGE-INTEGRITY-SHA256; any other with
+            // MESSAGE-INTEGRITY.
+            auto r = names_algorithm ? add_message_integrity_sha256(enc, to_span(key), crypto_)
+                                     : add_message_integrity(enc, to_span(key), crypto_);
+            if (!r) return r.error();
         }
         if (cmd_.fingerprint) {
             if (auto r = add_fingerprint(enc, crypto_); !r) return r.error();
@@ -335,6 +377,18 @@ private:
         return {};
     }
 
+    // End the transaction on a challenge that will not be answered.
+    result<void, Error> fail_challenge(std::uint16_t code, std::string_view why) {
+        done_ = true;
+        retx_.cancel();
+        emit(StunClientEvent{StunClientEvent::Kind::Error,
+                             {},
+                             {},
+                             code,
+                             Error{ErrorCategory::Auth, code, std::string{why}}});
+        return {};
+    }
+
     result<void, Error> handle_error(const StunMessage& msg) {
         std::uint16_t code = 0;
         std::optional<TransportAddress> alt;
@@ -359,23 +413,30 @@ private:
                     if (const auto* value = std::get_if<TextAttr>(&a.value)) nonce = value->s;
                 }
             }
+            // RFC 8489 §9.2.5 has the nonce cookie tested first. A challenge
+            // whose nonce announces password algorithms but lists none had the
+            // list taken away on the road (§9.2.1), and one listing nothing a
+            // key can be derived for cannot be answered: the client "MUST NOT
+            // retry the request with a new transaction".
+            auto algorithms = read_challenge_algorithms(msg, nonce);
+            if (algorithms.refuse) return fail_challenge(code, algorithms.refusal);
             // RFC 8489 §9.2.5: changing only the nonce does not authorize
             // another 401 retry. A 438 renews the nonce independently.
             if (!cmd_.username || !cmd_.password || !has_realm ||
                 !retry_authentication_challenge(code, request_realm_, realm, nonce, auth_rounds_)) {
-                done_ = true;
-                retx_.cancel();
-                emit(StunClientEvent{StunClientEvent::Kind::Error,
-                                     {},
-                                     {},
-                                     code,
-                                     Error{ErrorCategory::Auth, code,
-                                           "invalid or repeated authentication challenge"}});
-                return {};
+                return fail_challenge(code, "invalid or repeated authentication challenge");
             }
             ++auth_rounds_;
             cmd_.realm = std::move(realm);
             cmd_.nonce = std::move(nonce);
+            // A challenge that lists password algorithms is negotiated with.
+            // One that lists none leaves what an earlier one negotiated in
+            // place: §9.2.5 has every request after a listed challenge signed
+            // with MESSAGE-INTEGRITY-SHA256 only.
+            if (algorithms.listed) {
+                cmd_.password_algorithms = std::move(algorithms.listed);
+                cmd_.password_algorithm = algorithms.algorithm;
+            }
             done_ = false;
             return send_request();
         }

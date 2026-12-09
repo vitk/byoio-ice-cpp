@@ -43,7 +43,8 @@ inline result<void, Error> TurnServerAgent<CP>::expire_pending_allocates(TimePoi
         // first left the rest due-but-alive for a tick each, with
         // poll_timeout() reporting a past deadline the whole time.
         if (auto r = finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm,
-                                     resp, pa.request_key, pa.had_fingerprint);
+                                     resp, pa.request_key, pa.had_fingerprint,
+                                     byoio::stun::kPwdAlgMd5, pa.response_sha256);
             !r) {
             return r;
         }

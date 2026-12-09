@@ -17,10 +17,12 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include "byoio/core/bytes.hpp"
 #include "byoio/core/error.hpp"
@@ -125,6 +127,66 @@ inline byoio::turn::TurnAttr shared_attr(std::uint16_t type, byoio::stun::AttrVa
     a.type = type;
     a.value = byoio::turn::TurnAttrValue(std::in_place_type<byoio::stun::AttrValue>, std::move(v));
     return a;
+}
+
+// ---- Password algorithms (RFC 8489 §9.2) ----
+// For the server, client and nonce tests of the negotiation, which live in
+// three executables.
+
+// A PASSWORD-ALGORITHMS value out of algorithm numbers that take no
+// parameters: pwd_list({kPwdAlgMd5}).
+inline byoio::stun::PwdAlgorithms pwd_list(const std::vector<std::uint16_t>& algorithms) {
+    byoio::stun::PwdAlgorithms out;
+    for (const auto algorithm : algorithms) out.algs.push_back({algorithm, {}});
+    return out;
+}
+
+// What a message says about password algorithms: PASSWORD-ALGORITHMS where
+// `list` is set, PASSWORD-ALGORITHM where `algorithm` is. Either can be
+// absent, which is what the shapes §9.2.4 refuses need.
+struct AlgorithmPair {
+    std::optional<byoio::stun::PwdAlgorithms> list;
+    std::optional<std::uint16_t> algorithm;
+};
+
+// Put `pair` on a StunMessage or a TurnMessage as it stands.
+template <class Msg>
+void add_algorithm_pair(Msg& msg, const AlgorithmPair& pair) {
+    if (pair.list) msg.attrs.push_back({byoio::stun::kAttrPasswordAlgorithms, *pair.list});
+    if (pair.algorithm) {
+        msg.attrs.push_back(
+            {byoio::stun::kAttrPasswordAlgorithm, byoio::stun::PwdAlgorithm{*pair.algorithm}});
+    }
+}
+
+// How many attributes of `type` the message carries.
+template <class Msg>
+std::size_t count_attr(const Msg& msg, std::uint16_t type) {
+    std::size_t n = 0;
+    for (const auto& a : msg.attrs) n += a.type == type;
+    return n;
+}
+
+// The text of a StunMessage's first attribute of `type`, when it is a text
+// one; the same for a TurnMessage below.
+inline std::optional<std::string> text_of_attr(const byoio::stun::StunMessage& msg,
+                                               std::uint16_t type) {
+    for (const auto& a : msg.attrs) {
+        if (a.type != type) continue;
+        if (const auto* text = std::get_if<byoio::stun::TextAttr>(&a.value)) return text->s;
+    }
+    return std::nullopt;
+}
+
+inline std::optional<std::string> text_of_attr(const byoio::turn::TurnMessage& msg,
+                                               std::uint16_t type) {
+    for (const auto& a : msg.attrs) {
+        if (a.type != type) continue;
+        if (const auto* shared = std::get_if<byoio::stun::AttrValue>(&a.value)) {
+            if (const auto* text = std::get_if<byoio::stun::TextAttr>(shared)) return text->s;
+        }
+    }
+    return std::nullopt;
 }
 
 }  // namespace byoio::test

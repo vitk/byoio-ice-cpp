@@ -18,6 +18,9 @@ inline result<void, Error> TurnServerAgent<CP>::dispatch_request(const TurnMessa
                                                                  TransportAddress src,
                                                                  ByteSpan raw) {
     std::optional<Bytes> authenticated_key;
+    // With `authenticated_key`: whether the request named a password
+    // algorithm, which decides the attribute its response is signed with.
+    bool response_sha256 = false;
     // Long-term authentication for request methods (RFC 8656 §5).
     if (creds_ != nullptr) {
         if (!req_had_integrity(req)) {
@@ -25,28 +28,22 @@ inline result<void, Error> TurnServerAgent<CP>::dispatch_request(const TurnMessa
         }
         auto username = text_attr(req, kAttrUsername);
         auto realm = text_attr(req, kAttrRealm);
-        if (!username || !realm || !text_attr(req, kAttrNonce)) {
+        auto nonce = text_attr(req, kAttrNonce);
+        if (!username || !realm || !nonce) {
             return send_error(req, src, 400, "Bad Request");
         }
         if (*realm != default_realm_) return send_error(req, src, 401, "Unauthenticated");
-        auto key = creds_->long_term_key(*username, default_realm_);
-        if (!key) {
-            return send_error(req, src, 401, "Unauthenticated");
-        }
-        // RFC 8489 §9.2.4 (inherited via RFC 8656 §5): verify using
-        // MESSAGE-INTEGRITY-SHA256 when present, else MESSAGE-INTEGRITY --
-        // previously this always checked SHA1 alone, so a request with a
-        // valid SHA1 MAC but an *invalid* SHA256 one was wrongly accepted.
-        const bool has_sha256 = req_integrity_is_sha256(req);
-        auto v = has_sha256 ? verify_message_integrity_sha256(raw, to_span(*key), crypto_)
-                            : verify_message_integrity(raw, to_span(*key), crypto_);
-        if (!v || !v.value()) {
-            return send_error(req, src, 401, "Unauthenticated");
-        }
-        const auto nonce = text_attr(req, kAttrNonce);
-        if (!nonce || !nonces_.valid(*nonce, src, now(), crypto_))
-            return send_error(req, src, 438, "Stale Nonce");
-        authenticated_key = std::move(key);
+        // RFC 8489 §9.2.4 (inherited via RFC 8656 §5) from the third bullet to
+        // the last: the password algorithm check, the key, the integrity --
+        // MESSAGE-INTEGRITY-SHA256 when present, else MESSAGE-INTEGRITY (this
+        // used to check SHA1 alone, so a request with a valid SHA1 MAC but an
+        // *invalid* SHA256 one was wrongly accepted) -- and the nonce. Written
+        // once for both servers (byoio/stun/auth.hpp).
+        const auto auth = byoio::stun::authenticate_long_term_request(
+            *creds_, *username, default_realm_, *nonce, req, raw, src, now(), crypto_, nonces_);
+        if (auth.error) return send_error(req, src, auth.error, auth.reason);
+        authenticated_key = std::move(auth.key);
+        response_sha256 = auth.response_sha256;
         // RFC 8656 §5: authentication does not authorize a different user
         // to modify an allocation already owned by this transport tuple.
         auto allocation = allocations_.find(src);
@@ -80,7 +77,7 @@ inline result<void, Error> TurnServerAgent<CP>::dispatch_request(const TurnMessa
     }
     switch (req.method) {
         case kMethodAllocate:
-            return handle_allocate(req, src, std::move(authenticated_key));
+            return handle_allocate(req, src, std::move(authenticated_key), response_sha256);
         case kMethodRefresh:
             return handle_refresh(req, src);
         case kMethodCreatePermission:
@@ -111,7 +108,8 @@ inline std::uint32_t TurnServerAgent<CP>::desired_lifetime(const TurnMessage& re
 template <class CP>
 inline result<void, Error> TurnServerAgent<CP>::handle_allocate(const TurnMessage& req,
                                                                 TransportAddress src,
-                                                                std::optional<Bytes> request_key) {
+                                                                std::optional<Bytes> request_key,
+                                                                bool response_sha256) {
     // 437 Allocation Mismatch: a 5-tuple already has an allocation. An
     // expired-but-unswept one is retired instead -- a fresh Allocate is
     // exactly how the client replaces it, and the 437 was for the live
@@ -192,6 +190,7 @@ inline result<void, Error> TurnServerAgent<CP>::handle_allocate(const TurnMessag
     pa.realm = text_attr(req, kAttrRealm);
     pa.family = family;
     pa.request_key = std::move(request_key);
+    pa.response_sha256 = response_sha256;
     pa.lifetime = desired_lifetime(req, false);
     pa.created_at = now();
     pa.had_fingerprint = req_had_fingerprint(req);
