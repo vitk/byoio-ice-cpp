@@ -32,6 +32,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.20.0] — 2026-12-10
+
 ### Added
 
 - **Password-algorithm negotiation in the long-term credential mechanism
