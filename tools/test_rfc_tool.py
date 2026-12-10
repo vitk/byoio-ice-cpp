@@ -30,6 +30,7 @@ import re
 import sys
 import tempfile
 import unittest
+import urllib.error
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -654,6 +655,60 @@ class Fetch(unittest.TestCase):
         (rfc_tool.CACHE_DIR / f"rfc{NUMBER}.txt").write_text("Example\n", encoding="utf-8")
         code, out, message = self.fetch(str(NUMBER))
         self.assertEqual((code, out, message), (None, f"RFC {NUMBER}: cached\n", ""))
+
+    def server_answers(self, status, serves=()):
+        """Make every download raise an HTTP error of `status`, except the RFC
+        numbers in `serves`, which are served. Returns the URLs asked for."""
+        asked = []
+
+        class Response:
+            def read(self):
+                return b"Example\n"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def urlopen(request, timeout):
+            asked.append(request.full_url)
+            if any(request.full_url.endswith(f"rfc{n}.txt") for n in serves):
+                return Response()
+            raise urllib.error.HTTPError(request.full_url, status, "Not Found", {}, None)
+
+        self.addCleanup(setattr, rfc_tool.urllib.request, "urlopen", rfc_tool.urllib.request.urlopen)
+        rfc_tool.urllib.request.urlopen = urlopen
+        return asked
+
+    def test_an_http_error_is_reported_for_both_kinds_of_document(self):
+        # The RFC Editor's answer to a number that is not an RFC's, and the
+        # IETF archive's to a draft it does not keep. An HTTPError is not a
+        # URLError, which is the branch the tests above take.
+        for key, line, what in ((str(NUMBER), f"RFC {NUMBER}", "RFC(s)"),
+                                (DRAFT, DRAFT, "document(s)")):
+            with self.subTest(key=key):
+                asked = self.server_answers(404)
+                code, out, message = self.fetch(key)
+                self.assertEqual((code, out, message),
+                                 (1, f"{line}: error: HTTP 404\n",
+                                  f"1 of 1 {what} could not be fetched (see above).\n"))
+                self.assertEqual([url.rsplit("/", 1)[1] for url in asked],
+                                 [f"rfc{NUMBER}.txt"] if key == str(NUMBER) else [f"{DRAFT}.txt"])
+                self.assertEqual(list(rfc_tool.CACHE_DIR.iterdir()), [])
+
+    def test_the_rest_are_fetched_after_an_http_error(self):
+        # `fetch --all` is where an HTTP error is met: one document the server
+        # refuses is counted, and the ones after it are still downloaded.
+        asked = self.server_answers(404, serves=(NUMBER + 1,))
+        code, out, message = self.fetch(str(NUMBER), str(NUMBER + 1))
+        self.assertEqual((code, out, message),
+                         (1, f"RFC {NUMBER}: error: HTTP 404\nRFC {NUMBER + 1}: fetched\n",
+                          "1 of 2 RFC(s) could not be fetched (see above).\n"))
+        self.assertEqual([url.rsplit("/", 1)[1] for url in asked],
+                         [f"rfc{NUMBER}.txt", f"rfc{NUMBER + 1}.txt"])
+        self.assertEqual(sorted(path.name for path in rfc_tool.CACHE_DIR.iterdir()),
+                         ["index.json", f"rfc{NUMBER + 1}.txt"])
 
 
 DRAFT = "draft-ietf-example-mdns-01"

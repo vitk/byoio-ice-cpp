@@ -245,7 +245,7 @@ def fetch_one(key: int | str, force: bool) -> tuple[int | str, str]:
         with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_SECONDS) as resp:
             data = resp.read()
     except urllib.error.HTTPError as e:
-        return number, f"error: HTTP {e.code}"
+        return key, f"error: HTTP {e.code}"
     except urllib.error.URLError as e:
         return key, f"error: {e.reason}"
     CACHE_DIR.mkdir(parents=True, exist_ok=True)

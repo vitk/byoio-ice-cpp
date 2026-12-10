@@ -41,6 +41,20 @@ people reading the history -- not a compatibility promise.
   printed before it is written, and the line it fails on is printed before
   it is changed. No code, test or other document changed.
 
+### Fixed
+
+- **`rfc_tool.py fetch` reports an HTTP error instead of stopping with a
+  `NameError`.** The branch that handles the server's refusal -- a 404 for a
+  number that is not an RFC's or a draft the archive does not keep, a 429,
+  a 500 -- returned a name that exists only in another function. So any HTTP
+  error ended the command with a traceback, and a list of documents or
+  `fetch --all` stopped at the first one. It now prints `error: HTTP <code>`
+  for that document, fetches the rest and exits 1 with the count, as the
+  tests of a failed download already said it does. Those failed with a
+  `URLError`, the sibling branch, which is how this one stayed untested from
+  the tool's first commit; two tests now inject an `HTTPError`, for an RFC's
+  number and for a draft's name.
+
 ## [0.20.0] — 2026-12-10
 
 ### Added
