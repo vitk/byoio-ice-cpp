@@ -154,7 +154,7 @@ def selftest(cxx=DEFAULT_CXX, out=sys.stdout):
             (inc / "api").mkdir(parents=True)
             kw.get("tree", _good_tree)(inc)
             buf = io.StringIO()
-            status, failed = check(inc, "api", cxx_, flags, out=buf, **{k: v for k, v in kw.items() if k != "tree"})
+            status, _ = check(inc, "api", cxx_, flags, out=buf, **{k: v for k, v in kw.items() if k != "tree"})
             text = buf.getvalue()
         missing = [s for s in must if s not in text]
         present = [s for s in must_not if s in text]

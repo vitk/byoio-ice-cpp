@@ -315,7 +315,7 @@ def cpp_comment_spans(text):
 
 
 def cpp_units(path, text):
-    spans, pos = [], 0
+    spans = []
     for start, end in cpp_comment_spans(text):
         line_start = text.rfind("\n", 0, start) + 1
         if text.startswith("//", start) and not text[line_start:start].strip():
@@ -654,7 +654,7 @@ def selftest(out=sys.stdout):
             for rel, text in files.items():
                 _write(root / rel, text)
             buf = io.StringIO()
-            status, findings, _ = scan(root, cache, minimum=minimum, out=buf)
+            status, _, _ = scan(root, cache, minimum=minimum, out=buf)
             text = buf.getvalue()
         missing = [s for s in must if s not in text]
         present = [s for s in must_not if s in text]

@@ -234,7 +234,7 @@ def main(argv):
             status, output = run(copy, ["selftest"])
             if name.startswith("CONTROL"):
                 ok, reason = judge_control(name, False, applied, status, output)
-                ok, reason = ok, "the selftest still passes, as it must" if ok else reason
+                reason = "the selftest still passes, as it must" if ok else reason
             else:
                 ok, reason = judge_selftest(name, applied, status, output)
             bad += not ok

@@ -41,6 +41,16 @@ people reading the history -- not a compatibility promise.
   printed before it is written, and the line it fails on is printed before
   it is changed. No code, test or other document changed.
 
+### Changed
+
+- **Four names that nothing read are gone from the repository's tools.**
+  The header check's selftest, the quotation gate's `cpp_units()` and its
+  selftest, and the gate's mutation test each assigned a variable that was
+  never read: `failed`, `pos`, `findings`, and an `ok` assigned to itself
+  beside a reason it rewrote. No verdict, output or test changed: with the
+  lines as they were and with them tidied, each tool's selftest and
+  mutation test printed the same 20,996 bytes, log for log.
+
 ### Fixed
 
 - **`rfc_tool.py fetch` reports an HTTP error instead of stopping with a
