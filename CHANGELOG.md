@@ -40,6 +40,18 @@ people reading the history -- not a compatibility promise.
   shapes the data shows all along, so the lines a pattern must match are
   printed before it is written, and the line it fails on is printed before
   it is changed. No code, test or other document changed.
+- **A tool reads out what a release changed in the public declarations.**
+  `tools/api_delta.py OLD [NEW]` reads every declaration of the public
+  headers from each tree through libclang -- name, kind, type and access --
+  and reports what is new, gone or changed, with the counts a release's
+  notes quote. It is a report, not a gate: exit 0 whatever it says, and
+  exit 2 only when the run proved nothing. `tools/test_api_delta.py` holds
+  the reader to a fixture's known rows, breaks each of its rules in turn and
+  requires a row to move, and accepts the tool on the delta of v0.19.2
+  against v0.20.0 as that release recorded it: 72 declarations by status,
+  access and name. CI runs the tests in the `tools` job, with the binding
+  pinned in the tool's script block, and then the delta of the pushed commit
+  since the last tag; that job's checkout now fetches the whole history.
 
 ### Changed
 

@@ -236,3 +236,59 @@ git-ignored); `JOBS` is the number of parallel compile jobs (default 4);
 `BYOIO_REPOSITORY` is what FetchContent clones from (default: this clone --
 CI passes its own checkout, so the job needs neither a second copy of the
 repository nor a credential).
+
+# The declaration delta
+
+A release's notes say what it changed in the public headers; `tools/api_delta.py`
+reads the change out of them. Every declaration in the public headers -- each
+namespace, class, function, function and class template, concept, type alias,
+enum and enumerator, constant, using-declaration and member, with its type and
+its access -- is read from each of two trees through libclang, and the two
+lists are compared: a declaration on one side only is new or gone, and a name
+with its kind on both sides and another type or access is changed. The report
+ends with the counts the notes quote, by access.
+
+| Command | Role |
+|---|---|
+| `api_delta.py OLD [NEW] [--min N] [--resource-dir DIR]` | The report. `OLD` is a git revision, read with `git show`; `NEW` is one too, or else the working tree as it is on disk. Exit 0: a report was printed, whatever it says -- it is a report, not a gate, and a public declaration that went is printed with the exit status still 0. Exit 2: the run proved nothing (no binding or one whose library does not load, no `clang++`, a revision git does not know, fewer headers under `include/` than `--min`, or a header that does not parse). `--min 50` is the floor for a real tree. |
+| `api_delta.py --list REV` | Every declaration of one tree, one per line. |
+| `test_api_delta.py` | The tool's tests. A fixture tree of three headers holds every shape the reader has a rule for, and every kind it counts, and its reading is compared line for line with a list of known rows. Then each rule is replaced by a wrong one in-process, and a named row is required to move. The command is run as a program for each way it has of proving nothing, and each must be exit 2. Last, the acceptance: the delta of v0.19.2 against v0.20.0 as the 0.20.0 release recorded it, 72 declarations by status, access and name. |
+
+```sh
+uv run tools/api_delta.py --min 50 v0.20.0   # the last tag against the working tree
+uv run tools/api_delta.py --list v0.20.0
+uv run tools/test_api_delta.py
+```
+
+Both scripts carry a script block that pins `libclang==18.1.1`, so `uv run`
+installs the binding itself; with plain `python3` it has to be there already.
+The wheel carries its own libclang, so the reader is the same version on every
+machine, whatever `clang++` it has -- one is still needed, for the resource
+directory that libclang does not find by itself -- as are the headers the
+public ones include (OpenSSL's, with `libssl-dev`). By hand the tool is run at
+a release, like the release check, between a green bump commit and its tag:
+the previous tag against the working tree.
+
+CI runs the tests in the `tools` job on every push, then the delta of the
+pushed commit since the last tag. The binding is installed with `pip install
+--target` from the pin in the tool's script block, and found through
+`PYTHONPATH`. That job's checkout is the whole history: the tests read two
+tags and the report reads the last one. A skipped test fails the step, and one
+test does skip, saying why: under a libclang installed as a system library,
+which finds clang's headers next to itself, the control that passes a resource
+directory which is not there cannot reach the parse.
+
+What is compared, and what is not: a function's type as it is written, with
+`noexcept` and without default arguments (a parameter gained with a default is
+a changed type; a default's value is invisible); an alias by the canonical
+type it names; an enum by its integer type; a record by its keyword.
+constexpr, static, explicit, virtual and attributes are not compared, nor are
+template parameter lists, what each header includes, any function body, or the
+ABI (layout and size). A class template's specialisation is told from the
+template by its arguments in the name; a namespace alias and a concept are
+compared by name alone, not by what the alias points at or by the concept's
+expression. An access label says where a consumer
+reaches a declaration: `none` at namespace scope, `anonymous` in an anonymous
+namespace, `public`, `private` or `protected` for a member, and `in a private
+struct` or `in a protected struct` for anything declared under a member class
+that is not a consumer's to name, whatever its own keyword.

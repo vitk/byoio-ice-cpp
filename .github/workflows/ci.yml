@@ -6,9 +6,11 @@
 #   tools     - tests of the repository's own tools: the RFC tool's suite,
 #               run on a cache of the whole manifest; the header check: every
 #               public header compiled in a translation unit of its own, with
-#               g++ and clang++; and the quotation gate: every phrase quoted
-#               next to an RFC citation is in that RFC. A skipped test fails
-#               the job.
+#               g++ and clang++; the quotation gate: every phrase quoted
+#               next to an RFC citation is in that RFC; and the declaration
+#               delta (tools/api_delta.py): its own tests, then what the
+#               pushed commit changed in the public declarations since the
+#               last tag. A skipped test fails the job.
 #   release-check - a consumer's view of the pushed commit: the documented
 #               install, a consumer built through pkg-config, find_package
 #               and FetchContent, and the version agreeing wherever it is
@@ -103,6 +105,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The declaration delta reads the last tag's headers, and its tests
+          # read two tags: the history and the tags are wanted, not the last
+          # commit alone.
+          fetch-depth: 0
       - name: The package install helper's own tests
         # It tries again, and it still fails the step when the package is not
         # there: five cases on a stand-in apt-get.
@@ -112,7 +119,9 @@ jobs:
         # clang is asked for by name as well: clang++ is on the runner image
         # today (the build matrix uses it after installing libssl-dev alone),
         # and this job does not lean on that staying so.
-        run: sudo .github/scripts/apt-install.sh libssl-dev clang
+        # python3-pip: the declaration delta reads the headers through
+        # libclang's Python binding, which a step below installs.
+        run: sudo .github/scripts/apt-install.sh libssl-dev clang python3-pip
       - name: rfc_tool tests
         shell: bash
         run: |
@@ -174,6 +183,29 @@ jobs:
         # comment, a piece hidden behind an elision in a docstring. The gate
         # must report exactly those three, at their lines.
         run: python3 tools/check_rfc_quotes.py control
+      - name: libclang's Python binding, as the tool's script block pins it
+        # The declaration delta reads the headers through libclang. The wheel
+        # carries its own libclang, so the reader is the same version on every
+        # machine, whatever clang the runner has; --target leaves the
+        # runner's Python alone.
+        run: >
+          python3 -m pip install --disable-pip-version-check --target "$RUNNER_TEMP/libclang"
+          "$(grep -oE 'libclang==[0-9.]+' tools/api_delta.py | head -n 1)"
+      - name: The declaration delta's own tests
+        # A fixture tree read against its known rows; each rule of the reader
+        # broken in turn, with a row required to move; every way the command
+        # has of proving nothing, each exit 2; and the delta of v0.19.2
+        # against v0.20.0 as that release recorded it. A failing run is
+        # printed before it ends the step, and a skipped test fails it.
+        run: |
+          status=0
+          out=$(PYTHONPATH="$RUNNER_TEMP/libclang" python3 tools/test_api_delta.py -v 2>&1) || status=$?
+          echo "$out"
+          [ "$status" = 0 ] && ! grep -q "skipped" <<< "$out"
+      - name: The declaration delta since the last tag
+        # What the pushed commit changed in the public declarations since the
+        # last tag. A report: it fails only when it cannot read.
+        run: PYTHONPATH="$RUNNER_TEMP/libclang" python3 tools/api_delta.py --min 50 "$(git describe --tags --abbrev=0)"
 
   # A consumer's view of the pushed commit: the documented install, a
   # consumer built through pkg-config, find_package and FetchContent, and
