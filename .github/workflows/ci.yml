@@ -59,7 +59,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install clang-format
-        run: sudo apt-get update && sudo apt-get install -y clang-format
+        # Every job installs through .github/scripts/apt-install.sh: twice in
+        # four runs on 2026-12-10 a runner had no Ubuntu package sources when
+        # its job began, and the job ended at `E: Unable to locate package`.
+        # The helper tries again; the `tools` job runs its selftest.
+        run: sudo .github/scripts/apt-install.sh clang-format
       - name: Check formatting
         run: >
           find include tests examples fuzz src
@@ -99,12 +103,16 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      - name: The package install helper's own tests
+        # It tries again, and it still fails the step when the package is not
+        # there: five cases on a stand-in apt-get.
+        run: .github/scripts/apt-install.sh --selftest
       - name: Install dependencies
         # libssl-dev: transport/tls_stream.hpp includes OpenSSL's headers.
         # clang is asked for by name as well: clang++ is on the runner image
         # today (the build matrix uses it after installing libssl-dev alone),
         # and this job does not lean on that staying so.
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev clang
+        run: sudo .github/scripts/apt-install.sh libssl-dev clang
       - name: rfc_tool tests
         shell: bash
         run: |
@@ -182,7 +190,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
+        run: sudo .github/scripts/apt-install.sh libssl-dev pkg-config
       - name: The comparisons reject broken input
         # The check is a program, and programs regress. Every comparison it
         # makes is given the input it must refuse -- a wrong version at each
@@ -219,7 +227,7 @@ jobs:
         # /usr/bin/clang++ after installing libssl-dev alone, and this
         # step then installs only the `clang` metapackage. They are asked
         # for by name so that the job does not lean on that staying so.
-        run: sudo apt-get update && sudo apt-get install -y clang binutils
+        run: sudo .github/scripts/apt-install.sh clang binutils
       - name: The gate's own tests
         # The analyzer is a program, and programs regress. Its tests are
         # mutation-tested (each rule they pin can be made to fail), and the
@@ -298,7 +306,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev
+        run: sudo .github/scripts/apt-install.sh libssl-dev
       - name: Configure
         run: >
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
@@ -318,7 +326,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev clang
+        run: sudo .github/scripts/apt-install.sh libssl-dev clang
       - name: Configure (ThreadSanitizer, its own build dir)
         # TSan cannot be combined with the ASan+UBSan flags that
         # BYOIO_SANITIZERS=ON adds, so this job passes the flags itself and
@@ -355,7 +363,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev clang-tidy
+        run: sudo .github/scripts/apt-install.sh libssl-dev clang-tidy
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
       - name: Run clang-tidy
@@ -370,7 +378,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev clang llvm
+        run: sudo .github/scripts/apt-install.sh libssl-dev clang llvm
       - name: Configure
         run: >
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
@@ -394,7 +402,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y libboost-dev coturn
+        run: sudo .github/scripts/apt-install.sh libboost-dev coturn
       - name: Configure
         run: >
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBYOIO_BUILD_ASIO_TESTS=ON

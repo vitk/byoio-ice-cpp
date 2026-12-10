@@ -70,6 +70,16 @@ cached the whole manifest, and fails on a skipped test, so the check of
 the cached RFCs runs there and not only where a developer has a cache.
 `fetch` exits 1 when a download fails, for the same job.
 
+Every job installs its packages through `.github/scripts/apt-install.sh`.
+Twice in four runs on 2026-12-10 a runner had no Ubuntu package sources
+when its job began (`apt-get update` fetched only `packages.microsoft.com`),
+and the job ended at `E: Unable to locate package`; a re-run passed each
+time. The helper tries an install up to five times, twenty seconds apart,
+and still fails the step when the package is not there. Its selftest puts
+a stand-in `apt-get` through five outcomes, among them the fault as met
+and a package that never arrives; the `tools` job runs it before its own
+install.
+
 # The constant-time gate
 
 `include/byoio/stun/integrity.hpp` compares MESSAGE-INTEGRITY values with a

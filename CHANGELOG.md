@@ -50,6 +50,16 @@ people reading the history -- not a compatibility promise.
   beside a reason it rewrote. No verdict, output or test changed: with the
   lines as they were and with them tidied, each tool's selftest and
   mutation test printed the same 20,996 bytes, log for log.
+- **A CI job tries a package install five times.** Twice in four runs on
+  2026-12-10 a runner had no Ubuntu package sources when its job began,
+  and the job ended at `E: Unable to locate package`; a re-run passed each
+  time. Every job now installs through `.github/scripts/apt-install.sh`,
+  which waits twenty seconds between five attempts and still fails the
+  step when the package is not there. The `tools` job runs the helper's
+  selftest, five outcomes on a stand-in `apt-get`: an install that works
+  at once, the fault as met and found on the third attempt, package lists
+  that cannot be fetched, a package that never arrives, and no package
+  named.
 
 ### Fixed
 
