@@ -32,7 +32,14 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Added
+
+- **`AGENTS.md` takes a pattern from the data it must match.** The agent
+  rules gain one rule, next to the one on edit anchors: a regex, an
+  expected tuple or a reader written from memory of a format fails on
+  shapes the data shows all along, so the lines a pattern must match are
+  printed before it is written, and the line it fails on is printed before
+  it is changed. No code, test or other document changed.
 
 ## [0.20.0] — 2026-12-10
 

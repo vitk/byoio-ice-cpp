@@ -140,6 +140,15 @@ partial, or had introduced regressions invisible to the shipped tests:
   after a context summary, is not the file's bytes; three times in one round
   it matched nothing. Read the lines, copy from that read, and dry-run the
   batch: every anchor exactly once, or nothing is written.
+- **A pattern is taken from the data it must match, as an anchor is taken
+  from a fresh read.** A regex, an expected tuple or a reader written from
+  memory of a format fails on shapes the data shows all along: a scanner of
+  clang's text dump, written for the 0.20.0 release, was wrong about
+  `line:N`, about `col:N`, about a `parent 0x...` before a range and about
+  a range ending in `<built-in>`, and each was in the dump it read. Print
+  the lines a pattern must match, and what can follow the thing it looks
+  for (`grep -o`, then `sort | uniq -c`), before writing it; when it fails,
+  print the line it failed on before changing it.
 - **A formatter is given files by extension.** `clang-format -i` over 'the
   changed files' reformatted two Markdown files as C++ (`# Changelog`
   became `#Changelog`): pass `.cpp` and `.hpp` only, and let
