@@ -715,12 +715,15 @@ with no sockets under a fake clock:
   `tests/run_coturn_auth.py` starts a private coturn on a free loopback port and checks the
   long-term credential mechanism (RFC 8489 §9.2) against it in both roles -- this library's
   Binding and TURN clients against a coturn server, and coturn's own `turnutils_uclient`
-  against this library's server. It reads every datagram from the wire with a reader written
-  from the RFC (`tests/interop_auth/`), never through the library's decoder, and its six
-  scenarios take about seven seconds. It skips (ctest exit 77) when `turnserver` or
-  `turnutils_uclient` is not on `PATH`, and CI's coturn job fails on a skip. What it verifies
-  and what it does not is in the conformance matrix, under
-  [Interoperability with coturn](docs/conformance.md#interoperability-with-coturn).
+  against this library's server. For the password algorithms, which no third-party
+  implementation was found to have, it runs a peer written from the RFC's text alone
+  (`tests/interop_auth/rfc8489_peer.py`), in both roles too. It reads every datagram from the
+  wire with a reader written from the RFC (`tests/interop_auth/`), never through the library's
+  decoder, and its eighteen scenarios take about ten seconds. It skips (ctest exit 77) when
+  `turnserver` or `turnutils_uclient` is not on `PATH`, and CI's coturn job fails on a skip.
+  What it verifies and what it does not is in the conformance matrix, under
+  [Interoperability with coturn](docs/conformance.md#interoperability-with-coturn) and
+  [The password algorithms against a scripted peer](docs/conformance.md#the-password-algorithms-against-a-scripted-peer).
 - **ICE echo loopback**: `ice_echo` gathers a host candidate on each side via
   `CandidateGatherer` from a real loopback UDP socket, exchanges candidates/credentials
   in-process, and runs two `IceAgent`s (trickle-enabled) to Completed over real

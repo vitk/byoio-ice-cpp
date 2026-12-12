@@ -73,7 +73,8 @@ people reading the history -- not a compatibility promise.
   with this library's own encoders. `tests/run_coturn_auth.py` (ctest
   `byoio_coturn_auth_interop`, built with `BYOIO_BUILD_ASIO_TESTS=ON`) starts
   a private coturn on a free loopback port -- the system's service is never
-  touched -- and runs six scenarios over UDP: this library's Binding and
+  touched -- and runs six scenarios against coturn and against itself over
+  UDP: this library's Binding and
   TURN clients against a coturn server, where a challenge with no nonce
   cookie and no PASSWORD-ALGORITHMS is answered with MESSAGE-INTEGRITY
   alone; a Refresh and a Binding under a stale nonce, each answered 438 and
@@ -94,6 +95,41 @@ people reading the history -- not a compatibility promise.
   `turnserver` hidden the test skips and CI's no-skips gate fails. The
   programs are built wherever tests are, so that clang-tidy lints them, but
   not with MSVC, which has no POSIX socket headers.
+- **The password algorithms of RFC 8489 are checked against a peer scripted
+  from the RFC, in both roles.** No third-party implementation of
+  PASSWORD-ALGORITHMS, PASSWORD-ALGORITHM or MESSAGE-INTEGRITY-SHA256 was
+  found to run this library against -- coturn, STUNTMAN, pion/stun and
+  webrtc-rs/stun were read in their sources -- so
+  `tests/interop_auth/rfc8489_peer.py` is a server and a client written from
+  the RFC's text alone, on the standard library, that never reads this
+  library's headers. As a server it verifies this library's requests with
+  its own HMAC and signs what this library's clients must verify; as a client
+  it writes what this library's servers must verify and reads this library's
+  signatures with its own HMAC. The driver of the entry above runs twelve
+  scenarios more with it (P1 to P12): a challenge that lists SHA-256 first is
+  answered by both clients with a request the peer verifies, and the answer
+  the peer signs is accepted; MD5 listed first is named and signed under the
+  MD5 key with MESSAGE-INTEGRITY-SHA256; an algorithm no key can be derived
+  under is passed over; a 438 is retried with the list and not retried
+  without it; a challenge that announces the feature and lists none, and one
+  that lists nothing a key can be derived under, bring one request and no
+  retry; a success signed with another password's key is discarded until the
+  transaction ends reporting the violation; this server's challenge is
+  answered by the peer's own writing and each of its signed answers verifies;
+  and a list other than the one the nonce was issued with, an algorithm not
+  on the list and a signature of another password are refused as Section
+  9.2.4 says. The peer is an instrument too: its check rebuilds the messages
+  of RFC 5769 Sections 2.1, 2.2 and 2.4 and RFC 8489 Appendix B.1 byte for
+  byte, verifies the two long-term ones among them, signed by nobody here,
+  and runs before any scenario. Its independence is partial -- its code and
+  codec are its own, the reader of the RFC is the same one -- and
+  `docs/conformance.md` says so. `auth_client` gained `--retransmit-quickly`,
+  which has a transaction give up in under a second, for the forged-answer
+  scenarios. Each scenario was seen to fail under the change it guards, among
+  them both clients made to sign with MESSAGE-INTEGRITY where they named an
+  algorithm, both made to name the last algorithm supported on the list, each
+  server made to sign under the MD5 key, and authentication made to serve a
+  request whose signature does not verify.
 
 ### Changed
 

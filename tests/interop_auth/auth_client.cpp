@@ -5,8 +5,8 @@
 // reports is an EVENT line. What a server is made of is read from those
 // datagrams by the driver, never from what this program thinks of them.
 //
-//   auth_client binding <port> [--realm <realm> --nonce <nonce>]
-//   auth_client turn <port> [--wait-before-refresh <ms>]
+//   auth_client binding <port> [--retransmit-quickly] [--realm <realm> --nonce <nonce>]
+//   auth_client turn <port> [--retransmit-quickly] [--wait-before-refresh <ms>]
 //
 // A binding with no realm and nonce starts as an anonymous request, as a
 // client that knows nothing of the server does. With both it starts from the
@@ -16,6 +16,12 @@
 //
 // A turn allocates, permits one peer, refreshes and deletes, and waits the
 // given time before the refresh.
+//
+// A request is retransmitted on the schedule of RFC 8489 §6.2.1, which takes
+// 39.5 seconds to give up. A response whose signature does not verify is
+// discarded as if it never came, and the retransmissions go on (§9.2.5), so
+// a run that is to see such a transaction end waits all of that. With
+// --retransmit-quickly it lasts under a second; nothing else changes.
 #include <cerrno>
 #include <charconv>
 #include <chrono>
@@ -58,11 +64,15 @@ constexpr std::string_view kPassword = "secret";
 // No step of a loopback exchange takes a second; one that has not ended by
 // then is reported as what it is, and not waited for.
 constexpr auto kStepTime = std::chrono::seconds(5);
+// --retransmit-quickly: three retransmissions 100, 300 and 700 ms out, and
+// the last wait 100 ms.
+constexpr byoio::stun::RetxPolicy kQuickRetx{std::chrono::milliseconds(100), 3, 2.0, {}, 1.0};
 
 [[noreturn]] void usage(std::string_view why) {
-    interop::say(std::string{"RESULT fail usage: "} + std::string{why} +
-                 ": auth_client binding <port> [--realm <realm> --nonce <nonce>] | "
-                 "auth_client turn <port> [--wait-before-refresh <ms>]");
+    interop::say(
+        std::string{"RESULT fail usage: "} + std::string{why} +
+        ": auth_client binding <port> [--retransmit-quickly] [--realm <realm> --nonce <nonce>] | "
+        "auth_client turn <port> [--retransmit-quickly] [--wait-before-refresh <ms>]");
     std::exit(2);
 }
 
@@ -152,8 +162,10 @@ TimePoint wake_of(Machine& machine, TimePoint deadline) {
 // drives one, over a socket whose datagrams are written as they cross it.
 // Nothing when the step's time passed and the transaction reported no event.
 std::optional<StunClientEvent> binding(interop::LoggedSocket& socket, TransportAddress server,
-                                       StunClientCmd cmd) {
-    StunClientTransaction<> client;
+                                       StunClientCmd cmd, byoio::stun::RetxPolicy policy) {
+    // The retransmission policy is fixed at construction; the command goes
+    // in with the write below.
+    StunClientTransaction<> client{StunClientCmd{}, policy};
     const auto deadline = Clock::now() + kStepTime;
     const auto drain = [&] {
         while (const auto out = client.poll_write()) socket.sendto(server, to_span(out->bytes));
@@ -168,6 +180,10 @@ std::optional<StunClientEvent> binding(interop::LoggedSocket& socket, TransportA
         client.set_now(Clock::now());
         client.handle_timeout(Clock::now());
         drain();
+        // A transaction that has given up reports here, as in
+        // run_blocking_client(): looked for only at the top of the loop, the
+        // report waited for the step's time.
+        if (auto event = client.poll_read()) return event;
         if (!socket.wait_readable(wake_of(client, deadline) - Clock::now())) continue;
         if (auto received = socket.receive()) {
             // And before the read: a challenge answered arms a retransmission.
@@ -179,7 +195,7 @@ std::optional<StunClientEvent> binding(interop::LoggedSocket& socket, TransportA
     return std::nullopt;
 }
 
-int run_binding(std::uint16_t port, std::string_view realm, std::string_view nonce) {
+int run_binding(std::uint16_t port, std::string_view realm, std::string_view nonce, bool quick) {
     if (realm.empty() != nonce.empty()) usage("a realm and a nonce come together");
     auto socket = bound_socket<interop::LoggedSocket>();
     socket.name = "client";
@@ -191,7 +207,8 @@ int run_binding(std::uint16_t port, std::string_view realm, std::string_view non
     cmd.realm = std::string{realm};
     cmd.nonce = std::string{nonce};
     const auto server = cmd.server;
-    const auto event = binding(socket, server, std::move(cmd));
+    const auto event = binding(socket, server, std::move(cmd),
+                               quick ? kQuickRetx : byoio::stun::kDefaultRetxPolicy);
     if (!event) {
         interop::say("RESULT fail binding: no event before the step's time");
         return 1;
@@ -273,7 +290,8 @@ bool step(const char* what, TurnClient<>& client, interop::LoggedSocket& socket,
     return true;
 }
 
-int run_turn(std::uint16_t port, std::optional<std::chrono::milliseconds> wait_before_refresh) {
+int run_turn(std::uint16_t port, std::optional<std::chrono::milliseconds> wait_before_refresh,
+             bool quick) {
     auto socket = bound_socket<interop::LoggedSocket>();
     socket.name = "client";
     const auto peer_socket = bound_socket<UdpSocket>();
@@ -282,7 +300,8 @@ int run_turn(std::uint16_t port, std::optional<std::chrono::milliseconds> wait_b
     creds.username = std::string{kUser};
     creds.realm = std::string{kRealm};
     creds.password = std::string{kPassword};
-    TurnClient<> client{server, std::move(creds)};
+    TurnClient<> client{server, std::move(creds),
+                        quick ? kQuickRetx : byoio::stun::kDefaultRetxPolicy};
     const auto peer = peer_socket.local_addr();
 
     if (!step("Allocate", client, socket, server, command(TurnClientCmd::Kind::Allocate),
@@ -313,6 +332,7 @@ int main(int argc, char** argv) try {
     if (argc < 3) usage("a kind of client and a port are wanted");
     const std::string_view kind{argv[1]};
     const auto port = static_cast<std::uint16_t>(number(argv[2], 65535));
+    bool quick = false;
     if (kind == "binding") {
         std::string_view realm;
         std::string_view nonce;
@@ -321,22 +341,26 @@ int main(int argc, char** argv) try {
                 realm = argv[++i];
             } else if (std::string_view{argv[i]} == "--nonce" && i + 1 < argc) {
                 nonce = argv[++i];
+            } else if (std::string_view{argv[i]} == "--retransmit-quickly") {
+                quick = true;
             } else {
                 usage(argv[i]);
             }
         }
-        return run_binding(port, realm, nonce);
+        return run_binding(port, realm, nonce, quick);
     }
     if (kind == "turn") {
         std::optional<std::chrono::milliseconds> wait;
         for (int i = 3; i < argc; ++i) {
             if (std::string_view{argv[i]} == "--wait-before-refresh" && i + 1 < argc) {
                 wait = std::chrono::milliseconds(number(argv[++i], 60000));
+            } else if (std::string_view{argv[i]} == "--retransmit-quickly") {
+                quick = true;
             } else {
                 usage(argv[i]);
             }
         }
-        return run_turn(port, wait);
+        return run_turn(port, wait, quick);
     }
     usage(argv[1]);
 } catch (const std::exception& error) {

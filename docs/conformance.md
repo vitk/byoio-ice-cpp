@@ -17,9 +17,9 @@ unit/integration tests; gaps are noted explicitly.
 | MESSAGE-INTEGRITY-SHA256 (16..32 B, multiple of 4), FINGERPRINT (CRC-32 ⊕ 0x5354554E) | §14.5–14.7 | covered | M1 |
 | USERHASH, PASSWORD-ALGORITHMS, PASSWORD-ALGORITHM | §14.3–14.12 | covered; a PASSWORD-ALGORITHM value holds the parameters its length announces and at most their padding after them | M1 |
 | Short-term credentials (key = OpaqueString(password)) | §9.1.1 | covered: the key is the password's bytes as given. Nothing in this library applies OpaqueString (RFC 8265); the caller supplies username, realm and password already normalised, for the long-term key too | M1 |
-| Long-term credentials (bounded 401/438 challenges, source-bound expiring server nonces, base64url-encoded to fit §14.10's <128-character NONCE budget) | §9.2/§14.10 | covered: the challenge flow under MD5 and under SHA-256, in both clients and both servers; the MD5 flow against coturn 4.6.1 in both roles ([interoperability](#interoperability-with-coturn)) | M1, M13 |
-| Password algorithms: every 401 and 438 lists PASSWORD-ALGORITHMS; a request echoes the list and names PASSWORD-ALGORITHM, and its key is taken under that algorithm (one the policy keeps, or one derived from its password); a request naming neither attribute is processed as MD5; a list that is not the one the nonce was issued with is a 400 | §9.2.4, §18.5.1 | covered: `CredentialPolicy::password_algorithms()` lists MD5 alone by default, which is all a policy returning H(A1) from `long_term_key()` can serve, and both when `stored_long_term_key()` is overridden to keep a key under each algorithm (RFC 8489 §18.5.1 defines both as plain hashes), or `long_term_password()` is overridden; an algorithm no key can be derived under is a 401. Against coturn 4.6.1, which has none: a request naming neither attribute is processed as MD5 and answered under MESSAGE-INTEGRITY ([interoperability](#interoperability-with-coturn)) | M13 |
-| The response's integrity attribute: MESSAGE-INTEGRITY-SHA256 once the request named an algorithm, MESSAGE-INTEGRITY when it named neither | §9.2.4 | covered by the STUN server and the TURN server, the TURN Allocate's deferred responses included | M13 |
+| Long-term credentials (bounded 401/438 challenges, source-bound expiring server nonces, base64url-encoded to fit §14.10's <128-character NONCE budget) | §9.2/§14.10 | covered: the challenge flow under MD5 and under SHA-256, in both clients and both servers; the MD5 flow against coturn 4.6.1 in both roles ([interoperability](#interoperability-with-coturn)), and the SHA-256 flow against a peer scripted from the RFC ([below](#the-password-algorithms-against-a-scripted-peer)) | M1, M13 |
+| Password algorithms: every 401 and 438 lists PASSWORD-ALGORITHMS; a request echoes the list and names PASSWORD-ALGORITHM, and its key is taken under that algorithm (one the policy keeps, or one derived from its password); a request naming neither attribute is processed as MD5; a list that is not the one the nonce was issued with is a 400 | §9.2.4, §18.5.1 | covered: `CredentialPolicy::password_algorithms()` lists MD5 alone by default, which is all a policy returning H(A1) from `long_term_key()` can serve, and both when `stored_long_term_key()` is overridden to keep a key under each algorithm (RFC 8489 §18.5.1 defines both as plain hashes), or `long_term_password()` is overridden; an algorithm no key can be derived under is a 401. Against coturn 4.6.1, which has none: a request naming neither attribute is processed as MD5 and answered under MESSAGE-INTEGRITY ([interoperability](#interoperability-with-coturn)). Against a peer scripted from the RFC, which has them: both clients' requests under SHA-256 are verified by the peer's own HMAC, the peer's own request is verified by both servers, the list check is exercised from outside, and each server's signed answer verifies under that HMAC ([below](#the-password-algorithms-against-a-scripted-peer)) | M13 |
+| The response's integrity attribute: MESSAGE-INTEGRITY-SHA256 once the request named an algorithm, MESSAGE-INTEGRITY when it named neither | §9.2.4 | covered by the STUN server and the TURN server, the TURN Allocate's deferred responses included; each server's success response, read by a scripted peer's own HMAC ([below](#the-password-algorithms-against-a-scripted-peer)) | M13 |
 | RFC 5769 test vectors decoded + re-encoded byte-exact | — | covered | M1 |
 | RFC 8489 Appendix B.1 long-term-auth vector (erratum EID 6268 corrected) | App. B | covered | M1 |
 | Retransmission policy (RTO 500ms, Rc=7 requests, Rm=16 final-wait multiplier, timeout at 39.5s) | §6.2.1 | covered | M2 |
@@ -32,8 +32,8 @@ unit/integration tests; gaps are noted explicitly.
 | Server 420 on unknown comprehension-required attrs (scanned *after* authentication per §6.3), which the response lists in UNKNOWN-ATTRIBUTES -- STUN and TURN servers alike; 400 unknown method | §6.3/§6.3.1 | covered | M2 |
 | `stun:`/`stuns:` URI parsing (RFC 7064), default ports 3478/5349 | §8 | covered | M2.5 |
 | Sans-IO DnsResolver interface + StunDiscovery machine | §8 | covered | M2.5 |
-| Bid-down prevention (the nonce cookie; refuse downgrade) | §9.2.1 | covered: every NONCE starts with the cookie, which announces password algorithms exactly when a list is offered and is under the nonce's MAC; a client does not retry a challenge whose nonce announces the feature without the list. coturn's own client brings such a nonce back as it came ([interoperability](#interoperability-with-coturn)) | M13 |
-| A client that is offered algorithms: it echoes the list as it came, names the first on it that it supports, and signs every request after that with MESSAGE-INTEGRITY-SHA256 only; a list with nothing it can derive a key for is not retried; a response signed with MESSAGE-INTEGRITY after that is discarded | §9.2.5 | covered by `StunClientTransaction` and `TurnClient`; a 438 that lists nothing keeps what was negotiated. The first request names nothing (§9.2.3.1) | M13 |
+| Bid-down prevention (the nonce cookie; refuse downgrade) | §9.2.1 | covered: every NONCE starts with the cookie, which announces password algorithms exactly when a list is offered and is under the nonce's MAC; a client does not retry a challenge whose nonce announces the feature without the list. coturn's own client brings such a nonce back as it came ([interoperability](#interoperability-with-coturn)); both clients here leave a 401 and a 438 like it unanswered ([below](#the-password-algorithms-against-a-scripted-peer)) | M13 |
+| A client that is offered algorithms: it echoes the list as it came, names the first on it that it supports, and signs every request after that with MESSAGE-INTEGRITY-SHA256 only; a list with nothing it can derive a key for is not retried; a response signed with MESSAGE-INTEGRITY after that is discarded | §9.2.5 | covered by `StunClientTransaction` and `TurnClient`; a 438 that lists nothing keeps what was negotiated when its nonce announces nothing, and is not retried when its nonce announces the feature (Bid-down prevention, above). The first request names nothing (§9.2.3.1). Against a foreign server, three lists, a 438 and two refusals ([below](#the-password-algorithms-against-a-scripted-peer)) | M13 |
 | Username anonymity: USERHASH in a request, and the cookie's second bit | §9.2.3, §14.4, §18.1 | not covered: both servers require USERNAME and both clients send it; the bit is never set. `userhash()` is in `stun/auth.hpp`, called by tests only | — |
 | DNS SRV discovery (`_stun._udp`/`_stuns._tcp`) | §8 | interface only (adapter implements) | M2.5 |
 
@@ -118,15 +118,83 @@ refuses.
   coturn 4.6.1 has no password algorithms: its challenge lists none, and it
   reads MESSAGE-INTEGRITY alone. None was found in STUNTMAN, pion/stun or
   webrtc-rs/stun either, so what coturn verifies is the legacy peer, on both
-  sides of this library.
-- **A signature this server puts on a success response, as another client
-  sees it.** coturn's client checks the integrity of a success response
-  (read in its 4.6.1 source, `src/apps/uclient/startuclient.c`), and
+  sides of this library. The next section checks that side against a peer
+  scripted from the RFC instead, which is the weaker check.
+- **A signature this server puts on a success response, as a third-party
+  client sees it.** coturn's client checks the integrity of a success
+  response (read in its 4.6.1 source, `src/apps/uclient/startuclient.c`), and
   it gets none here: `turnutils_uclient` asks for EVEN-PORT in every mode
   but `-c`, and by a coin flip in that one, while this server provisions no
   even ports and answers 508, as RFC 8656 Section 7.2 lets it (the EVEN-PORT
   and RESERVATION-TOKEN rows above). What is verified with it is the
-  authenticated exchange before that answer.
+  authenticated exchange before that answer. In the next section a scripted
+  peer's own HMAC reads these signatures; a third party's is still wanted.
+
+## The password algorithms against a scripted peer
+
+No third-party implementation of RFC 8489's password algorithms was found to
+run this library against: not coturn 4.6.1 (above), and not STUNTMAN,
+pion/stun or webrtc-rs/stun, which were read in their sources. So
+PASSWORD-ALGORITHMS, PASSWORD-ALGORITHM and MESSAGE-INTEGRITY-SHA256 are
+checked by a peer written from the RFC's text alone,
+`tests/interop_auth/rfc8489_peer.py`: the standard library alone, and it
+never reads this library's headers. As a server it verifies this library's
+requests with its own HMAC and signs what this library's clients must verify;
+as a client it writes what this library's servers must verify and reads this
+library's signatures with its own HMAC. The same driver runs it
+(`tests/run_coturn_auth.py`, scenarios P1 to P12).
+
+Its independence is partial, and this is the place that says so: the code
+and the codec are its own, but the reader of the RFC is the same one who
+wrote this library. A rule that both read the same wrong way is invisible to
+it.
+
+The peer is an instrument too, so it is proven on bytes nobody here chose
+before it is pointed at the library, and the driver runs that check first.
+Its writer rebuilds the messages of RFC 5769 Sections 2.1, 2.2 and 2.4 and
+RFC 8489 Appendix B.1 (as erratum EID 6268 corrected it) byte for byte from
+what those sections say is in them. Its verifier reads the same datagrams and
+refuses them changed by one bit, cut short or signed under another key. Its
+server verifies the two long-term requests among them, which nobody here
+signed, and answers them as Section 9.2.4 says. And the peer's client talks
+to the peer's server over a loopback socket. The check holds 56 claims, and
+34 broken copies of the peer are each noticed by it.
+
+| What is verified | How | Section |
+| --- | --- | --- |
+| A request after a challenge that lists SHA-256 first carries the list as it came, names SHA-256 and is signed with a MESSAGE-INTEGRITY-SHA256 that another HMAC verifies; the signed answer is accepted | this library's Binding and TURN clients against the foreign server; for TURN, Allocate, CreatePermission, Refresh and Delete each | §9.2.5, §14.6, §18.5.1 |
+| The first algorithm supported on the list is the one named, under three lists | MD5 listed first: MD5 is named, and the request is signed with MESSAGE-INTEGRITY-SHA256 under the MD5 key. An algorithm no key can be derived under, listed first: it is passed over | §9.2.5, §9.2.2 |
+| A 438 that carries NONCE, REALM and the list is retried under the new nonce with the list as it came, and the run goes on to its end | both clients: the foreign server answers their first authenticated request 438 | §9.2.4, §9.2.5 |
+| A 438 whose nonce announces password algorithms and that carries no list is not retried; nor a 401 like it; nor a list with no algorithm a key can be derived under | both clients: one request reaches the server | §9.2.1, §9.2.5 |
+| A success response signed with another password's key is discarded, the retransmissions go on, and the client ends reporting that integrity was violated | both clients, against a foreign server made to forge every answer | §9.2.5 |
+| This server's challenge, answered by another writer, and its signed answers, read by another HMAC | a Binding, and an allocation: Allocate, CreatePermission and a Refresh that deletes, each answer verified by the foreign client | §9.2.4 |
+| A list other than the one the nonce was issued with and an algorithm not on it are each a 400; a signature of another password is a 401 with a nonce and the list, nothing signed | the foreign client's requests sent wrong on purpose, to both servers. A 400 that carries an integrity attribute has to be one the peer verifies | §9.2.4, §14.8 |
+
+Each scenario was seen to fail under the change it guards, on a copy of this
+tree with the change built in: both clients made to sign with
+MESSAGE-INTEGRITY where they named an algorithm, and both made to sign under
+the MD5 key where they named SHA-256; both made to name the last algorithm
+supported on the list, and both made to name the first listed, whether a key
+can be derived under it or not; each client made to retry a challenge it
+must not retry; the response check both clients share made to accept what
+does not verify; authentication made to verify under the MD5 key whatever the
+request names, and made to hand the servers that key as the one that
+verified a request; the STUN server made to derive the MD5 key for its own
+signature; authentication made not to compare the list with the one its
+nonce was issued with, and to serve a request whose signature does not
+verify; and the challenges made to carry no list. The eight changes of the
+previous section were run again: each server made to sign a negotiated
+response with the other attribute is now noticed by one scenario more, and
+each client made not to retry on 438 by another.
+
+**What this does not verify:**
+
+- **A third party.** The peer was written by the same reader of the RFC as
+  this library, and no third-party implementation of these attributes was
+  found. The RFC's own test vectors are what tie both to the document.
+- **Username anonymity.** USERHASH is in the peer's writer, on the bytes of
+  Appendix B.1, and in no scenario: this library's cookie never announces it
+  and its clients send USERNAME (the row above).
 
 ## RFC 7983 — Multiplexing (STUN/DTLS/SRTP/ZRTP/ChannelData)
 
@@ -351,6 +419,7 @@ test case for the full derivation and a machine-checked demonstration.
 | Blocking-UDP transport adapter + loopback integration test | covered (M2) |
 | coturn interop test (full TURN lifecycle against a real coturn server) | covered |
 | coturn authentication interop (RFC 8489 §9.2 in both roles, the wire read by a reader written from the RFC; see [Interoperability with coturn](#interoperability-with-coturn)) | covered |
+| a peer scripted from the RFC for the password algorithms (the same driver's scenarios P1 to P12, proven on the RFC's test vectors first; see [The password algorithms against a scripted peer](#the-password-algorithms-against-a-scripted-peer)) | covered |
 | TURN echo loopback (full client+server stack, real relay adapter, no external server) | covered |
 
 ## Hardening (M11d)

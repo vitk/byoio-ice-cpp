@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Interoperability of the long-term credential mechanism (RFC 8489,
-Section 9.2) between this library and coturn, in both roles, over loopback
-UDP. The user is alice, the realm example.org and the password secret, on
-both sides.
+Section 9.2): between this library and coturn, in both roles, over loopback
+UDP; and, for what coturn does not implement, with a peer written from the
+RFC. The user is alice, the realm example.org and the password secret, on
+every side.
 
 This library's client and server are the two programs of interop_auth/. They
 write every datagram that crosses a socket as hex (interop_auth/wire_log.hpp)
@@ -47,6 +48,62 @@ RESULT line is one observation among its datagrams, never the proof.
 
 coturn is a private process on a free loopback port, in a temporary
 directory, started and stopped here. The system service is never touched.
+
+The password algorithms of RFC 8489 -- PASSWORD-ALGORITHMS,
+PASSWORD-ALGORITHM and MESSAGE-INTEGRITY-SHA256 -- have no third-party
+implementation to run against: coturn, STUNTMAN, pion/stun and webrtc-rs/stun
+have none. They are read and written by interop_auth/rfc8489_peer.py, a peer
+written from the RFC's text alone that never reads this library's headers: a
+server that verifies this library's requests with its own HMAC and signs what
+this library's clients must verify, and a client whose writing this library's
+servers must verify and whose HMAC reads this library's signatures. Its
+check() is run first, as the reader's is. Its independence is partial -- the
+code and the codec are its own, the reader of the RFC is the same one -- and
+docs/conformance.md says so.
+
+  P1 a foreign server lists     This Binding client names SHA-256, the first
+     SHA-256 first               on the list; the foreign server verifies its
+                                 MESSAGE-INTEGRITY-SHA256 with its own HMAC
+                                 and answers signed, and the client accepts.
+  P2 the same, our TURN client   Allocate, CreatePermission, Refresh and
+                                 Delete, each verified by the foreign
+                                 server's HMAC and each answered so.
+  P3 a foreign server lists     The first algorithm supported on the list is
+     MD5 first                   named, MD5, and the request is signed with
+                                 MESSAGE-INTEGRITY-SHA256 under the MD5 key.
+  P4 a foreign server lists     The algorithm nobody can derive a key under
+     one nobody here knows       is passed over; the list goes back as it
+                                 came.
+  P5 a 438 under SHA-256         The 438 carries a new NONCE, the REALM and
+                                 the list; the retry carries them back and is
+                                 verified.
+  P6 a 438 without the list      The new NONCE announces password algorithms
+                                 and no list came: the client does not
+                                 retry.
+  P7 a bid-down challenge        A 401 whose nonce cookie announces password
+                                 algorithms and lists none. One request
+                                 reaches the server, from the Binding client
+                                 and from the TURN client.
+  P8 a list with nothing a key   The other MUST NOT retry of Section 9.2.5,
+     can be derived under        on both clients.
+  P9 a forged success            A foreign server signing with another
+                                 password's key: every answer is discarded,
+                                 the retransmissions go on, and each client
+                                 ends reporting that integrity was violated.
+ P10 our server's offer          A foreign client answers this server's
+                                 challenge with its own writing, and its own
+                                 HMAC verifies this server's signed success:
+                                 a Binding.
+ P11 the same, an allocation     Allocate, CreatePermission and a Refresh
+                                 that deletes, each answer verified by the
+                                 foreign client.
+ P12 what our server refuses     The foreign client's requests sent wrong on
+                                 purpose, to both servers: a list other than
+                                 the one its nonce was issued with and an
+                                 algorithm not on the list are each a 400; a
+                                 signature of another password is a 401 with
+                                 a nonce and the list, nothing signed.
+
 Exit 77 only when turnserver or turnutils_uclient is not on PATH. Anything
 else that goes wrong fails, with the logs of the scenario that failed.
 
@@ -65,10 +122,13 @@ import time
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "interop_auth"))
 import stun_wire  # noqa: E402
+import rfc8489_peer as peer  # noqa: E402
 
-# The reader is an instrument, so its own check() is run first and must find
-# at least the claims it found on 2026-12-12: one emptied of them is noticed.
+# The reader and the peer are instruments, so their own check() is run first
+# and must find at least the claims each found on 2026-12-12: one emptied of
+# them is noticed.
 READER_CLAIMS_AT_LEAST = 45
+PEER_CLAIMS_AT_LEAST = 56
 # A nonce coturn issues lives --stale-nonce seconds, one here; this is longer.
 STALE_AFTER = 2.5
 REALM = "example.org"
@@ -590,6 +650,363 @@ def scenario_uclient_expired(client, server, turnserver, uclient):
     return scenario_uclient(server, uclient, "S5", "--nonce-expires-after-first-challenge")
 
 
+# ---- the scripted peer of the password algorithms -----------------------------------------
+#
+# What a foreign server is made with says how it behaves
+# (interop_auth/rfc8489_peer.py): the list its challenges carry, a 438 before
+# it serves any request, or a signature made with another password's key.
+
+# The one user, as the peer takes it.
+WHO = dict(username=USER.encode(), realm=REALM.encode(), password=b"secret")
+BOTH = [stun.SHA256, stun.MD5]
+# auth_client's option that has a transaction give up in under a second.
+QUICK = ["--retransmit-quickly"]
+
+
+def is_bare(request, method):
+    """A first request (RFC 8489, Section 9.2.3.1): `method`, and none of the
+    eight attributes the section has it omit."""
+    return request.cls == 0 and request.method == method and not any(
+        request.has(kind)
+        for kind in (
+            stun.USERNAME,
+            stun.USERHASH,
+            stun.MESSAGE_INTEGRITY,
+            stun.MESSAGE_INTEGRITY_SHA256,
+            stun.REALM,
+            stun.NONCE,
+            stun.PASSWORD_ALGORITHMS,
+            stun.PASSWORD_ALGORITHM,
+        )
+    )
+
+
+def negotiated_as(request, challenge, algorithm):
+    """A request as a client that negotiated answers a challenge that listed
+    password algorithms (Section 9.2.5), naming `algorithm`: the list as it
+    came, and MESSAGE-INTEGRITY-SHA256 alone."""
+    return (
+        request.cls == 0
+        and request.text(stun.USERNAME) == USER
+        and request.value(stun.REALM) == challenge.value(stun.REALM)
+        and request.value(stun.NONCE) == challenge.value(stun.NONCE)
+        and request.value(stun.PASSWORD_ALGORITHMS) == challenge.value(stun.PASSWORD_ALGORITHMS)
+        and request.password_algorithm() == algorithm
+        and request.has(stun.MESSAGE_INTEGRITY_SHA256)
+        and not request.has(stun.MESSAGE_INTEGRITY)
+    )
+
+
+def is_foreign_offer(answer, algorithms):
+    """A 401 of the foreign server, read back off the wire as this library's
+    client saw it (Section 9.2.4): ERROR-CODE, REALM, a NONCE whose cookie
+    announces Password algorithms (Section 9.2), PASSWORD-ALGORITHMS naming
+    `algorithms` in their order -- or no list, for a server made to announce
+    and list nothing -- and nothing signed, as the section says it SHOULD NOT
+    be."""
+    listed = None if algorithms is None else [(algorithm, b"") for algorithm in algorithms]
+    return (
+        answer.cls == 3
+        and answer.error_code() == 401
+        and answer.text(stun.REALM) == REALM
+        and answer.nonce_announces_password_algorithms()
+        and answer.password_algorithms() == listed
+        and not answer.has(stun.MESSAGE_INTEGRITY)
+        and not answer.has(stun.MESSAGE_INTEGRITY_SHA256)
+    )
+
+
+def is_foreign_stale(answer, old):
+    """A 438 of the foreign server (Section 9.2.4, the last bullet): a NONCE
+    other than `old`, REALM, PASSWORD-ALGORITHMS, and nothing signed."""
+    return (
+        answer.cls == 3
+        and answer.error_code() == 438
+        and answer.value(stun.NONCE) is not None
+        and answer.value(stun.NONCE) != old
+        and answer.text(stun.REALM) == REALM
+        and answer.password_algorithms() == [(stun.SHA256, b""), (stun.MD5, b"")]
+        and not answer.has(stun.MESSAGE_INTEGRITY)
+        and not answer.has(stun.MESSAGE_INTEGRITY_SHA256)
+    )
+
+
+def against_foreign(client, kind, *options, **behaviour):
+    """This library's client of `kind` against a foreign server made with
+    `behaviour`: what the client wrote, what the server made of each request
+    that reached it, and the server's own log. The server's is read once the
+    client has ended, so that nothing is still on the wire."""
+    with peer.ForeignServer(**WHO, **behaviour) as foreign:
+        log = run_client(client, [kind, str(foreign.port), *options])
+        seen, lines = foreign.exchanges, Log("\n".join(foreign.lines))
+    written.append((f"the foreign server {behaviour}", lines.text))
+    return log, seen, lines
+
+
+def read_requests(seen, name):
+    """The requests of a foreign server's exchanges, each of which must have
+    been one it could read."""
+    for exchange in seen:
+        require(exchange.request is not None, f"{name}: a request the foreign server could not read: {exchange.found}")
+    return [exchange.request for exchange in seen]
+
+
+def first_method(kind):
+    """The method an auth_client of `kind` asks with first, and the socket of
+    auth_server that answers it."""
+    return (stun.BINDING, "stun") if kind == "binding" else (stun.ALLOCATE, "turn")
+
+
+def negotiated_binding(client, name, algorithm, algorithms):
+    """Our Binding client against a foreign server that lists `algorithms`:
+    the challenge is the offer, the retry names `algorithm` and the server
+    verifies it with its own HMAC, and the client accepts the server's signed
+    success."""
+    log, seen, lines = against_foreign(client, "binding", algorithms=algorithms)
+    require(log.result.startswith("RESULT ok binding"), f"{name}: the Binding client: {log.result!r}")
+    require(len(seen) == 2, f"{name}: {len(seen)} requests reached the foreign server, two wanted")
+    bare, retry = read_requests(seen, name)
+    require(is_bare(bare, stun.BINDING), f"{name}: the first request: {bare}")
+    require(is_foreign_offer(seen[0].answer, algorithms), f"{name}: the foreign server's challenge, as it went: {seen[0].answer}")
+    require(negotiated_as(retry, seen[0].answer, algorithm), f"{name}: the retry: {retry}")
+    served = seen[1]
+    require(
+        served.refusal is None and served.verified == stun.MESSAGE_INTEGRITY_SHA256 and served.algorithm == algorithm,
+        f"{name}: what the foreign server made of the retry: {served.found}",
+    )
+    require(
+        served.answer.cls == 2 and signed_with(served.answer, stun.MESSAGE_INTEGRITY_SHA256)
+        and served.answer.has(stun.XOR_MAPPED_ADDRESS),
+        f"{name}: the answer, as it went: {served.answer}",
+    )
+    require(same_wire(log, "client", lines, "peer"), f"{name}: the two ends did not write the same bytes")
+    return served.found
+
+
+def scenario_peer_sha256(client, server, turnserver, uclient):
+    return negotiated_binding(client, "P1", stun.SHA256, BOTH)
+
+
+def scenario_peer_turn(client, server, turnserver, uclient):
+    log, seen, lines = against_foreign(client, "turn", algorithms=BOTH)
+    require(log.result == "RESULT ok turn", f"P2: the TURN client: {log.result!r}")
+    require(log.kinds() == TURNS, f"P2: the TURN client's events: {log.kinds()}")
+    requests = read_requests(seen, "P2")
+    require(
+        [request.method_name for request in requests] == ["Allocate", "Allocate", "CreatePermission", "Refresh", "Refresh"],
+        f"P2: the requests: {[request.method_name for request in requests]}",
+    )
+    require(
+        is_bare(requests[0], stun.ALLOCATE) and is_foreign_offer(seen[0].answer, BOTH),
+        f"P2: the first Allocate and the challenge: {requests[0]} {seen[0].answer}",
+    )
+    for request, served in zip(requests[1:], seen[1:], strict=True):
+        require(negotiated_as(request, seen[0].answer, stun.SHA256), f"P2: the request: {request}")
+        require(
+            served.refusal is None and served.verified == stun.MESSAGE_INTEGRITY_SHA256 and served.answer.cls == 2,
+            f"P2: what the foreign server made of it: {served.found} {served.answer}",
+        )
+    require(same_wire(log, "client", lines, "peer"), "P2: the two ends did not write the same bytes")
+    return f"{len(seen) - 1} requests after the challenge, each verified by the foreign server's own HMAC"
+
+
+def scenario_peer_md5_first(client, server, turnserver, uclient):
+    return negotiated_binding(client, "P3", stun.MD5, [stun.MD5, stun.SHA256])
+
+
+def scenario_peer_unknown_first(client, server, turnserver, uclient):
+    return negotiated_binding(client, "P4", stun.SHA256, [peer.UNASSIGNED, *BOTH])
+
+
+def stale_once(client, kind, name, lists):
+    """A foreign server that answers the first authenticated request of
+    auth_client's `kind` with a 438. With the list, the request is retried
+    under the renewed nonce and the run goes on to its end; without it, the
+    renewed nonce still announces password algorithms, and the client MUST
+    NOT retry (Section 9.2.5)."""
+    method, _ = first_method(kind)
+    log, seen, lines = against_foreign(client, kind, algorithms=BOTH, stale=1, stale_lists=lists)
+    # With the list: the bare request, the one answered 438, the retry, and
+    # an allocation's three requests after it. Without: the first two.
+    wanted = (6 if kind == "turn" else 3) if lists else 2
+    require(len(seen) == wanted, f"{name}: {len(seen)} requests reached the foreign server, {wanted} wanted")
+    requests = read_requests(seen, name)
+    require(is_bare(requests[0], method), f"{name}: the first request: {requests[0]}")
+    require(
+        is_foreign_offer(seen[0].answer, BOTH)
+        and negotiated_as(requests[1], seen[0].answer, stun.SHA256)
+        and seen[1].verified == stun.MESSAGE_INTEGRITY_SHA256,
+        f"{name}: the first authenticated request: {requests[1]}; {seen[1].found}",
+    )
+    stale = seen[1].answer
+    if lists:
+        require(is_foreign_stale(stale, seen[0].answer.value(stun.NONCE)), f"{name}: the 438, as it went: {stale}")
+        for request, served in zip(requests[2:], seen[2:], strict=True):
+            require(negotiated_as(request, stale, stun.SHA256), f"{name}: a request after the 438: {request}")
+            require(
+                served.refusal is None and served.verified == stun.MESSAGE_INTEGRITY_SHA256 and served.answer.cls == 2,
+                f"{name}: what the foreign server made of it: {served.found} {served.answer}",
+            )
+        require(
+            log.result.startswith(f"RESULT ok {kind}") and (log.kinds() == TURNS if kind == "turn" else log.kinds() == []),
+            f"{name}: the client: {log.result!r} {log.events}",
+        )
+        seen_ok = "the 438 carried a new NONCE, the REALM and the list; every request after it carried them back and was verified"
+    else:
+        require(
+            stale.cls == 3 and stale.error_code() == 438 and stale.nonce_announces_password_algorithms()
+            and stale.password_algorithms() is None,
+            f"{name}: the 438, as it went: {stale}",
+        )
+        require(
+            log.result.startswith(f"RESULT fail {kind}") and [event.split()[1:3] for event in log.events] == [["Error", "code=438"]],
+            f"{name}: the client: {log.result!r} {log.events}",
+        )
+        seen_ok = "the 438's nonce announces password algorithms and no list came; the client did not retry"
+    require(same_wire(log, "client", lines, "peer"), f"{name}: the two ends did not write the same bytes")
+    return seen_ok
+
+
+def scenario_peer_stale(client, server, turnserver, uclient):
+    return "Binding: " + stale_once(client, "binding", "P5", True) + "; TURN: " + stale_once(client, "turn", "P5", True)
+
+
+def scenario_peer_stale_without_list(client, server, turnserver, uclient):
+    return "Binding: " + stale_once(client, "binding", "P6", False) + "; TURN: " + stale_once(client, "turn", "P6", False)
+
+
+def not_retried(client, kind, name, algorithms):
+    """A 401 this client MUST NOT retry (Section 9.2.5): one request reaches
+    the foreign server, and the client ends with the challenge's code."""
+    method, _ = first_method(kind)
+    log, seen, lines = against_foreign(client, kind, algorithms=algorithms)
+    require(len(seen) == 1, f"{name}: {len(seen)} requests reached the foreign server, one wanted")
+    (bare,) = read_requests(seen, name)
+    require(is_bare(bare, method), f"{name}: the request: {bare}")
+    require(is_foreign_offer(seen[0].answer, algorithms), f"{name}: the challenge, as it went: {seen[0].answer}")
+    require(
+        log.result.startswith(f"RESULT fail {kind}") and [event.split()[1:3] for event in log.events] == [["Error", "code=401"]],
+        f"{name}: the client: {log.result!r} {log.events}",
+    )
+    require(same_wire(log, "client", lines, "peer"), f"{name}: the two ends did not write the same bytes")
+    return "one request, answered 401, and no retry"
+
+
+def scenario_peer_bid_down(client, server, turnserver, uclient):
+    return "Binding: " + not_retried(client, "binding", "P7", None) + "; TURN: " + not_retried(client, "turn", "P7", None)
+
+
+def scenario_peer_nothing_supported(client, server, turnserver, uclient):
+    only = [peer.UNASSIGNED]
+    return "Binding: " + not_retried(client, "binding", "P8", only) + "; TURN: " + not_retried(client, "turn", "P8", only)
+
+
+def forged_success(client, kind, name):
+    """A foreign server made to sign with another password's key. Every
+    request of the transaction verifies, and every answer is a success that
+    no holder of the password can verify: the client discards each, goes on
+    retransmitting, and ends reporting the violation (Section 9.2.5)."""
+    method, _ = first_method(kind)
+    log, seen, lines = against_foreign(client, kind, *QUICK, forge=True)
+    require(len(seen) == 5, f"{name}: {len(seen)} requests reached the foreign server, one bare and four of one transaction wanted")
+    requests = read_requests(seen, name)
+    require(
+        is_bare(requests[0], method) and len({request.txn for request in requests[1:]}) == 1,
+        f"{name}: the requests: {[request.method_name for request in requests]}",
+    )
+    for served in seen[1:]:
+        require(
+            served.refusal is None and served.verified == stun.MESSAGE_INTEGRITY_SHA256 and served.answer.cls == 2
+            and peer.verified_by(served.response, served.key) is None,
+            f"{name}: a request the server verified, answered with: {served.found} {served.answer}",
+        )
+    report = "Timeout code=0 detail=response integrity violated" if kind == "binding" else "Error code=0 detail=response integrity violated"
+    require(
+        log.result.startswith(f"RESULT fail {kind}") and [event.split(" ", 1)[1] for event in log.events] == [report],
+        f"{name}: the client: {log.result!r} {log.events}",
+    )
+    require(same_wire(log, "client", lines, "peer"), f"{name}: the two ends did not write the same bytes")
+    detail = report.split("detail=")[1]
+    return f"four of its requests answered and none accepted; it reported {detail!r}"
+
+
+def scenario_peer_forged(client, server, turnserver, uclient):
+    return "Binding: " + forged_success(client, "binding", "P9") + "; TURN: " + forged_success(client, "turn", "P9")
+
+
+def our_offer(server, name, kind):
+    """A foreign client answering this server's challenge, with a Binding or
+    with an allocation: the challenge is this library's, the retry is the
+    peer's own writing, and every answer this server gives verifies under the
+    peer's own HMAC. The attempts it made."""
+    _, served_on = first_method(kind)
+    with OurServer(server) as ours:
+        with peer.ForeignClient(getattr(ours, served_on), **WHO) as foreign:
+            attempts = foreign.binding() if kind == "binding" else foreign.allocate(foreign.local)
+            challenge, lines = foreign.challenge, Log("\n".join(foreign.lines))
+            ours_log = ours.log
+    require(is_our_challenge(challenge, 401), f"{name}: our challenge, as the foreign client read it: {challenge}")
+    for attempt in attempts:
+        request = stun.read(attempt.data)
+        require(negotiated_as(request, challenge, stun.SHA256), f"{name}: the foreign client's request: {request}")
+        require(
+            attempt.message.cls == 2 and attempt.message.method == request.method and attempt.verified == stun.MESSAGE_INTEGRITY_SHA256,
+            f"{name}: our answer, as the foreign client's own HMAC read it: {attempt.message}",
+        )
+    require(same_wire(lines, "peer", ours_log, served_on), f"{name}: the two ends did not write the same bytes")
+    return attempts
+
+
+def scenario_offer_binding(client, server, turnserver, uclient):
+    attempts = our_offer(server, "P10", "binding")
+    require(attempts[0].message.has(stun.XOR_MAPPED_ADDRESS), f"P10: our Binding success: {attempts[0].message}")
+    return "the foreign client verified this server's MESSAGE-INTEGRITY-SHA256 with its own HMAC"
+
+
+def scenario_offer_turn(client, server, turnserver, uclient):
+    attempts = our_offer(server, "P11", "turn")
+    require(
+        [attempt.message.method_name for attempt in attempts] == ["Allocate", "CreatePermission", "Refresh"]
+        and attempts[0].message.has(stun.XOR_RELAYED_ADDRESS)
+        and attempts[2].message.value(stun.LIFETIME) == bytes(4),
+        f"P11: our answers: {[attempt.message for attempt in attempts]}",
+    )
+    return "Allocate, CreatePermission and a Refresh that deletes, each answer verified by the foreign client's own HMAC"
+
+
+def scenario_refusals(client, server, turnserver, uclient):
+    """The foreign client sending, on purpose, what Section 9.2.4 has a
+    server refuse, to this library's two servers."""
+    seen = []
+    with OurServer(server) as ours:
+        for kind in ("binding", "turn"):
+            _, served_on = first_method(kind)
+            for fault, code in (("list", 400), ("algorithm", 400), ("signature", 401)):
+                name = f"P12: a {kind} whose {fault} is wrong"
+                with peer.ForeignClient(getattr(ours, served_on), **WHO, fault=fault) as foreign:
+                    attempts = foreign.binding() if kind == "binding" else foreign.allocate(foreign.local)
+                    challenge, answer, verified = foreign.challenge, attempts[0].message, attempts[0].verified
+                require(is_our_challenge(challenge, 401), f"{name}: our challenge, as the foreign client read it: {challenge}")
+                require(len(attempts) == 1 and answer.cls == 3 and answer.error_code() == code, f"{name}: our answer: {answer}")
+                if code == 401:
+                    require(
+                        answer.text(stun.REALM) == REALM
+                        and answer.value(stun.NONCE) is not None
+                        and answer.value(stun.NONCE) != challenge.value(stun.NONCE)
+                        and [algorithm for algorithm, _ in answer.password_algorithms() or []] == BOTH
+                        and not answer.has(stun.MESSAGE_INTEGRITY)
+                        and not answer.has(stun.MESSAGE_INTEGRITY_SHA256),
+                        f"{name}: our 401, which SHOULD carry no integrity attribute: {answer}",
+                    )
+                else:
+                    # A 400 may carry an integrity attribute or not (Section
+                    # 14.8); carrying one, it has to be one the peer verifies.
+                    carrying = answer.has(stun.MESSAGE_INTEGRITY_SHA256) or answer.has(stun.MESSAGE_INTEGRITY)
+                    require(not carrying or verified is not None, f"{name}: our 400, as the foreign client's own HMAC read it: {answer}")
+                seen.append(f"{kind} {fault} {code}" + (", signed" if verified else ""))
+    return "; ".join(seen)
+
+
 SCENARIOS = [
     ("0 this client and this server", scenario_ours),
     ("S1 coturn as a STUN server", scenario_stun),
@@ -597,6 +1014,18 @@ SCENARIOS = [
     ("S3 coturn, a nonce gone stale", scenario_stale),
     ("S4 coturn's client, our server", scenario_uclient_plain),
     ("S5 the same, the nonce expired", scenario_uclient_expired),
+    ("P1 a foreign server lists SHA-256 first", scenario_peer_sha256),
+    ("P2 the same, our TURN client", scenario_peer_turn),
+    ("P3 a foreign server lists MD5 first", scenario_peer_md5_first),
+    ("P4 a foreign server lists one nobody here knows", scenario_peer_unknown_first),
+    ("P5 a 438 under SHA-256", scenario_peer_stale),
+    ("P6 a 438 without the list", scenario_peer_stale_without_list),
+    ("P7 a bid-down challenge", scenario_peer_bid_down),
+    ("P8 a list with nothing a key can be derived under", scenario_peer_nothing_supported),
+    ("P9 a forged success", scenario_peer_forged),
+    ("P10 our server's offer", scenario_offer_binding),
+    ("P11 the same, an allocation", scenario_offer_turn),
+    ("P12 what our server refuses", scenario_refusals),
 ]
 
 
@@ -625,6 +1054,9 @@ def main():
     claims = stun.check()
     require(claims >= READER_CLAIMS_AT_LEAST, f"the reader's check() found {claims} claims, {READER_CLAIMS_AT_LEAST} wanted")
     print(f"coturn-auth: the reader held {claims} claims")
+    claims = peer.check()
+    require(claims >= PEER_CLAIMS_AT_LEAST, f"the peer's check() found {claims} claims, {PEER_CLAIMS_AT_LEAST} wanted")
+    print(f"coturn-auth: the peer held {claims} claims")
 
     failed = 0
     for label, scenario in SCENARIOS:
@@ -633,7 +1065,7 @@ def main():
         try:
             seen = scenario(client, server, turnserver, uclient)
             print(f"coturn-auth: {label}: ok ({seen})")
-        except (Failure, stun.WireError, subprocess.TimeoutExpired) as error:
+        except (Failure, stun.WireError, peer.PeerError, subprocess.TimeoutExpired) as error:
             failed += 1
             print(f"coturn-auth: {label}: FAILED: {error}")
             for what, text in written:

@@ -129,5 +129,13 @@ built wherever tests are, except with MSVC -- `interop_auth/auth_client.cpp`
 and `interop_auth/auth_server.cpp`, this library's clients and servers, which
 write each datagram as hex -- and reads the wire with
 `interop_auth/stun_wire.py`, a reader written from the RFC that shares
-nothing with the library's decoder. Each test skips with exit code 77 when
-coturn is not installed.
+nothing with the library's decoder. For the password algorithms of RFC 8489,
+which coturn does not have, the same driver runs
+`interop_auth/rfc8489_peer.py`, a server and a client written from the RFC's
+text alone, on the standard library: the server verifies the library's
+requests with its own HMAC and signs what its clients must verify, and the
+client writes what its servers must verify and reads their signatures with its
+own HMAC. The reader and the peer are instruments, so each one's own check
+runs first, and each is proven on the test vectors of RFC 5769 and RFC 8489
+Appendix B.1 before it is pointed at the library. Each test skips with exit
+code 77 when coturn is not installed.

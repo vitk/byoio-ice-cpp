@@ -427,7 +427,8 @@ jobs:
   # provisioned by tests/run_coturn_stream.py (turnserver + self-signed
   # certs, skip-77 if absent), and the long-term credential mechanism of
   # RFC 8489 against coturn in both roles -- tests/run_coturn_auth.py, which
-  # also runs coturn's own turnutils_uclient against this library's server.
+  # also runs coturn's own turnutils_uclient against this library's server,
+  # and a peer scripted from the RFC for the password algorithms coturn lacks.
   # libnice interop needs the sdp-example binary and stays out of CI.
   coturn-interop:
     name: coturn interop (asio)

@@ -159,8 +159,11 @@ ctest --test-dir build-asio --output-on-failure
   terminates its server and removes temporary files on success or failure.
 - `byoio_coturn_auth_interop` is registered with them and is no stream test:
   the long-term credential mechanism (RFC 8489 §9.2) against coturn over
-  loopback UDP, in both roles, in `tests/run_coturn_auth.py`. What it
-  verifies is in `docs/conformance.md`, under Interoperability with coturn.
+  loopback UDP, in both roles, in `tests/run_coturn_auth.py`; and, in twelve
+  scenarios of the same driver, against a peer scripted from the RFC for the
+  password algorithms coturn does not have. What it verifies is in
+  `docs/conformance.md`, under Interoperability with coturn and under The
+  password algorithms against a scripted peer.
 
 Coturn tests return CTest skip code 77 only if `turnserver` or `openssl` is absent
 (`turnutils_uclient` too, for `byoio_coturn_auth_interop`, and no certificate).
