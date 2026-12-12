@@ -301,16 +301,17 @@ template <class Policy>
 }
 
 // A server's key for `username` in `realm` under `algorithm` (§9.2.4,
-// §18.5.1): what the policy's long_term_key() holds, for MD5 -- the key a
-// system that stores H(A1) has (§9.2.2); otherwise one derived from the
-// policy's long_term_password(); nothing when the policy has neither.
+// §18.5.1): what the policy's stored_long_term_key() keeps -- the key a
+// system that stores H(A1) has (§9.2.2), or one derived and kept under
+// SHA-256; when it keeps none, a key derived from the policy's
+// long_term_password(). Nothing when the policy has neither, and for an
+// algorithm no key can be derived under, which the policy is not asked about.
 template <class Policy>
 [[nodiscard]] std::optional<byoio::core::Bytes> long_term_key_of(
     const Policy& creds, std::string_view username, std::string_view realm, std::uint16_t algorithm,
     const crypto::CryptoProvider auto& crypto) {
-    if (algorithm == kPwdAlgMd5) {
-        if (auto key = creds.long_term_key(username, realm)) return key;
-    }
+    if (!password_algorithm_supported(algorithm)) return std::nullopt;
+    if (auto key = creds.stored_long_term_key(username, realm, algorithm)) return key;
     if (auto password = creds.long_term_password(username, realm)) {
         return long_term_key_for(username, realm, *password, algorithm, crypto);
     }

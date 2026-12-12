@@ -945,8 +945,10 @@ is the committed, curated list of RFCs this project cares about.
   MESSAGE-INTEGRITY-SHA256 from then on. A challenge whose nonce announces
   the feature without the list, or that lists nothing the client can use,
   is not retried: a bid-down. A policy that keeps H(A1) alone offers MD5;
-  one that overrides `CredentialPolicy::long_term_password()` can offer
-  SHA-256. Username anonymity (`USERHASH` in requests) is not negotiated.
+  one that keeps a derived key under either algorithm overrides
+  `CredentialPolicy::stored_long_term_key()`, and one that keeps passwords
+  `long_term_password()`; either can offer SHA-256. Username anonymity
+  (`USERHASH` in requests) is not negotiated.
 
 Next: both-lite selection with several pairs per component on the Controlled
 side (RFC 8445 §8.2), and any further transport.

@@ -510,6 +510,39 @@ TEST_SUITE("TurnServerAgent: password algorithms (RFC 8489 §9.2.4)") {
             return long_term_key_md5(username, realm, "secret", OpenSSLCrypto{});
         }
     };
+    // A policy that keeps derived keys and has no password: one per
+    // algorithm, as a server that stores them has (RFC 8489 §18.5.1). The
+    // two older hooks hold nothing and count their calls.
+    class StoredKeysPolicy : public CredentialPolicy {
+    public:
+        mutable int key_calls = 0;
+        mutable int password_calls = 0;
+        [[nodiscard]] std::vector<std::uint16_t> password_algorithms() const override {
+            return {kPwdAlgSha256, kPwdAlgMd5};
+        }
+        [[nodiscard]] std::optional<Bytes> stored_long_term_key(
+            std::string_view username, std::string_view /*realm*/,
+            std::uint16_t algorithm) const override {
+            if (username != "alice") return std::nullopt;
+            if (algorithm == kPwdAlgSha256) {
+                return long_term_key_sha256(username, "example.org", "secret", OpenSSLCrypto{});
+            }
+            if (algorithm == kPwdAlgMd5) {
+                return long_term_key_md5(username, "example.org", "secret", OpenSSLCrypto{});
+            }
+            return std::nullopt;
+        }
+        [[nodiscard]] std::optional<Bytes> long_term_key(std::string_view,
+                                                         std::string_view) const override {
+            ++key_calls;
+            return std::nullopt;
+        }
+        [[nodiscard]] std::optional<std::string> long_term_password(
+            std::string_view, std::string_view) const override {
+            ++password_calls;
+            return std::nullopt;
+        }
+    };
 
     enum class Integrity { Sha1, Sha256 };
 
@@ -670,6 +703,79 @@ TEST_SUITE("TurnServerAgent: password algorithms (RFC 8489 §9.2.4)") {
         CHECK(count_attr(response, kAttrMessageIntegrity) == 0);
         CHECK(verifies(to_span(out.bytes), key, Integrity::Sha256));
         CHECK_FALSE(verifies(to_span(out.bytes), other, Integrity::Sha256));
+    }
+
+    TEST_CASE(
+        "against a policy that keeps derived keys alone, an Allocate naming either algorithm is "
+        "served, and its success is signed under the key it keeps") {
+        StoredKeysPolicy policy;
+        Harness<OpenSSLCrypto> h;
+        h.agent = RealServer{&policy};
+        const auto challenge = challenge_of(h.agent);
+        REQUIRE(challenge.algorithms);
+        CHECK((challenge.algorithms == std::vector<std::uint16_t>{kPwdAlgSha256, kPwdAlgMd5}));
+        std::uint16_t named = kPwdAlgSha256;
+        Bytes key = key_of(kPwdAlgSha256);
+        Bytes other = key_of(kPwdAlgMd5);
+        SUBCASE("SHA-256, the first on the list") {}
+        SUBCASE("MD5, the second") {
+            named = kPwdAlgMd5;
+            key = key_of(kPwdAlgMd5);
+            other = key_of(kPwdAlgSha256);
+        }
+        h.deliver(client,
+                  allocate_naming(random_txn_id(test_id_crypto), challenge.nonce,
+                                  {pwd_list(*challenge.algorithms), named}, Integrity::Sha256));
+        REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) != nullptr);
+        h.relay_bound(client, relayed);
+        const auto out = h.drain_one();
+        const auto response = decode_resp(to_span(out.bytes));
+        CHECK(response.cls == MsgClass::Success);
+        CHECK(count_attr(response, kAttrMessageIntegritySha256) == 1);
+        CHECK(count_attr(response, kAttrMessageIntegrity) == 0);
+        CHECK(verifies(to_span(out.bytes), key, Integrity::Sha256));
+        CHECK_FALSE(verifies(to_span(out.bytes), other, Integrity::Sha256));
+        // Neither the older key nor a password was asked for.
+        CHECK(policy.key_calls == 0);
+        CHECK(policy.password_calls == 0);
+    }
+
+    TEST_CASE(
+        "against a policy that keeps derived keys alone, a Refresh after the Allocate is signed "
+        "as it asks") {
+        StoredKeysPolicy policy;
+        Harness<OpenSSLCrypto> h;
+        h.agent = RealServer{&policy};
+        const auto challenge = challenge_of(h.agent);
+        REQUIRE(challenge.algorithms);
+        h.deliver(client, allocate_naming(random_txn_id(test_id_crypto), challenge.nonce,
+                                          {pwd_list(*challenge.algorithms), kPwdAlgSha256},
+                                          Integrity::Sha256));
+        h.relay_bound(client, relayed);
+        REQUIRE(decode_resp(to_span(h.drain_one().bytes)).cls == MsgClass::Success);
+
+        std::uint16_t named = kPwdAlgSha256;
+        Integrity integrity = Integrity::Sha256;
+        SUBCASE("a Refresh naming SHA-256 again") {}
+        SUBCASE("a Refresh naming MD5, the second") {
+            named = kPwdAlgMd5;
+        }
+        SUBCASE("a Refresh naming neither attribute, as an earlier client sends it") {
+            named = 0;
+            integrity = Integrity::Sha1;
+        }
+        const AlgorithmPair pair =
+            named ? AlgorithmPair{pwd_list(*challenge.algorithms), named} : AlgorithmPair{};
+        h.deliver(client, refresh_naming(random_txn_id(test_id_crypto), 300, challenge.nonce, pair,
+                                         integrity));
+        const auto out = h.drain_one();
+        const auto response = decode_resp(to_span(out.bytes));
+        CHECK(response.cls == MsgClass::Success);
+        CHECK(count_attr(response, kAttrMessageIntegritySha256) == (named ? 1u : 0u));
+        CHECK(count_attr(response, kAttrMessageIntegrity) == (named ? 0u : 1u));
+        CHECK(verifies(to_span(out.bytes), key_of(named ? named : kPwdAlgMd5), integrity));
+        CHECK(policy.key_calls == 0);
+        CHECK(policy.password_calls == 0);
     }
 
     TEST_CASE("the requests after a negotiated Allocate are signed as each of them asks") {
@@ -909,5 +1015,96 @@ TEST_SUITE("TurnServerAgent: password algorithms (RFC 8489 §9.2.4)") {
         auto event = tc.poll_read();
         REQUIRE(event);
         CHECK(event->kind == TurnClientEvent::Kind::AllocationRefreshed);
+    }
+
+    TEST_CASE(
+        "a client that has the password and a server that keeps derived keys alone allocate, "
+        "create a permission and refresh, all under SHA-256") {
+        StoredKeysPolicy policy;
+        Harness<OpenSSLCrypto> h;
+        h.agent = RealServer{&policy};
+        const auto endpoint = TransportAddress::ipv4({198, 51, 100, 1}, 3478);
+        TurnClient<OpenSSLCrypto> tc{
+            endpoint, TurnClient<OpenSSLCrypto>::Credentials{"alice", "example.org", "secret", ""}};
+        tc.set_now(TimePoint{});
+        // Every request the client sends after the challenge: the list as it
+        // came, SHA-256 named, signed with MESSAGE-INTEGRITY-SHA256 under the
+        // key it derives from the password, and nothing else.
+        const auto negotiated = [&](const Bytes& raw) {
+            const auto request = decode_resp(to_span(raw));
+            CHECK(password_algorithms_of(request) == pwd_list({kPwdAlgSha256, kPwdAlgMd5}));
+            CHECK(password_algorithm_of(request) == kPwdAlgSha256);
+            CHECK(count_attr(request, kAttrMessageIntegritySha256) == 1);
+            CHECK(count_attr(request, kAttrMessageIntegrity) == 0);
+            CHECK(verifies(to_span(raw), key_of(kPwdAlgSha256), Integrity::Sha256));
+        };
+        // What the server answers such a request: signed the same way, under
+        // the key it keeps.
+        const auto signed_success = [&](const Bytes& raw) {
+            const auto response = decode_resp(to_span(raw));
+            CHECK(response.cls == MsgClass::Success);
+            CHECK(count_attr(response, kAttrMessageIntegritySha256) == 1);
+            CHECK(count_attr(response, kAttrMessageIntegrity) == 0);
+            CHECK(verifies(to_span(raw), key_of(kPwdAlgSha256), Integrity::Sha256));
+            CHECK_FALSE(verifies(to_span(raw), key_of(kPwdAlgMd5), Integrity::Sha256));
+        };
+
+        TurnClientCmd allocate{};
+        allocate.kind = TurnClientCmd::Kind::Allocate;
+        REQUIRE(tc.handle_write(allocate));
+        auto probe = tc.poll_write();
+        REQUIRE(probe);
+        h.deliver(client, probe->bytes);
+        auto challenge = h.drain_one();
+        REQUIRE(tc.handle_read({endpoint, challenge.bytes}));
+        auto authenticated = tc.poll_write();
+        REQUIRE(authenticated);
+        negotiated(authenticated->bytes);
+        h.deliver(client, authenticated->bytes);
+        REQUIRE(find_action(h.actions, ServerAction::Kind::AllocateRelaySocket) != nullptr);
+        h.relay_bound(client, relayed);
+        auto success = h.drain_one();
+        signed_success(success.bytes);
+        REQUIRE(tc.handle_read({endpoint, success.bytes}));
+        auto allocated = tc.poll_read();
+        REQUIRE(allocated);
+        CHECK(allocated->kind == TurnClientEvent::Kind::Allocated);
+
+        TurnClientCmd permission{};
+        permission.kind = TurnClientCmd::Kind::CreatePermission;
+        permission.peer = TransportAddress::ipv4({203, 0, 113, 5}, 4000);
+        REQUIRE(tc.handle_write(permission));
+        auto create = tc.poll_write();
+        REQUIRE(create);
+        negotiated(create->bytes);
+        CHECK(decode_resp(to_span(create->bytes)).method == kMethodCreatePermission);
+        h.deliver(client, create->bytes);
+        auto created = h.drain_one();
+        signed_success(created.bytes);
+        REQUIRE(tc.handle_read({endpoint, created.bytes}));
+        auto permitted = tc.poll_read();
+        REQUIRE(permitted);
+        CHECK(permitted->kind == TurnClientEvent::Kind::PermissionOk);
+        CHECK(permitted->peer == permission.peer);
+
+        TurnClientCmd refresh{};
+        refresh.kind = TurnClientCmd::Kind::Refresh;
+        refresh.lifetime = 300;
+        REQUIRE(tc.handle_write(refresh));
+        auto refreshing = tc.poll_write();
+        REQUIRE(refreshing);
+        negotiated(refreshing->bytes);
+        h.deliver(client, refreshing->bytes);
+        auto refreshed = h.drain_one();
+        signed_success(refreshed.bytes);
+        REQUIRE(tc.handle_read({endpoint, refreshed.bytes}));
+        auto event = tc.poll_read();
+        REQUIRE(event);
+        CHECK(event->kind == TurnClientEvent::Kind::AllocationRefreshed);
+
+        // The server had the keys, and was never asked for the older key or
+        // for a password.
+        CHECK(policy.key_calls == 0);
+        CHECK(policy.password_calls == 0);
     }
 }

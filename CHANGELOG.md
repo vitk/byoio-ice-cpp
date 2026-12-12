@@ -52,6 +52,22 @@ people reading the history -- not a compatibility promise.
   access and name. CI runs the tests in the `tools` job, with the binding
   pinned in the tool's script block, and then the delta of the pushed commit
   since the last tag; that job's checkout now fetches the whole history.
+- **A server can keep the key of either password algorithm and never see
+  the password.** RFC 8489 §18.5.1 defines the SHA-256 key as a plain hash
+  of the same three fields as the MD5 key, and §9.2.2 notes that SIP systems
+  store that MD5 key instead of the password. A policy could do so for MD5
+  alone: the SHA-256 key was reached only through `long_term_password()`.
+  `CredentialPolicy` gains `stored_long_term_key(username, realm,
+  algorithm)`, whose default is `long_term_key()` for MD5 and nothing
+  otherwise, so a policy written on the old hooks serves what it did and
+  still offers MD5 alone. Both servers ask it first, when they authenticate
+  a request and again when they sign its response, and derive a key from
+  the password only when it keeps none under the algorithm named. An
+  algorithm no key can be derived under is refused before the policy is
+  asked. Seven cases in `tests/stun_auth_tests.cpp` and three in
+  `tests/turn_server_auth_tests.cpp` cover the lookup, a policy written on
+  the old hook, and a client that has the password against a server that
+  keeps keys alone.
 
 ### Changed
 

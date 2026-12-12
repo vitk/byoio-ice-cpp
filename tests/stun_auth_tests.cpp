@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -85,6 +86,40 @@ Bytes md5_key() {
 Bytes sha256_key() {
     return key_of("secret", kPwdAlgSha256);
 }
+
+// A policy that keeps derived keys and, by default, has no password: one key
+// per algorithm for "alice", as a server that stores them has (RFC 8489
+// §18.5.1). A test gives a key bytes of its own, which tells a key that was
+// kept from one derived from a password. The two older hooks hold nothing
+// and count their calls.
+class StoredKeysCreds : public CredentialPolicy {
+public:
+    mutable int stored_calls = 0;
+    mutable int key_calls = 0;
+    mutable int password_calls = 0;
+    std::map<std::uint16_t, Bytes> keys{{kPwdAlgSha256, sha256_key()}, {kPwdAlgMd5, md5_key()}};
+    std::optional<std::string> password;
+    [[nodiscard]] std::vector<std::uint16_t> password_algorithms() const override {
+        return {kPwdAlgSha256, kPwdAlgMd5};
+    }
+    [[nodiscard]] std::optional<Bytes> stored_long_term_key(
+        std::string_view username, std::string_view realm, std::uint16_t algorithm) const override {
+        ++stored_calls;
+        if (username != "alice" || realm != kRealm) return std::nullopt;
+        if (const auto it = keys.find(algorithm); it != keys.end()) return it->second;
+        return std::nullopt;
+    }
+    [[nodiscard]] std::optional<Bytes> long_term_key(std::string_view /*username*/,
+                                                     std::string_view /*realm*/) const override {
+        ++key_calls;
+        return std::nullopt;
+    }
+    [[nodiscard]] std::optional<std::string> long_term_password(
+        std::string_view /*username*/, std::string_view /*realm*/) const override {
+        ++password_calls;
+        return password;
+    }
+};
 
 enum class Integrity { Sha1, Sha256 };
 
@@ -478,6 +513,66 @@ TEST_SUITE(
     }
 
     TEST_CASE(
+        "a server's key is the one the policy keeps under the algorithm, for either algorithm, "
+        "and a password is asked for only when it keeps none") {
+        StoredKeysCreds creds;
+        // Keys of the policy's own: not what the password derives.
+        const Bytes kept_sha256(32, std::byte{0x22});
+        const Bytes kept_md5(16, std::byte{0x11});
+        creds.keys[kPwdAlgSha256] = kept_sha256;
+        creds.keys[kPwdAlgMd5] = kept_md5;
+        // With no password, under either algorithm.
+        CHECK(long_term_key_of(creds, "alice", kRealm, kPwdAlgSha256, crypto) == kept_sha256);
+        CHECK(long_term_key_of(creds, "alice", kRealm, kPwdAlgMd5, crypto) == kept_md5);
+        CHECK(creds.password_calls == 0);
+        // With the password as well: the key it keeps still comes first.
+        creds.password = "secret";
+        CHECK(long_term_key_of(creds, "alice", kRealm, kPwdAlgSha256, crypto) == kept_sha256);
+        CHECK(creds.password_calls == 0);
+        // Where it keeps no key for the user under the algorithm, the
+        // password is asked for and a key derived from it.
+        creds.keys.erase(kPwdAlgMd5);
+        CHECK(long_term_key_of(creds, "alice", kRealm, kPwdAlgMd5, crypto) == md5_key());
+        CHECK(creds.password_calls == 1);
+        // Without the password either: nothing -- and the older key was never
+        // asked for.
+        creds.password.reset();
+        CHECK_FALSE(long_term_key_of(creds, "alice", kRealm, kPwdAlgMd5, crypto).has_value());
+        CHECK_FALSE(long_term_key_of(creds, "bob", kRealm, kPwdAlgSha256, crypto).has_value());
+        CHECK_FALSE(
+            long_term_key_of(creds, "alice", "other.org", kPwdAlgSha256, crypto).has_value());
+        CHECK(creds.key_calls == 0);
+    }
+
+    TEST_CASE(
+        "stored_long_term_key's default is long_term_key for MD5 and nothing otherwise, so a "
+        "policy written on the old hook alone serves what it did") {
+        // The base class keeps nothing, and offers MD5 alone.
+        const CredentialPolicy base;
+        CHECK_FALSE(base.stored_long_term_key("alice", kRealm, kPwdAlgMd5).has_value());
+        CHECK_FALSE(base.stored_long_term_key("alice", kRealm, kPwdAlgSha256).has_value());
+        CHECK((base.password_algorithms() == std::vector<std::uint16_t>{kPwdAlgMd5}));
+        // H(A1) under MD5 and nothing under SHA-256; MD5 alone offered.
+        Ha1Creds creds;
+        CHECK(creds.stored_long_term_key("alice", kRealm, kPwdAlgMd5) == md5_key());
+        CHECK_FALSE(creds.stored_long_term_key("alice", kRealm, kPwdAlgSha256).has_value());
+        CHECK_FALSE(creds.stored_long_term_key("bob", kRealm, kPwdAlgMd5).has_value());
+        CHECK((creds.password_algorithms() == std::vector<std::uint16_t>{kPwdAlgMd5}));
+        // Through the lookup, the same.
+        CHECK(long_term_key_of(creds, "alice", kRealm, kPwdAlgMd5, crypto) == md5_key());
+        CHECK_FALSE(long_term_key_of(creds, "alice", kRealm, kPwdAlgSha256, crypto).has_value());
+    }
+
+    TEST_CASE("no key is served under an algorithm no key can be derived under, kept or not") {
+        StoredKeysCreds creds;
+        // The policy would have one: a table can hold any number.
+        creds.keys[0x0003] = Bytes(16, std::byte{0x33});
+        CHECK_FALSE(long_term_key_of(creds, "alice", kRealm, 0x0003, crypto).has_value());
+        // The policy was not asked.
+        CHECK(creds.stored_calls == 0);
+    }
+
+    TEST_CASE(
         "what a challenge tells a client: the first supported algorithm, and when to refuse") {
         StunMessage listed;
         add_algorithm_pair(listed, {pwd_list({0x7fff, kPwdAlgSha256, kPwdAlgMd5}), 0x7fff});
@@ -696,6 +791,86 @@ TEST_SUITE("StunServerAgent: password algorithms (RFC 8489 §9.2.4)") {
         CHECK(count_attr(response, kAttrMessageIntegrity) == 1);
         CHECK(count_attr(response, kAttrMessageIntegritySha256) == 0);
         CHECK(verifies(raw, md5_key(), Integrity::Sha1));
+    }
+
+    TEST_CASE(
+        "a policy that keeps derived keys alone serves a request naming either algorithm, signed "
+        "under the key it keeps") {
+        StoredKeysCreds creds;
+        RealServer agent{&creds};
+        agent.set_now(TimePoint{});
+        const auto challenge = challenge_of(agent);
+        REQUIRE(challenge.algorithms);
+        CHECK((*challenge.algorithms == std::vector<std::uint16_t>{kPwdAlgSha256, kPwdAlgMd5}));
+        std::uint16_t named = kPwdAlgSha256;
+        Bytes key = sha256_key();
+        Bytes other_key = md5_key();
+        SUBCASE("SHA-256, the first on the list") {}
+        SUBCASE("MD5, the second") {
+            named = kPwdAlgMd5;
+            key = md5_key();
+            other_key = sha256_key();
+        }
+        const auto raw = deliver(
+            agent, make_request(random_txn_id(crypto), challenge.nonce,
+                                {pwd_list(*challenge.algorithms), named}, Integrity::Sha256));
+        const auto response = decoded(to_span(raw));
+        CHECK(response.cls == MsgClass::Success);
+        CHECK(count_attr(response, kAttrMessageIntegritySha256) == 1);
+        CHECK(count_attr(response, kAttrMessageIntegrity) == 0);
+        CHECK(verifies(raw, key, Integrity::Sha256));
+        CHECK_FALSE(verifies(raw, other_key, Integrity::Sha256));
+        // Neither the older key nor a password was asked for.
+        CHECK(creds.key_calls == 0);
+        CHECK(creds.password_calls == 0);
+    }
+
+    TEST_CASE(
+        "a policy that keeps derived keys alone serves a request naming neither attribute as "
+        "MD5, signed with MESSAGE-INTEGRITY") {
+        StoredKeysCreds creds;
+        RealServer agent{&creds};
+        agent.set_now(TimePoint{});
+        const auto challenge = challenge_of(agent);
+        const auto raw = deliver(
+            agent, make_request(random_txn_id(crypto), challenge.nonce, {}, Integrity::Sha1));
+        const auto response = decoded(to_span(raw));
+        CHECK(response.cls == MsgClass::Success);
+        CHECK(count_attr(response, kAttrMessageIntegrity) == 1);
+        CHECK(count_attr(response, kAttrMessageIntegritySha256) == 0);
+        CHECK(verifies(raw, md5_key(), Integrity::Sha1));
+        CHECK_FALSE(verifies(raw, sha256_key(), Integrity::Sha1));
+        CHECK(creds.key_calls == 0);
+        CHECK(creds.password_calls == 0);
+    }
+
+    TEST_CASE(
+        "a request naming an algorithm the user keeps no key under is a 401 that carries the "
+        "list, when the policy has no password either") {
+        StoredKeysCreds creds;
+        std::uint16_t named = kPwdAlgMd5;
+        SUBCASE("MD5, which it stopped keeping") {
+            creds.keys.erase(kPwdAlgMd5);
+        }
+        SUBCASE("SHA-256, which it stopped keeping") {
+            named = kPwdAlgSha256;
+            creds.keys.erase(kPwdAlgSha256);
+        }
+        RealServer agent{&creds};
+        agent.set_now(TimePoint{});
+        const auto challenge = challenge_of(agent);
+        REQUIRE(challenge.algorithms);
+        const auto raw = deliver(
+            agent, make_request(random_txn_id(crypto), challenge.nonce,
+                                {pwd_list(*challenge.algorithms), named}, Integrity::Sha256));
+        const auto response = decoded(to_span(raw));
+        CHECK(response.cls == MsgClass::Error);
+        CHECK(error_code_of(response) == std::optional<std::uint16_t>{401});
+        // §9.2.4: "The response MUST include a PASSWORD-ALGORITHMS attribute."
+        CHECK(password_algorithms_of(response) == pwd_list(*challenge.algorithms));
+        CHECK(text_of_attr(response, kAttrRealm) ==
+              std::optional<std::string>{std::string{kRealm}});
+        CHECK(text_of_attr(response, kAttrNonce).has_value());
     }
 
     TEST_CASE(
@@ -1156,6 +1331,56 @@ TEST_SUITE("StunClientTransaction: password algorithms (RFC 8489 §9.2.5)") {
         RealClient tc;
         tc.set_now(TimePoint{});
         exchange(server, tc);
+    }
+
+    TEST_CASE(
+        "a client that has the password and a server that keeps derived keys alone end on "
+        "SHA-256") {
+        StoredKeysCreds creds;
+        RealServer server{&creds};
+        server.set_now(TimePoint{});
+        RealClient tc;
+        tc.set_now(TimePoint{});
+        StunClientCmd cmd = long_term_cmd();
+        cmd.server = endpoint;
+        cmd.password = "secret";
+        REQUIRE(tc.handle_write(cmd));
+        auto probe = tc.poll_write();
+        REQUIRE(probe);
+        REQUIRE(server.handle_read({client, probe->bytes}));
+        auto challenge = server.poll_write();
+        REQUIRE(challenge);
+        const auto challenge_message = decoded(to_span(challenge->bytes));
+        const auto listed = password_algorithms_of(challenge_message);
+        REQUIRE(listed);
+        REQUIRE((algorithms_of(*listed) == std::vector<std::uint16_t>{kPwdAlgSha256, kPwdAlgMd5}));
+        REQUIRE(tc.handle_read({endpoint, challenge->bytes}));
+        auto authenticated = tc.poll_write();
+        REQUIRE(authenticated);
+        // The client names SHA-256, the first on the list, and signs under
+        // the key it derives from the password.
+        check_negotiated(authenticated->bytes, *listed, kPwdAlgSha256);
+        REQUIRE(server.handle_read({client, authenticated->bytes}));
+        auto success = server.poll_write();
+        REQUIRE(success);
+        // The server, which keeps that key and has no password, accepts the
+        // request and signs its success with MESSAGE-INTEGRITY-SHA256 under
+        // the key -- and not under MD5's.
+        const auto success_message = decoded(to_span(success->bytes));
+        CHECK(success_message.cls == MsgClass::Success);
+        CHECK(count_attr(success_message, kAttrMessageIntegritySha256) == 1);
+        CHECK(count_attr(success_message, kAttrMessageIntegrity) == 0);
+        CHECK(verifies(to_span(success->bytes), sha256_key(), Integrity::Sha256));
+        CHECK_FALSE(verifies(to_span(success->bytes), md5_key(), Integrity::Sha256));
+        REQUIRE(tc.handle_read({endpoint, success->bytes}));
+        const auto event = tc.poll_read();
+        REQUIRE(event);
+        CHECK(event->kind == StunClientEvent::Kind::Success);
+        CHECK(event->srflx == client);
+        // The server was never asked for the older key or for a password.
+        CHECK(creds.stored_calls > 0);
+        CHECK(creds.key_calls == 0);
+        CHECK(creds.password_calls == 0);
     }
 
     TEST_CASE("a wrong password is refused once the algorithms are negotiated") {

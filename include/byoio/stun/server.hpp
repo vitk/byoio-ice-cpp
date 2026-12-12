@@ -81,22 +81,40 @@ struct ServerSignal {
 class CredentialPolicy {
 public:
     virtual ~CredentialPolicy() = default;
+    // The key a SIP system keeps (RFC 8489 §9.2.2): MD5 of the username, the
+    // realm and the password (§18.5.1), which serves MD5 alone.
     [[nodiscard]] virtual std::optional<Bytes> long_term_key(std::string_view /*username*/,
                                                              std::string_view /*realm*/) const {
         return std::nullopt;
     }
-    // The password algorithms this server derives keys for (RFC 8489 §9.2.4,
+    // The key kept for `username` in `realm` under `algorithm` (§18.5.1): 16
+    // bytes under MD5, 32 under SHA-256, each a hash of the same three
+    // fields, which a server can store in place of the password. Both
+    // servers take the key a request is authenticated with, and its response
+    // is signed with, from here before they derive one from
+    // long_term_password(). The default is long_term_key() for MD5 and
+    // nothing otherwise, so a policy that overrides long_term_key() alone
+    // serves what it did. One that keeps derived keys overrides this, and
+    // lists the algorithms it keeps them for in password_algorithms().
+    [[nodiscard]] virtual std::optional<Bytes> stored_long_term_key(std::string_view username,
+                                                                    std::string_view realm,
+                                                                    std::uint16_t algorithm) const {
+        if (algorithm != kPwdAlgMd5) return std::nullopt;
+        return long_term_key(username, realm);
+    }
+    // The password algorithms this server has keys for (RFC 8489 §9.2.4,
     // §18.5.1), most preferred first. Every 401 and 438 lists them as
     // PASSWORD-ALGORITHMS, and the nonce cookie announces the feature (§9.2).
     // MD5 alone by default: it is the only algorithm a key from
-    // long_term_key() serves. A policy that overrides long_term_password()
-    // lists SHA-256 here, and may leave MD5 out.
+    // long_term_key() serves. A policy that keeps a key under another
+    // algorithm -- through stored_long_term_key() or long_term_password() --
+    // lists it here.
     [[nodiscard]] virtual std::vector<std::uint16_t> password_algorithms() const {
         return {kPwdAlgMd5};
     }
-    // The user's password in `realm`, for the algorithms whose key is derived
-    // from it (§18.5.1): SHA-256 always, and MD5 when long_term_key() has no
-    // key for the user. A policy that keeps H(A1) alone (§9.2.2) has none.
+    // The user's password in `realm`, for when stored_long_term_key() has no
+    // key for the user: the key is derived from it (§18.5.1). A policy that
+    // keeps H(A1) alone (§9.2.2) has none.
     [[nodiscard]] virtual std::optional<std::string> long_term_password(
         std::string_view /*username*/, std::string_view /*realm*/) const {
         return std::nullopt;

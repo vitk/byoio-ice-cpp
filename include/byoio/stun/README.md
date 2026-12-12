@@ -94,8 +94,11 @@ that, and a request echoes the list and names PASSWORD-ALGORITHM. A request
 naming an algorithm is authenticated with that algorithm's key and answered
 with MESSAGE-INTEGRITY-SHA256; one naming neither is processed as MD5 and
 answered with MESSAGE-INTEGRITY. A policy that returns H(A1) from
-`long_term_key()` offers MD5 alone; one that overrides `long_term_password()`
-can list `kPwdAlgSha256` too, most preferred first. Username anonymity
+`long_term_key()` offers MD5 alone; one that returns a key under either
+algorithm from `stored_long_term_key()`, or a password from
+`long_term_password()`, can list `kPwdAlgSha256` too, most preferred first.
+Both keys are hashes of the same three fields (RFC 8489 §18.5.1), so a
+server can keep them and never see a password. Username anonymity
 (`USERHASH` in requests) is not negotiated. Entropy follows the platform
 caveat documented in `txn_id.hpp`.
 
