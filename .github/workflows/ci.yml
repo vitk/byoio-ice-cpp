@@ -425,8 +425,10 @@ jobs:
 
   # Real-socket interop: Boost.Asio TCP/TLS streams against a real coturn
   # provisioned by tests/run_coturn_stream.py (turnserver + self-signed
-  # certs, skip-77 if absent). libnice interop needs the sdp-example binary
-  # and stays out of CI.
+  # certs, skip-77 if absent), and the long-term credential mechanism of
+  # RFC 8489 against coturn in both roles -- tests/run_coturn_auth.py, which
+  # also runs coturn's own turnutils_uclient against this library's server.
+  # libnice interop needs the sdp-example binary and stays out of CI.
   coturn-interop:
     name: coturn interop (asio)
     runs-on: ubuntu-latest
@@ -465,7 +467,7 @@ jobs:
             exit $status
           fi
           if printf '%s\n' "$output" | grep -q 'Skipped'; then
-            echo "::error::coturn interop test(s) skipped -- turnserver fixture missing"
+            echo "::error::coturn interop test(s) skipped -- turnserver or turnutils_uclient missing"
             exit 1
           fi
 

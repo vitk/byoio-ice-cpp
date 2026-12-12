@@ -355,7 +355,7 @@ ctest --test-dir build --output-on-failure
 | `BYOIO_WARNINGS_AS_ERRORS` | `ON` | `-Wall -Wextra -Wpedantic -Werror` |
 | `BYOIO_BUILD_TESTS` | `ON` | doctest unit + integration suites |
 | `BYOIO_BUILD_EXAMPLES` | `OFF` | blocking-UDP STUN client/server + loopback test |
-| `BYOIO_BUILD_ASIO_TESTS` | `OFF` | real TCP/TLS + coturn integration tests via Boost.Asio; requires `BYOIO_BUILD_TESTS` |
+| `BYOIO_BUILD_ASIO_TESTS` | `OFF` | real TCP/TLS stream tests via Boost.Asio and the coturn interop tests; requires `BYOIO_BUILD_TESTS` |
 | `BYOIO_BUILD_ASIO_EXAMPLES` | `OFF` | asynchronous Boost.Asio STUN client/server + loopback test |
 | `BYOIO_BUILD_NETNS_TESTS` | `OFF` | Linux namespace NAT/netem integration; requires ASIO examples |
 | `BYOIO_BUILD_FUZZ` | `OFF` | libFuzzer targets (Clang only; ASan+UBSan folded in) |
@@ -711,6 +711,16 @@ with no sockets under a fake clock:
   OpenSSL HMAC.  Env-configurable (`BYOIO_COTURN_HOST/PORT/USER/PASS/REALM`); skips
   (ctest exit 77) if coturn is not reachable.
   See [Running the coturn interop test](#running-the-coturn-interop-test) below.
+- **coturn authentication interop** (`byoio_coturn_auth_interop`, with `BYOIO_BUILD_ASIO_TESTS=ON`):
+  `tests/run_coturn_auth.py` starts a private coturn on a free loopback port and checks the
+  long-term credential mechanism (RFC 8489 §9.2) against it in both roles -- this library's
+  Binding and TURN clients against a coturn server, and coturn's own `turnutils_uclient`
+  against this library's server. It reads every datagram from the wire with a reader written
+  from the RFC (`tests/interop_auth/`), never through the library's decoder, and its six
+  scenarios take about seven seconds. It skips (ctest exit 77) when `turnserver` or
+  `turnutils_uclient` is not on `PATH`, and CI's coturn job fails on a skip. What it verifies
+  and what it does not is in the conformance matrix, under
+  [Interoperability with coturn](docs/conformance.md#interoperability-with-coturn).
 - **ICE echo loopback**: `ice_echo` gathers a host candidate on each side via
   `CandidateGatherer` from a real loopback UDP socket, exchanges candidates/credentials
   in-process, and runs two `IceAgent`s (trickle-enabled) to Completed over real
@@ -758,8 +768,11 @@ with no sockets under a fake clock:
   not untested behavior.
 
 The base build has 25 doctest unit/integration suites, including two stream
-transport suites. `BYOIO_BUILD_ASIO_TESTS=ON` adds three real-socket/coturn
-checks using Boost.Asio. M11 added `byoio_ice_gather_tests` and `byoio_ice_mdns_tests`; M12
+transport suites, and two programs with no test of their own in the build,
+`byoio_interop_auth_client` and `byoio_interop_auth_server` (they need nothing
+beyond the headers, so they build wherever tests do, except with MSVC).
+`BYOIO_BUILD_ASIO_TESTS=ON` adds four real-socket/coturn checks: one Boost.Asio
+stream suite and three coturn interop tests. M11 added `byoio_ice_gather_tests` and `byoio_ice_mdns_tests`; M12
 added `byoio_netsim_network_tests`, `byoio_netsim_nat_tests`, `byoio_netsim_stun_tests`,
 `byoio_netsim_turn_tests`, and `byoio_ice_nat_sim_tests`. The Clang build adds 7
 libFuzzer regression runs plus 2 deterministic seed-reachability checks. With `-DBYOIO_BUILD_EXAMPLES=ON` the build adds the

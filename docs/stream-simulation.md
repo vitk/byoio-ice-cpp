@@ -157,10 +157,15 @@ ctest --test-dir build-asio --output-on-failure
   Exercise the same UDP relay lifecycle against the external implementation,
   including zero-length payloads and every ChannelData padding case. Each runner
   terminates its server and removes temporary files on success or failure.
+- `byoio_coturn_auth_interop` is registered with them and is no stream test:
+  the long-term credential mechanism (RFC 8489 §9.2) against coturn over
+  loopback UDP, in both roles, in `tests/run_coturn_auth.py`. What it
+  verifies is in `docs/conformance.md`, under Interoperability with coturn.
 
-Coturn tests return CTest skip code 77 only if `turnserver` or `openssl` is absent.
+Coturn tests return CTest skip code 77 only if `turnserver` or `openssl` is absent
+(`turnutils_uclient` too, for `byoio_coturn_auth_interop`, and no certificate).
 A server startup error, TLS failure, protocol error, or deadline is a failure.
-CTest limits each test to 60 seconds; fixture startup and client operations also
+CTest limits each stream test to 60 seconds, and the authentication test to 120; fixture startup and client operations also
 have deadlines. These tests require permission to open loopback sockets. Coturn's
 `allow-loopback-peers` is confined to the private fixture and is not a production
 configuration recommendation. Ephemeral port selection has a small bind race;

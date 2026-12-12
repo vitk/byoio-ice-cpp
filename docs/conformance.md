@@ -17,8 +17,8 @@ unit/integration tests; gaps are noted explicitly.
 | MESSAGE-INTEGRITY-SHA256 (16..32 B, multiple of 4), FINGERPRINT (CRC-32 ⊕ 0x5354554E) | §14.5–14.7 | covered | M1 |
 | USERHASH, PASSWORD-ALGORITHMS, PASSWORD-ALGORITHM | §14.3–14.12 | covered; a PASSWORD-ALGORITHM value holds the parameters its length announces and at most their padding after them | M1 |
 | Short-term credentials (key = OpaqueString(password)) | §9.1.1 | covered: the key is the password's bytes as given. Nothing in this library applies OpaqueString (RFC 8265); the caller supplies username, realm and password already normalised, for the long-term key too | M1 |
-| Long-term credentials (bounded 401/438 challenges, source-bound expiring server nonces, base64url-encoded to fit §14.10's <128-character NONCE budget) | §9.2/§14.10 | covered: the challenge flow under MD5 and under SHA-256, in both clients and both servers | M1, M13 |
-| Password algorithms: every 401 and 438 lists PASSWORD-ALGORITHMS; a request echoes the list and names PASSWORD-ALGORITHM, and its key is taken under that algorithm (one the policy keeps, or one derived from its password); a request naming neither attribute is processed as MD5; a list that is not the one the nonce was issued with is a 400 | §9.2.4, §18.5.1 | covered: `CredentialPolicy::password_algorithms()` lists MD5 alone by default, which is all a policy returning H(A1) from `long_term_key()` can serve, and both when `stored_long_term_key()` is overridden to keep a key under each algorithm (RFC 8489 §18.5.1 defines both as plain hashes), or `long_term_password()` is overridden; an algorithm no key can be derived under is a 401 | M13 |
+| Long-term credentials (bounded 401/438 challenges, source-bound expiring server nonces, base64url-encoded to fit §14.10's <128-character NONCE budget) | §9.2/§14.10 | covered: the challenge flow under MD5 and under SHA-256, in both clients and both servers; the MD5 flow against coturn 4.6.1 in both roles ([interoperability](#interoperability-with-coturn)) | M1, M13 |
+| Password algorithms: every 401 and 438 lists PASSWORD-ALGORITHMS; a request echoes the list and names PASSWORD-ALGORITHM, and its key is taken under that algorithm (one the policy keeps, or one derived from its password); a request naming neither attribute is processed as MD5; a list that is not the one the nonce was issued with is a 400 | §9.2.4, §18.5.1 | covered: `CredentialPolicy::password_algorithms()` lists MD5 alone by default, which is all a policy returning H(A1) from `long_term_key()` can serve, and both when `stored_long_term_key()` is overridden to keep a key under each algorithm (RFC 8489 §18.5.1 defines both as plain hashes), or `long_term_password()` is overridden; an algorithm no key can be derived under is a 401. Against coturn 4.6.1, which has none: a request naming neither attribute is processed as MD5 and answered under MESSAGE-INTEGRITY ([interoperability](#interoperability-with-coturn)) | M13 |
 | The response's integrity attribute: MESSAGE-INTEGRITY-SHA256 once the request named an algorithm, MESSAGE-INTEGRITY when it named neither | §9.2.4 | covered by the STUN server and the TURN server, the TURN Allocate's deferred responses included | M13 |
 | RFC 5769 test vectors decoded + re-encoded byte-exact | — | covered | M1 |
 | RFC 8489 Appendix B.1 long-term-auth vector (erratum EID 6268 corrected) | App. B | covered | M1 |
@@ -32,7 +32,7 @@ unit/integration tests; gaps are noted explicitly.
 | Server 420 on unknown comprehension-required attrs (scanned *after* authentication per §6.3), which the response lists in UNKNOWN-ATTRIBUTES -- STUN and TURN servers alike; 400 unknown method | §6.3/§6.3.1 | covered | M2 |
 | `stun:`/`stuns:` URI parsing (RFC 7064), default ports 3478/5349 | §8 | covered | M2.5 |
 | Sans-IO DnsResolver interface + StunDiscovery machine | §8 | covered | M2.5 |
-| Bid-down prevention (the nonce cookie; refuse downgrade) | §9.2.1 | covered: every NONCE starts with the cookie, which announces password algorithms exactly when a list is offered and is under the nonce's MAC; a client does not retry a challenge whose nonce announces the feature without the list | M13 |
+| Bid-down prevention (the nonce cookie; refuse downgrade) | §9.2.1 | covered: every NONCE starts with the cookie, which announces password algorithms exactly when a list is offered and is under the nonce's MAC; a client does not retry a challenge whose nonce announces the feature without the list. coturn's own client brings such a nonce back as it came ([interoperability](#interoperability-with-coturn)) | M13 |
 | A client that is offered algorithms: it echoes the list as it came, names the first on it that it supports, and signs every request after that with MESSAGE-INTEGRITY-SHA256 only; a list with nothing it can derive a key for is not retried; a response signed with MESSAGE-INTEGRITY after that is discarded | §9.2.5 | covered by `StunClientTransaction` and `TurnClient`; a 438 that lists nothing keeps what was negotiated. The first request names nothing (§9.2.3.1) | M13 |
 | Username anonymity: USERHASH in a request, and the cookie's second bit | §9.2.3, §14.4, §18.1 | not covered: both servers require USERNAME and both clients send it; the bit is never set. `userhash()` is in `stun/auth.hpp`, called by tests only | — |
 | DNS SRV discovery (`_stun._udp`/`_stuns._tcp`) | §8 | interface only (adapter implements) | M2.5 |
@@ -65,15 +65,68 @@ unit/integration tests; gaps are noted explicitly.
 | Peer→client relay: permission-gated first (§11.3), then ChannelData when bound, else Data indication | §11/§12 | covered | M4 |
 | ICMP error relay (Data indication + ICMP attr) | §11/§18.13 | covered | M4 |
 | Allocation/permission/channel expiry → FreeRelaySocket | §6/§9/§12 | covered | M4 |
-| EVEN-PORT reservation (R bit, paired relayed ports) | §18.7 | partial: codec parses; server rejects requests with 508 because even-port provisioning is unsupported | — |
+| EVEN-PORT reservation (R bit, paired relayed ports) | §18.7 | partial: codec parses; server rejects requests with 508 because even-port provisioning is unsupported. coturn's own client asks for EVEN-PORT in every mode but `-c`, so it cannot complete an allocation here ([interoperability](#interoperability-with-coturn)) | — |
 | DONT-FRAGMENT (DF bit on relayed Send) | §7.2/§11.1/§11.2 | covered: a non-DF-capable server (default; opt-in via `set_df_supported`) treats DONT-FRAGMENT as unknown comprehension-required on Allocate -- 420, with DONT-FRAGMENT in the response's UNKNOWN-ATTRIBUTES list -- and discards DF Send indications; when enabled, `ServerAction::SendToPeer` carries `df` | — |
 | RESERVATION-TOKEN (even-port pair reservation) | §18.10 | partial: codec parses; client stores the field; server rejects unsupported reservation requests with 508 | — |
 | 403 Forbidden (access control / allocation rejection) | §19 | partial: client surfaces a received 403 (with REASON-PHRASE) as an Error event; server has no policy mechanism to generate it | — |
-| Source-bound nonce validation / one-hour expiry (438 generation and renewal) | RFC 8489 §9.2.4 / RFC 8656 §5 | covered: the nonce starts with the RFC 8489 §9.2 cookie and remembers the password algorithms it was issued with; a token an earlier release issued is stale | M13 |
+| Source-bound nonce validation / one-hour expiry (438 generation and renewal) | RFC 8489 §9.2.4 / RFC 8656 §5 | covered: the nonce starts with the RFC 8489 §9.2 cookie and remembers the password algorithms it was issued with; a token an earlier release issued is stale. A coturn server's 438 to a stale Refresh, and a coturn client's retry of this server's 438, are in the [interoperability](#interoperability-with-coturn) table | M13 |
 | IPv4↔IPv6 packet translation | §13 | not covered | — |
 | Dual-address-family allocations (ADDITIONAL-ADDRESS-FAMILY) | §7.1/§18.11 | not supported: invalid combinations rejected with 400; otherwise 508 | — |
 | TURN client/server traffic over TCP/TLS with UDP allocations | §3.1/§12.6; RFC 8489 §6.2.2 | covered in netsim and optional Boost.Asio real-socket/coturn tests: reliable deadlines, incremental framing, TLS 1.2/1.3, UDP relay lifecycle; no production TCP driver or TCP NAT model | stream tests |
 | RFC 6062 TCP allocations (Connect/ConnectionBind/ConnectionAttempt) | — | codec parses; state machine not covered | — |
+
+## Interoperability with coturn
+
+Until this check, every foreign response the tests held had been built with
+this library's own encoders. `tests/run_coturn_auth.py` -- ctest
+`byoio_coturn_auth_interop`, built with `BYOIO_BUILD_ASIO_TESTS=ON` and run
+in CI's coturn job -- talks to coturn 4.6.1 now, a private process on a free
+loopback port that it starts and stops itself; the system's service is never
+touched. The user is `alice`, the realm `example.org` and the password
+`secret` on both sides. Two programs on the library do the talking,
+`tests/interop_auth/auth_client.cpp` and `auth_server.cpp`. They write every
+datagram that crosses a socket as hex, and the driver reads the wire with
+`tests/interop_auth/stun_wire.py`, a reader written from RFC 8489 and
+RFC 8656 that shares nothing with the library's decoder: what a program says
+of itself is never the proof.
+
+The reader is an instrument, so it is checked before it is trusted, and the
+driver runs that check first. It holds on the test vectors of RFC 5769
+Sections 2.1, 2.2 and 2.4 and RFC 8489 Appendix B.1 (as erratum EID 6268
+corrected it), on three datagrams captured from coturn 4.6.1 and from this
+library's server, and on shapes built from the RFC's sections; sixteen
+broken copies of it are each noticed by that check.
+
+| What is verified | How | Section |
+| --- | --- | --- |
+| A challenge with no nonce cookie and no PASSWORD-ALGORITHMS is answered with USERNAME, REALM, NONCE and MESSAGE-INTEGRITY alone, and the answer comes signed with MESSAGE-INTEGRITY | this library's Binding and TURN clients against a coturn server: Allocate, CreatePermission, Refresh and Delete included | §9.2.5, §14.5 |
+| A request under a stale nonce is answered 438 with a new NONCE, one retry follows, and it succeeds | this library's Refresh, and a Binding started from the nonce a former transaction was given, each sent 2.5 s after that nonce was issued to a coturn started with `--stale-nonce=1` | §9.2.4 |
+| A challenge whose nonce carries the cookie and that lists PASSWORD-ALGORITHMS, SHA-256 first, is answered by a client that has no password algorithms: it brings the nonce back as it came, signs with MESSAGE-INTEGRITY, names neither password attribute, and is authenticated and answered under MESSAGE-INTEGRITY | coturn's `turnutils_uclient` against this library's server, behind a policy that keeps a key under each algorithm and has no password | §9.2, §9.2.4 |
+| A 438 that carries NONCE, REALM and the list is retried with the new nonce | the same client, after the server program moved its TURN agent's clock two hours past the first challenge | §9.2.4 |
+| The reader against this library itself: a challenge that lists SHA-256 first is answered under MESSAGE-INTEGRITY-SHA256 and so answered, and both ends wrote the same bytes | this library's client against its server | §9.2.4, §9.2.5 |
+
+Each scenario was seen to fail under the change it guards: both clients made
+to sign with MESSAGE-INTEGRITY-SHA256 where the challenge listed nothing,
+both clients made not to retry on 438, both servers made to answer 400 to a
+stale nonce, each server made to sign a response with the other attribute,
+and, with `turnserver` hidden from `PATH`, a skip that CI's no-skips gate
+refuses.
+
+**What this does not verify:**
+
+- **The SHA-256 side of Section 9.2, against another implementation.**
+  coturn 4.6.1 has no password algorithms: its challenge lists none, and it
+  reads MESSAGE-INTEGRITY alone. None was found in STUNTMAN, pion/stun or
+  webrtc-rs/stun either, so what coturn verifies is the legacy peer, on both
+  sides of this library.
+- **A signature this server puts on a success response, as another client
+  sees it.** coturn's client checks the integrity of a success response
+  (read in its 4.6.1 source, `src/apps/uclient/startuclient.c`), and
+  it gets none here: `turnutils_uclient` asks for EVEN-PORT in every mode
+  but `-c`, and by a coin flip in that one, while this server provisions no
+  even ports and answers 508, as RFC 8656 Section 7.2 lets it (the EVEN-PORT
+  and RESERVATION-TOKEN rows above). What is verified with it is the
+  authenticated exchange before that answer.
 
 ## RFC 7983 — Multiplexing (STUN/DTLS/SRTP/ZRTP/ChannelData)
 
@@ -297,6 +350,7 @@ test case for the full derivation and a machine-checked demonstration.
 | CMake install + pkg-config (`byoio.pc`) | covered |
 | Blocking-UDP transport adapter + loopback integration test | covered (M2) |
 | coturn interop test (full TURN lifecycle against a real coturn server) | covered |
+| coturn authentication interop (RFC 8489 §9.2 in both roles, the wire read by a reader written from the RFC; see [Interoperability with coturn](#interoperability-with-coturn)) | covered |
 | TURN echo loopback (full client+server stack, real relay adapter, no external server) | covered |
 
 ## Hardening (M11d)

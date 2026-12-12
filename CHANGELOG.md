@@ -68,6 +68,32 @@ people reading the history -- not a compatibility promise.
   `tests/turn_server_auth_tests.cpp` cover the lookup, a policy written on
   the old hook, and a client that has the password against a server that
   keeps keys alone.
+- **The long-term credential mechanism is checked against coturn, in both
+  roles.** Every foreign response the tests had held until now was built
+  with this library's own encoders. `tests/run_coturn_auth.py` (ctest
+  `byoio_coturn_auth_interop`, built with `BYOIO_BUILD_ASIO_TESTS=ON`) starts
+  a private coturn on a free loopback port -- the system's service is never
+  touched -- and runs six scenarios over UDP: this library's Binding and
+  TURN clients against a coturn server, where a challenge with no nonce
+  cookie and no PASSWORD-ALGORITHMS is answered with MESSAGE-INTEGRITY
+  alone; a Refresh and a Binding under a stale nonce, each answered 438 and
+  retried once; coturn's own `turnutils_uclient` against this library's
+  server, answering a 401 whose nonce carries the cookie and whose list
+  names SHA-256 first, and then a 438; and this library's client against its
+  own server. Two programs on the library, `tests/interop_auth/auth_client`
+  and `auth_server`, write every datagram as hex, and the driver reads the
+  wire with `tests/interop_auth/stun_wire.py`, a reader written from
+  RFC 8489 and RFC 8656 that shares nothing with the library's decoder. The
+  reader is checked first on the test vectors of RFC 5769 and RFC 8489
+  Appendix B.1 and on three captured datagrams, and sixteen broken copies of
+  it are each noticed by that check. What coturn cannot verify is in
+  `docs/conformance.md`: it has no password algorithms, and its client asks
+  for EVEN-PORT in every mode but `-c`, so none of its allocations completes
+  against this server (508, as the even-port rows already said). Each
+  scenario was seen to fail under the change it guards, and with
+  `turnserver` hidden the test skips and CI's no-skips gate fails. The
+  programs are built wherever tests are, so that clang-tidy lints them, but
+  not with MSVC, which has no POSIX socket headers.
 
 ### Changed
 

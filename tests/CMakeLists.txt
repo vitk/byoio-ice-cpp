@@ -216,6 +216,23 @@ target_link_libraries(byoio_netsim_turn_stream_tests PRIVATE byoio::netsim byoio
 add_test(NAME byoio_netsim_turn_stream_tests COMMAND byoio_netsim_turn_stream_tests)
 byoio_coverage_track(byoio_netsim_turn_stream_tests)
 
+# The two programs of the coturn interoperability driver (run_coturn_auth.py):
+# this library's clients and its two servers under long-term credentials, on
+# loopback UDP through the blocking adapter, each writing every datagram as
+# hex for the driver to read. They need neither coturn nor Python to build,
+# and clang-tidy lints what it finds under tests/, so they are built wherever
+# tests are -- but not with MSVC, which has no POSIX socket headers. The test
+# is registered with the other coturn interop tests below.
+if(NOT WIN32)
+    find_package(Threads REQUIRED)
+    foreach(program client server)
+        add_executable(byoio_interop_auth_${program} interop_auth/auth_${program}.cpp)
+        target_link_libraries(byoio_interop_auth_${program} PRIVATE
+            byoio::stun byoio::turn byoio::crypto::openssl Threads::Threads)
+        target_compile_features(byoio_interop_auth_${program} PRIVATE cxx_std_20)
+    endforeach()
+endif()
+
 if(BYOIO_BUILD_ASIO_TESTS)
     find_package(Boost CONFIG REQUIRED)
     find_package(Threads REQUIRED)
@@ -234,4 +251,11 @@ if(BYOIO_BUILD_ASIO_TESTS)
         set_tests_properties(byoio_coturn_${mode}_interop PROPERTIES
             SKIP_RETURN_CODE 77 TIMEOUT 60)
     endforeach()
+    if(NOT WIN32)
+        add_test(NAME byoio_coturn_auth_interop COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_coturn_auth.py
+            $<TARGET_FILE:byoio_interop_auth_client> $<TARGET_FILE:byoio_interop_auth_server>)
+        set_tests_properties(byoio_coturn_auth_interop PROPERTIES
+            SKIP_RETURN_CODE 77 TIMEOUT 120)
+    endif()
 endif()

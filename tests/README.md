@@ -122,5 +122,12 @@ integration tests under `examples/` -- see
 [`examples/README.md`](../examples/README.md) for those. With
 `-DBYOIO_BUILD_ASIO_TESTS=ON`, `asio_turn_stream_tests.cpp` is built as well:
 TURN over real TCP and TLS sockets on loopback, driven by Boost.Asio. It also
-registers two coturn interop tests (`run_coturn_stream.py`), which skip with
-exit code 77 when coturn is not installed.
+registers three coturn interop tests: two of streams (`run_coturn_stream.py`)
+and one of the long-term credential mechanism in both roles
+(`run_coturn_auth.py`, RFC 8489 §9.2). The last drives two programs that are
+built wherever tests are, except with MSVC -- `interop_auth/auth_client.cpp`
+and `interop_auth/auth_server.cpp`, this library's clients and servers, which
+write each datagram as hex -- and reads the wire with
+`interop_auth/stun_wire.py`, a reader written from the RFC that shares
+nothing with the library's decoder. Each test skips with exit code 77 when
+coturn is not installed.
