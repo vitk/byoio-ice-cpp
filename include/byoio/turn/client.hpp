@@ -107,13 +107,16 @@ struct TurnClientCmd {
         SendTo,           // Send indication
         SendDataChannel,  // ChannelData message
         Delete,           // Refresh with LIFETIME=0
-    } kind;
-    TransportAddress peer;                  // CreatePermission/ChannelBind/SendTo/SendDataChannel
-    std::uint16_t channel = 0;              // ChannelBind/SendDataChannel
-    Bytes data;                             // SendTo/SendDataChannel
-    std::optional<std::uint32_t> lifetime;  // Allocate/Refresh requested lifetime
-    std::optional<std::uint8_t> requested_family;    // Allocate
-    std::optional<std::uint64_t> reservation_token;  // Allocate
+    } kind = Kind::Allocate;
+    // Every field has a default member initializer, so that `TurnClientCmd{.kind = ...}`,
+    // as the README writes it, compiles with the rest left out (IceAgentConfig says why).
+    // `kind` is Allocate: the zero a value-initialized command already held.
+    TransportAddress peer{};                  // CreatePermission/ChannelBind/SendTo/SendDataChannel
+    std::uint16_t channel = 0;                // ChannelBind/SendDataChannel
+    Bytes data{};                             // SendTo/SendDataChannel
+    std::optional<std::uint32_t> lifetime{};  // Allocate/Refresh requested lifetime
+    std::optional<std::uint8_t> requested_family{};    // Allocate
+    std::optional<std::uint64_t> reservation_token{};  // Allocate
 };
 
 // Lifecycle signal from the application.
@@ -179,10 +182,10 @@ public:
     // Long-term credentials (RFC 8489 §9.2).  The username/realm are learned from the
     // 401 challenge; the password is supplied by the application.
     struct Credentials {
-        std::string username;
-        std::string realm;
-        std::string password;
-        std::string nonce;  // current nonce from the server
+        std::string username{};
+        std::string realm{};
+        std::string password{};
+        std::string nonce{};  // current nonce from the server
         // The password algorithms of the challenge that was answered, and the
         // algorithm chosen from its list (RFC 8489 §9.2.5). Both empty until a
         // challenge lists any; with them every request carries the two

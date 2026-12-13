@@ -148,9 +148,10 @@ the const-time job's order: the tool's own tests, the mutation test of those
 tests, the check on the real tree with `--min 50`, and the negative control.
 
 It compiles, it does not link: a template that fails only on instantiation,
-and a symbol without a definition, are not this check's to find (the build
-and the tests are). GCC and Clang only. `transport/tls_stream.hpp` includes
-OpenSSL's headers, so the check needs them too (`libssl-dev`).
+and a symbol without a definition, are not this check's to find (the build,
+the tests and [the fixture check](#the-fixture-check) are). GCC and Clang
+only. `transport/tls_stream.hpp` includes OpenSSL's headers, so the check
+needs them too (`libssl-dev`).
 
 # The quotation gate
 
@@ -242,17 +243,18 @@ repository nor a credential).
 A release's notes say what it changed in the public headers; `tools/api_delta.py`
 reads the change out of them. Every declaration in the public headers -- each
 namespace, class, function, function and class template, concept, type alias,
-enum and enumerator, constant, using-declaration and member, with its type and
-its access -- is read from each of two trees through libclang, and the two
-lists are compared: a declaration on one side only is new or gone, and a name
-with its kind on both sides and another type or access is changed. The report
-ends with the counts the notes quote, by access.
+enum and enumerator, constant, using-declaration and member, with its type, its
+access and its default arguments -- is read from each of two trees through
+libclang, and the two lists are compared: a declaration on one side only is
+new or gone, and a name with its kind on both sides and another type, access or
+set of defaults is changed. The report ends with the counts the notes quote, by
+access.
 
 | Command | Role |
 |---|---|
 | `api_delta.py OLD [NEW] [--min N] [--resource-dir DIR]` | The report. `OLD` is a git revision, read with `git show`; `NEW` is one too, or else the working tree as it is on disk. Exit 0: a report was printed, whatever it says -- it is a report, not a gate, and a public declaration that went is printed with the exit status still 0. Exit 2: the run proved nothing (no binding or one whose library does not load, no `clang++`, a revision git does not know, fewer headers under `include/` than `--min`, or a header that does not parse). `--min 50` is the floor for a real tree. |
 | `api_delta.py --list REV` | Every declaration of one tree, one per line. |
-| `test_api_delta.py` | The tool's tests. A fixture tree of three headers holds every shape the reader has a rule for, and every kind it counts, and its reading is compared line for line with a list of known rows. Then each rule is replaced by a wrong one in-process, and a named row is required to move. The command is run as a program for each way it has of proving nothing, and each must be exit 2. Last, the acceptance: the delta of v0.19.2 against v0.20.0 as the 0.20.0 release recorded it, 72 declarations by status, access and name. |
+| `test_api_delta.py` | The tool's tests. A fixture tree of three headers holds every shape the reader has a rule for, and every kind it counts, and its reading is compared line for line with a list of known rows. Then each rule is replaced by a wrong one in-process, and a named row is required to move. The command is run as a program for each way it has of proving nothing, and each must be exit 2. Last, the acceptance: the delta of v0.19.2 against v0.20.0 as the 0.20.0 release recorded it, 72 declarations by status, access and name, and the three lines of it that carry a default, read from the two releases' headers. |
 
 ```sh
 uv run tools/api_delta.py --min 50 v0.20.0   # the last tag against the working tree
@@ -279,16 +281,124 @@ which finds clang's headers next to itself, the control that passes a resource
 directory which is not there cannot reach the parse.
 
 What is compared, and what is not: a function's type as it is written, with
-`noexcept` and without default arguments (a parameter gained with a default is
-a changed type; a default's value is invisible); an alias by the canonical
-type it names; an enum by its integer type; a record by its keyword.
-constexpr, static, explicit, virtual and attributes are not compared, nor are
-template parameter lists, what each header includes, any function body, or the
-ABI (layout and size). A class template's specialisation is told from the
+`noexcept`; an alias by the canonical type it names; an enum by its integer
+type; a record by its keyword; and the default arguments, each parameter's
+read from the text of the parameter itself and each template parameter's for a
+template, printed at the end of a line in brackets. A default added, removed or
+changed is a changed declaration, with the two texts on the two lines: that of
+v0.19.2 against v0.20.0 says by itself what the 0.20.0 tag's notes said by
+hand, that `ServerNonces::issue()` gained a parameter with a default, so a
+call written against three still compiles. Not compared: constexpr, static,
+explicit, virtual and attributes, the rest of a template parameter list, a
+requires-clause, what each header includes, any function body, or the ABI
+(layout and size). A class template's specialisation is told from the
 template by its arguments in the name; a namespace alias and a concept are
 compared by name alone, not by what the alias points at or by the concept's
-expression. An access label says where a consumer
+expression. Two defaults are not read whole, and no header has one written so:
+a default whose whole text is a function-like macro's expansion, and one whose
+`=` itself comes from a macro. An access label says where a consumer
 reaches a declaration: `none` at namespace scope, `anonymous` in an anonymous
 namespace, `public`, `private` or `protected` for a member, and `in a private
 struct` or `in a protected struct` for anything declared under a member class
 that is not a consumer's to name, whatever its own keyword.
+
+# The fixture check
+
+The header check compiles each public header on its own and the build compiles
+the library's own translation units: neither is a consumer. A default argument
+removed, a template's default argument gone, a concept tightened or an include
+a documented snippet leaned on leave both green, and the first consumer to
+write the call the documentation shows is the one told.
+`tools/check_api_use.py` compiles what a consumer writes, each file under
+`tools/api_fixtures/` a small translation unit, to an object file with the
+project's warning flags: a template is instantiated, and a warning is an
+error.
+
+| Fixture | What it holds |
+|---|---|
+| `01_default_arguments.cpp` | Every default argument on a declaration a consumer reaches, left out by a call: twenty, one function per site, its comment naming the header, the line and the text as `api_delta.py` reads them. The formatter breaks a comment longer than the column in two; `coverage` reads it as one. |
+| `02_default_template_arguments.cpp` | The seven class templates written as `X<>`, and the converting constructor of `result`, whose unnamed template parameter is left out. |
+| `03_config_aggregates.cpp` | The nine configuration types, value-initialized, with each of their 69 fields set on one and each set alone in an initializer. |
+| `04_consumer_models.cpp` | A type of the consumer's own for each of the nine concepts and for the one requires-clause (a provider that is not const, and a type that is both a generator and a provider); a provider of the consumer's own given to every class template that takes one; and two credential policies, one written on each hook, given to both servers. |
+| `05_documented_usage.cpp` | Every C++ code block of the tree's Markdown, ten, copied line for line between a `doc:` line and `end doc`, and the adapter loops the README describes. |
+| `rejected/` | Twelve writings the headers refuse, each saying in its first line what the compiler will print. |
+
+| Command | Role |
+|---|---|
+| `check [--fixtures DIR] [--include-dir DIR] [--cxx CXX] [--flag FLAG …] [--min N] [--min-rejected N] [-j N] [-v]` | The check. Every fixture compiled; every rejected fixture failed with the compiler saying what its first line says it will, so that a refusal for another reason is not one; every Markdown block held as written -- a snippet that changes is compiled again or the check fails, and a block the Markdown gains fails it until a fixture holds it. Exit 0: all as they must be. Exit 1: one is not, each named. Exit 2: the run proved nothing -- no fixture found, fewer than `--min` or `--min-rejected`, a compile the compiler never ran. |
+| `coverage` | What the headers have, the fixtures name, the headers read as `api_delta.py` reads them: every default argument on a declaration a consumer reaches is named by a `default:` line, and every concept by a `static_assert` of a consumer's type. Exit 1 for each that is not, and for a line that names a place or a text the headers no longer have -- a line this command itself moved in five fixtures, in the commit that added it. |
+| `since REV [--require-all]` | The fixtures as they were at REV, compiled against the working tree's headers: how many still compile, and the compiler's first error for each that does not. A rejected fixture that compiles now is named: a writing the headers no longer refuse. A report, exit 0; `--require-all` makes it a gate, for a patch release. |
+| `control` | A copy of `include/` broken four ways, and for each the fixture named for it must fail while the declaration delta says what it can: nothing of a concept tightened or an include dropped, a change where a default argument is removed. The two instruments do not see the same things, and the control holds both to that. |
+| `selftest` | The tool on trees it writes itself: 46 scenarios with the verdict each must get, from a tree that passes to a rejected fixture refused for another reason, a copy that differs from its block, a revision with no fixture, a default no fixture names, a `default:` line the formatter broke, and a break noticed that should not have been. |
+| `mutation_test_check_api_use.py` | Breaks the check one rule at a time and requires `selftest` to notice each break, naming the scenario that did: a failing compile counted as success, a rejected fixture that compiles taken for refused, a Markdown copy never compared with its block, a default no fixture names not reported, a break noticed whatever became of it, an exit of 0 whatever happened. A control that changes only a docstring must survive. `--selftest` runs the harness against outcomes that are known; CI runs it first. |
+
+```sh
+python3 tools/check_api_use.py check
+python3 tools/check_api_use.py check --cxx clang++
+python3 tools/check_api_use.py coverage
+python3 tools/check_api_use.py since v0.20.0
+python3 tools/check_api_use.py control
+python3 tools/check_api_use.py selftest
+python3 tools/mutation_test_check_api_use.py --selftest
+python3 tools/mutation_test_check_api_use.py
+```
+
+CI runs all of it in the `tools` job on every push, in the header check's
+order: the selftest, the mutation test of it, the check on the real tree,
+coverage, the control, and `since` the last tag as a report. The selftest,
+the check and the control run with g++ and with clang++. `check` and `since`
+need a compiler and nothing else; `coverage`, `control`, the selftest and the
+mutation test read the headers through libclang's binding too, so they are
+run with `uv run tools/check_api_use.py ...` by hand and with the binding on
+`PYTHONPATH` in CI, as the declaration delta is. No tag before 0.21.0 holds a
+fixture, so until then the `since` step says so and compiles nothing. At a
+release: for a patch release, `since <previous tag> --require-all`; for a
+minor release, every fixture of the previous tag that no longer compiles is
+named in the tag notes.
+
+What a Markdown block may differ in is little: its lines are the block's,
+indented as the fixture needs; a blank line may be left out; an `#include` the
+block shows is read at the top of the file; and where the block has a
+placeholder, a `/* ... */` after some of a statement, the fixture's line is
+the block's up to it. The fixture names no header of its own for a block: the
+one the block shows, and where it shows none, that of the first type it names.
+That is the whole promise about what a header brings along, and the README's
+Usage section says so.
+
+A rejected fixture's first line gives text the compiler prints, and the two
+compilers do not print the same text for a refused call: GCC answers a call
+with an argument of the wrong type by the invalid initialization, and Clang by
+the absence of a matching function. The twelve are static assertions, which
+both print alike.
+
+What the first fixtures found, in the tree they were written against:
+
+- Nineteen fields of five configuration types had no default member
+  initializer: `IceAgentConfig::local` and `remote`, `GatherConfig`'s two
+  lists of servers, `StunClientCmd`'s first five, six of `TurnClientCmd`, and
+  `TurnClient::Credentials`' four. A value-initialized configuration held the
+  same values all the same, but `Config{.one_field = x}` did not compile
+  under `-Wextra -Werror`: GCC and Clang warn of a field an initializer leaves
+  out when it has no default of its own, and the README's own TURN snippet
+  writes `TurnClientCmd` that way. They have one now. That is the nine types
+  of `03_config_aggregates.cpp` and no more. On 2026-12-13 a walk of the
+  headers with libclang found 124 other fields of 64 public aggregates a
+  consumer reaches with none, among them `IceAgentCmd::kind` and the datagrams
+  a consumer hands to `handle_read`. A consumer who names every field is not
+  warned, and the README's snippets name every field; whether those are to
+  have defaults too is left open.
+- The README's first snippet declared a reference it never used.
+- A comment in `ice/mdns.hpp` said a type that models both a generator and a
+  provider is rejected. It is taken by the provider's overload. The fixture
+  that had been written for that clause could not fail: it compiled against a
+  copy of the header with either half of the clause gone, and with none. It
+  gives the generator's overload a provider that is not const and a type that
+  is both now, and does not compile against a copy with the half that asks
+  that a generator be no provider gone, nor against one with no clause.
+- Three includes are needed only by a template's body once a consumer
+  instantiates it: `ice/gather.hpp` includes `ice/mdns.hpp` for
+  `generate_mdns_name()`, `stun/client.hpp` includes `stun/txn_id.hpp` for
+  `random_txn_id()`, and `stun/auth.hpp` includes `stun/integrity.hpp` for its
+  two verifiers. With any of them gone the header still compiles on its own.
+  Of the 546 include lines of the 58 public headers, 423 can be dropped that
+  way; these three are what the fixtures saw of them.

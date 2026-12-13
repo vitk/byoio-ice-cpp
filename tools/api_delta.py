@@ -30,17 +30,26 @@ no other; for an enum, its integer type; for a record, its keyword; for a
 class template, a concept, a namespace alias or a using-declaration, nothing)
 and its access: `none` at namespace scope, `anonymous` in an anonymous namespace,
 `public`, `private` or `protected` for a member, and `in a private struct` or
-`in a protected struct` for anything declared under a member class that is not
-a consumer's to name, whatever its own keyword. A class template's
+`in a protected struct` for anything declared under a member class that is not a
+consumer's to name, whatever its own keyword. A class template's
 specialisation is told from the template by its arguments in the name.
-`noexcept` is part of a function's type and is compared. Not compared: default
-arguments (a parameter gained with a default is a changed type; a default's
-value is invisible), constexpr, static, explicit, virtual and attributes,
-template parameter lists and their defaults, what each header includes, and
-every function body. A namespace alias is compared by its name alone, not by
-what it points at, and a concept by its name alone, not by its expression.
-Layout, size and the rest of the ABI are not read. A variable template is
-read as `UnexposedDecl`: that is the kind the binding has for it.
+`noexcept` is part of a function's type and is compared. The default
+arguments are compared too: each parameter's, read from the text of the
+parameter itself, and each template parameter's for a template -- a call that
+omits one is written against that text. A default added, removed or changed
+is a changed declaration, and the report prints the two texts.
+
+Not compared: constexpr, static, explicit, virtual and attributes, the rest
+of a template parameter list (its parameters' names and kinds), a
+requires-clause, what each header includes, and every function body. A
+namespace alias is compared by its name alone, not by what it points at, and
+a concept by its name alone, not by its expression. Layout, size and the rest
+of the ABI are not read. A variable template is read as `UnexposedDecl`: that
+is the kind the binding has for it. A default written through an object-like
+macro is read as the macro is spelled. Two writings are not read whole: a
+default whose whole text is a function-like macro's expansion is read as
+nothing after the `=`, and one whose `=` itself comes from a macro is not read
+at all. No default of this tree is written either way.
 
 It needs libclang's Python binding (the script block pins it: `uv run
 tools/api_delta.py ...`), a clang++ to ask for its resource directory
@@ -90,7 +99,18 @@ SHIELDED = {"PRIVATE": "in a private struct", "PROTECTED": "in a protected struc
 NAMED_WITH_TEMPLATE_ARGUMENTS = frozenset({"CONSTRUCTOR", "DESTRUCTOR", "FUNCTION_TEMPLATE"})
 WIDEST_ACCESS = max(len(s) for s in (*OWN.values(), *SHIELDED.values(), "none", "anonymous"))
 
-Declaration = collections.namedtuple("Declaration", "name kind type access")
+Declaration = collections.namedtuple("Declaration", "name kind type access defaults")
+
+# Whose extent is read for a default argument: a function's parameters and those of a
+# function template; a template's parameters for every other kind of template.
+FUNCTIONS = frozenset({"FUNCTION_DECL", "CXX_METHOD", "CONSTRUCTOR", "DESTRUCTOR", "CONVERSION_FUNCTION"})
+TEMPLATE_PARAMETERS = ("TEMPLATE_TYPE_PARAMETER", "TEMPLATE_NON_TYPE_PARAMETER", "TEMPLATE_TEMPLATE_PARAMETER")
+DEFAULTS_READ = {kind: ("PARM_DECL",) for kind in FUNCTIONS}
+DEFAULTS_READ.update({"FUNCTION_TEMPLATE": ("PARM_DECL", *TEMPLATE_PARAMETERS)})
+DEFAULTS_READ.update({kind: TEMPLATE_PARAMETERS for kind in (
+    "CLASS_TEMPLATE", "CLASS_TEMPLATE_PARTIAL_SPECIALIZATION", "TYPE_ALIAS_TEMPLATE_DECL")})
+# A bracket and the one that closes it: an `=` between a pair is not a default's.
+PAIRS = {"<": ">", "(": ")", "{": "}"}
 
 
 class CannotRead(Exception):
@@ -189,6 +209,51 @@ def declaration_type(cursor):
     return cursor.type.spelling
 
 
+def assignment_at(text):
+    """The offset of the `=` that begins a default argument in a parameter's text, or -1.
+    One between a pair of brackets is not at depth zero: a default's own, or a function
+    type's. `==`, `<=`, `>=` and `!=` are not assignments."""
+    stack = []
+    for i, ch in enumerate(text):
+        if ch in PAIRS:
+            stack.append(PAIRS[ch])
+        elif stack and ch == stack[-1]:
+            stack.pop()
+        elif ch == "=" and not stack and text[i + 1:i + 2] != "=" and text[i - 1:i] not in ("<", ">", "!", "="):
+            return i
+    return -1
+
+
+def extent_text(cursor, sources):
+    """A cursor's extent as text: the file's bytes from its start to its end, the end being one
+    past the last character (a parameter is `[int b = 3)` when one is added)."""
+    e = cursor.extent
+    return sources[Path(str(e.start.file)).resolve()][e.start.offset:e.end.offset].decode()
+
+
+def collapsed(text):
+    """A default as one line: its runs of whitespace, comments included, as one space each."""
+    return " ".join(text.split())
+
+
+def defaults(cursor, sources):
+    """The default arguments a declaration is written with, `name = text` each, or ''.
+
+    `sources` holds each header's bytes: the offsets are into them, and into the bytes,
+    not the characters (a comment's em dash before a parameter would move the text read).
+    An unnamed parameter is read as `<unnamed>`.
+    """
+    found = []
+    for p in cursor.get_children():
+        if p.kind.name not in DEFAULTS_READ.get(cursor.kind.name, ()):
+            continue
+        text = extent_text(p, sources)
+        at = assignment_at(text)
+        if at >= 0:
+            found.append(f"{p.spelling or '<unnamed>'} = {collapsed(text[at + 1:])}")
+    return "; ".join(found)
+
+
 def counted(cursor):
     """Is this cursor a declaration of the API? A variable template has no kind of its own here."""
     return cursor.spelling != "" if cursor.kind.name == "UNEXPOSED_DECL" else cursor.kind.name in KINDS
@@ -226,6 +291,7 @@ def read_tree(include_dir, cindex, resource):
     headers = sorted(include_dir.rglob("*.hpp"))
     if not headers:
         raise CannotRead(f"no header found under {include_dir}; nothing was read")
+    sources = {h.resolve(): h.read_bytes() for h in headers}
     with tempfile.TemporaryDirectory() as d:
         source = Path(d) / "all.cpp"
         source.write_text("".join(f'#include "{h.relative_to(include_dir).as_posix()}"\n' for h in headers))
@@ -256,7 +322,7 @@ def read_tree(include_dir, cindex, resource):
             # keyed by the header as well: one can leave a header while another keeps it
             name = f"[{where.rsplit(':', 1)[0]}] {name}"
         key = Declaration(name, KINDS.get(cursor.kind.name, "UnexposedDecl"),
-                          declaration_type(cursor), access_label(cursor))
+                          declaration_type(cursor), access_label(cursor), defaults(cursor, sources))
         declarations.setdefault(key, where)
     return declarations, len(headers)
 
@@ -313,8 +379,9 @@ def delta(old, new):
 
 
 def line(d, where, label):
-    """One declaration of the report: access, kind, name, type, and where it is written."""
-    return f"[{d.access:{WIDEST_ACCESS}}] {d.kind} {d.name}{'' if not d.type else ' : ' + d.type}   ({label} {where})"
+    """One declaration of the report: access, kind, name, type, where it is written, and its defaults."""
+    return (f"[{d.access:{WIDEST_ACCESS}}] {d.kind} {d.name}{'' if not d.type else ' : ' + d.type}"
+            f"   ({label} {where}){'' if not d.defaults else ' [' + d.defaults + ']'}")
 
 
 def counts(entries):

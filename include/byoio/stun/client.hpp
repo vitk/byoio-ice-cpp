@@ -65,11 +65,13 @@ struct RawDatagram {
 // Application command: start a Binding transaction (with optional credentials
 // and a flag to add FINGERPRINT).
 struct StunClientCmd {
-    TransportAddress server;
-    std::optional<std::string> username;  // short-term or long-term
-    std::optional<std::string> password;  // short-term key / long-term pw
-    std::string realm;                    // learned from 401 challenge
-    std::string nonce;                    // learned from 401/438 challenge
+    // Every field has a default member initializer, so that `StunClientCmd{.server = a}`
+    // compiles with the rest left out (IceAgentConfig says why).
+    TransportAddress server{};
+    std::optional<std::string> username{};  // short-term or long-term
+    std::optional<std::string> password{};  // short-term key / long-term pw
+    std::string realm{};                    // learned from 401 challenge
+    std::string nonce{};                    // learned from 401/438 challenge
     bool fingerprint = false;
     bool long_term = false;  // Start with an anonymous challenge probe when nonce is unknown.
     // The password algorithms of the challenge that was answered, and the

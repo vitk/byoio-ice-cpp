@@ -206,6 +206,58 @@ jobs:
         # What the pushed commit changed in the public declarations since the
         # last tag. A report: it fails only when it cannot read.
         run: PYTHONPATH="$RUNNER_TEMP/libclang" python3 tools/api_delta.py --min 50 "$(git describe --tags --abbrev=0)"
+      - name: The fixture check's own tests (g++ and clang++)
+        # On trees it writes itself: 46 scenarios with the verdict each must
+        # get -- with each compiler the check is run with below. The selftest
+        # prints its failures, and ends with a count: the step reads the exit
+        # status, which a selftest of this tool once did not return.
+        run: |
+          PYTHONPATH="$RUNNER_TEMP/libclang" python3 tools/check_api_use.py selftest
+          PYTHONPATH="$RUNNER_TEMP/libclang" python3 tools/check_api_use.py selftest --cxx clang++
+      - name: Mutation-test the fixture check's selftest
+        # Break the check one rule at a time, and require the selftest to
+        # notice each break, naming the scenario that did. A control that
+        # changes only a docstring must survive. --selftest first runs the
+        # harness against outcomes that are known. The binding is on the path:
+        # without it every scenario of coverage and control is not run, and a
+        # mutant is NOT PROVEN rather than noticed.
+        run: |
+          PYTHONPATH="$RUNNER_TEMP/libclang" python3 tools/mutation_test_check_api_use.py --selftest
+          PYTHONPATH="$RUNNER_TEMP/libclang" python3 tools/mutation_test_check_api_use.py
+      - name: What a consumer writes compiles, and what the headers refuse does not
+        # Every fixture to an object file with the project's warning flags, a
+        # warning an error, and every Markdown block held as written.
+        # --min 5: a fixture may go and the run stays meaningful; an empty
+        # directory or a wrong path must fail, not pass as a run with nothing
+        # to compile. --min-rejected 12: the same of the writings refused.
+        run: |
+          python3 tools/check_api_use.py check --min 5 --min-rejected 12
+          python3 tools/check_api_use.py check --cxx clang++ --min 5 --min-rejected 12
+      - name: The fixtures name every default and every concept
+        # The headers as api_delta.py reads them: every default argument on a
+        # declaration a consumer reaches is named by a fixture, and every
+        # concept is asserted on a type of a consumer's own.
+        run: PYTHONPATH="$RUNNER_TEMP/libclang" python3 tools/check_api_use.py coverage
+      - name: NEGATIVE control - the fixture check must FAIL on broken headers
+        # A copy of include/ broken four ways: a default argument removed, a
+        # template's default argument removed, a concept tightened, an include
+        # a documented snippet leaned on dropped. For each, the fixture named
+        # for it must fail while the declaration delta reports what it can: a
+        # pass on the real tree says nothing if neither instrument can see.
+        run: |
+          PYTHONPATH="$RUNNER_TEMP/libclang" python3 tools/check_api_use.py control
+          PYTHONPATH="$RUNNER_TEMP/libclang" python3 tools/check_api_use.py control --cxx clang++
+      - name: The last tag's fixtures against this tree
+        # A report: the fixtures as they were at the last tag, compiled against
+        # this tree's headers, for the next release's notes. No tag before
+        # 0.21.0 holds a fixture; the report starts with the first that does.
+        run: |
+          tag=$(git describe --tags --abbrev=0)
+          if git cat-file -e "$tag:tools/api_fixtures" 2>/dev/null; then
+            python3 tools/check_api_use.py since "$tag"
+          else
+            echo "check_api_use.py since: $tag holds no fixture; nothing to compile"
+          fi
 
   # A consumer's view of the pushed commit: the documented install, a
   # consumer built through pkg-config, find_package and FetchContent, and

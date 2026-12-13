@@ -485,6 +485,18 @@ fragments excerpted to show each API's shape -- some elide setup (e.g. `server_a
 `creds`) or use placeholder comments for wire bytes -- not standalone, compilable
 programs.
 
+They are compiled, though. Every C++ code block in this README, in
+`docs/stream-simulation.md` and in the headers' READMEs is copied line for line
+into `tools/api_fixtures/05_documented_usage.cpp` and compiled against the
+public headers on every push, with `-Wall -Wextra -Werror` and with g++ and
+clang++ (`tools/check_api_use.py check`, which fails if a snippet changes
+without its copy, or a block is added without one). What a snippet elides is
+set up around the copy. The headers are the ones a reader includes for what
+the snippet names: the include it shows, and where it shows none, that of the
+first type it names; whatever else it uses has to come through those. So this
+covers what the snippets use and nothing more: that each public header
+compiles when it is included alone is the header check's, below.
+
 ### Decode / encode a STUN message
 
 ```cpp
@@ -494,7 +506,7 @@ auto buf = /* 20-byte STUN datagram from the wire */;
 auto r = byoio::stun::decode(byoio::core::to_span(buf));
 if (r) {
   const auto& m = r.value();
-  // m.method, m.cls, m.txn_id, m.attrs ...
+  handle(m.method, m.cls, m.txn_id, m.attrs);  // what the datagram said
 }
 ```
 
@@ -789,7 +801,12 @@ runs the gcc/clang build matrix, sanitizer, fuzz-smoke, and coverage jobs, and
 the tests of the repository's own tools under `tools/`). Every public header
 is compiled there in a translation unit of its own, with g++ and clang++, so
 that a header can be included alone (`tools/check_headers.py`; see
-[tools/README.md](tools/README.md)). Every phrase in double quotes next to
+[tools/README.md](tools/README.md)). What a consumer writes on top of the
+headers is compiled there too (`tools/check_api_use.py`): every default
+argument left out, every class template written as `X<>`, every
+configuration type with one field set, a type of a consumer's own for every
+concept, the snippets of the Markdown as written, and the writings the
+headers refuse, which must not compile. Every phrase in double quotes next to
 an RFC citation is checked against the cached text of that RFC
 (`tools/check_rfc_quotes.py`).
 clang-tidy runs in CI as a blocking job (`--warnings-as-errors=*` on the

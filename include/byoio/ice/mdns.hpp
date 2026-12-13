@@ -114,7 +114,9 @@ inline std::string uuid_v4_string(std::array<std::byte, 16> raw) {
 // Constrained to real uniform random bit generators so it cannot swallow a
 // CryptoProvider argument: both overloads take one parameter, and without
 // the constraint the non-const RNG& binding beat const CP& for a non-const
-// provider. A type that models both is rejected rather than guessed about.
+// provider. A type that models both is not taken here: the constraint keeps
+// this overload from it, the provider's takes it, and its names come from
+// its random_bytes.
 template <class RNG>
     requires std::uniform_random_bit_generator<std::remove_cvref_t<RNG>> &&
              (!byoio::crypto::CryptoProvider<std::remove_cvref_t<RNG>>)

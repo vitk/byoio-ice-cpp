@@ -18,6 +18,15 @@ template, and a function that instantiates the templates it calls. The reading
 of that tree is compared line for line with the list written below, and every
 kind the reader counts has a row in it.
 
+The defaults are read the same way, from a shape: a parameter's default read
+from its own text, over a brace, a bracket and an `==`; a type written with an
+`operator==` in it; a comment's em dash before a parameter; a defaulted
+`operator==`, which is no default argument; a template parameter's default for
+a class template, a function template, an alias template and a partial
+specialisation; an unnamed template parameter whose default runs over two
+lines. In a tree of their own are the two writings through a macro the reader
+does not read whole, held as rows so that neither changes silently.
+
 Then each rule is replaced by a wrong one in-process, and a named row is
 required to move: the shield dropped, every access read as `none`, a member
 of a class read as being at namespace scope, a record without its keyword,
@@ -26,7 +35,11 @@ constructor of a class template named with the class's template arguments, a
 declaration with no parents, a name without its parents, an enum read by its
 name instead of its integer type, an alias read as a type of its own name, a
 using-declaration told only by its target, nothing walked, only the top of the
-tree read, function bodies walked, every cursor counted. A row that no broken
+tree read, function bodies walked, every cursor counted, and, of the defaults,
+none read, the template parameters' not read, no `=` ever found, the first `=`
+taken whatever follows it, an extent read one character past its end, one read
+in characters where the offsets are bytes, and a default left on the lines it
+was written over. A row that no broken
 rule can move proves nothing about the rule it sits next to.
 
 The command is run as a program too, for each way it has of proving nothing
@@ -38,7 +51,10 @@ The last test is the tool's acceptance: the delta of v0.19.2 against v0.20.0
 as the 0.20.0 release recorded it, 72 declarations by status, access and
 name, and the lines it ends with, among them the eighteen new public members
 the tag's notes corrected the release's count to. The list below is the
-release's own record, read by the scanner of that day, not by this tool.
+release's own record, read by the scanner of that day, not by this tool. The
+defaults are asserted beside those 72, from the two releases' headers: the
+parameter `ServerNonces::issue()` gained, with its default, as the tag's
+notes said by hand, and the two `finish_response()` gained.
 
 Run: uv run tools/test_api_delta.py [-v]    (or python3, where libclang's binding is installed)
 """
@@ -60,8 +76,11 @@ sys.path.insert(0, HERE)
 import api_delta  # noqa: E402
 
 TOOL = os.path.join(HERE, "api_delta.py")
-# A line of the report: status, access, kind, the name, the type when there is one, and where it is written.
-LINE = re.compile(r"^  (gone|new|CHANGED) +\[([a-z ]+)\] (\w+) (.+?)(?: : (.*))?   \((\S+) (.*)\)$")
+# What a broken rule of the defaults is built on: under mock.patch.object the module's own name is replaced.
+EXTENT_TEXT = api_delta.extent_text
+# A line of the report: status, access, kind, the name, the type when there is one, where it is
+# written, and the defaults when there are any.
+LINE = re.compile(r"^  (gone|new|CHANGED) +\[([a-z ]+)\] (\w+) (.+?)(?: : (.*?))?   \((\S+) (.*)\)(?: \[(.*)\])?$")
 # The access labels, longest first where one is a prefix of another.
 LABELS = r"in a private struct|in a protected struct|public|private|protected|none|anonymous"
 # A line of the release's record: status, access, name. An access label has spaces of its own.
@@ -131,6 +150,21 @@ static_assert(sizeof(int) == 4);
 struct Spaced { bool operator ==(const Spaced&) const; };
 int overload(int);
 double overload(double);
+int with_defaults(int a = 1, int b = 2 + 3, bool c = (1 == 2));
+void brace_defaults(std::vector<int> v = {1, 2}, void (*cb)(int, int) = nullptr);
+int compare_in_type(decltype(&Spaced::operator==) p = nullptr);
+// — a comment with an em dash, three bytes wide in UTF-8, before a default
+int after_a_dash(int q = 1);
+struct Defaulted {
+    bool operator==(const Defaulted&) const = default;
+    Defaulted& operator=(const Defaulted&) = default;
+    Defaulted(Defaulted&&) = default;
+    ~Defaulted() = default;
+};
+template <class T, class U,
+          class = std::enable_if_t<std::is_constructible_v<T, U&&> &&
+                                   !std::is_same_v<U, T>>>
+void across_lines(U&& from = U{});
 }
 '''
 
@@ -143,6 +177,8 @@ int at_global_scope();
 
 C_HPP = '''#pragma once
 #include <compare>
+#include <type_traits>
+#include <vector>
 namespace shape {
 namespace inner { void in_inner(); }
 namespace alias_of_inner = inner;
@@ -155,14 +191,39 @@ struct Ordered { int x; friend constexpr auto operator<=>(const Ordered&, const 
                  friend int inside(const Ordered& o) { return o.x; } };
 enum Unscoped { first = 1, second = 2 };
 template <typename... Ts> void takes_all(Ts... ts);
+template <class T = int, class U = std::vector<T>> struct WithDefaults { T get(T fallback = T{}) const; };
+template <class A = short, int N = 3, template <class> class C = std::vector> A tfun(C<A> items = C<A>{});
+template <class T = long> using Aliased = T;
+template <int N = (3 >= 2)> struct Compared {};
+template <typename... Ts> struct Pack;
 }
 '''
+
+# A tree of defaults written through macros: what the reader reads of them, as it is, not as it should be.
+MACRO_TREE = {"m/m.hpp": r'''#pragma once
+#define ONE 1
+#define GIVEN(x) x
+#define TYPE_AND_NAME int named
+#define DEFAULTED = 4
+void m1(int a = ONE);
+void m2(int a = GIVEN(2));
+void m3(TYPE_AND_NAME = 3);
+void m4(int b DEFAULTED);
+'''}
+MACRO_ROWS = [
+    "none FunctionDecl m1 : void (int) [a = ONE]",
+    # the extent ends where the expansion begins
+    "none FunctionDecl m2 : void (int) [a = ]",
+    "none FunctionDecl m3 : void (int) [named = 3]",
+    # the `=` is the macro's: no default is seen
+    "none FunctionDecl m4 : void (int)",
+]
 
 # The fixture tree: a.hpp holds the shapes, b.hpp a using-declaration of a.hpp's names in a second header,
 # c.hpp those a template has (and the functions that instantiate them: nothing of an instantiation is read).
 TREE = {"shape/a.hpp": A_HPP, "shape/b.hpp": B_HPP, "shape/c.hpp": C_HPP}
 
-# Every declaration of the fixture tree, as `access kind name : type`.
+# Every declaration of the fixture tree, as `access kind name : type [defaults]`.
 EXPECTED = """
 anonymous FunctionDecl shape::(anonymous)::in_anonymous : int ()
 anonymous NamespaceDecl shape::(anonymous)
@@ -175,6 +236,7 @@ in a private struct TypeAliasDecl shape::Deep::In::T : int
 in a protected struct FieldDecl shape::Klass::Guarded::z : int
 none CXXRecordDecl shape::Base : struct
 none CXXRecordDecl shape::Deep : class
+none CXXRecordDecl shape::Defaulted : struct
 none CXXRecordDecl shape::Derived : struct
 none CXXRecordDecl shape::Enums : struct
 none CXXRecordDecl shape::Klass : class
@@ -186,8 +248,11 @@ none CXXRecordDecl shape::U : union
 none CXXRecordDecl shape::Wired : struct
 none CXXRecordDecl shape::WithFriends : struct
 none ClassTemplateDecl shape::Box
+none ClassTemplateDecl shape::Compared [N = (3 >= 2)]
 none ClassTemplateDecl shape::Holder
+none ClassTemplateDecl shape::Pack
 none ClassTemplateDecl shape::Pair
+none ClassTemplateDecl shape::WithDefaults [T = int; U = std::vector<T>]
 none ClassTemplatePartialSpecializationDecl shape::Pair<int, B>
 none ConceptDecl shape::Sized
 none EnumConstantDecl shape::Small::One : shape::Small
@@ -199,7 +264,10 @@ none EnumDecl shape::Small : std::uint8_t
 none EnumDecl shape::Top : int
 none EnumDecl shape::Unscoped : unsigned int
 none FunctionDecl at_global_scope : int ()
-none FunctionDecl shape::at_namespace_scope : int (int)
+none FunctionDecl shape::after_a_dash : int (int) [q = 1]
+none FunctionDecl shape::at_namespace_scope : int (int) [q = 1]
+none FunctionDecl shape::brace_defaults : void (std::vector<int>, void (*)(int, int)) [v = {1, 2}; cb = nullptr]
+none FunctionDecl shape::compare_in_type : int (decltype(&Spaced::operator==)) [p = nullptr]
 none FunctionDecl shape::defined_here : int ()
 none FunctionDecl shape::friendfn : bool (const WithFriends &)
 none FunctionDecl shape::inner::in_inner : void ()
@@ -210,15 +278,19 @@ none FunctionDecl shape::outlined : int ()
 none FunctionDecl shape::overload : double (double)
 none FunctionDecl shape::overload : int (int)
 none FunctionDecl shape::uses_a_template : int ()
+none FunctionDecl shape::with_defaults : int (int, int, bool) [a = 1; b = 2 + 3; c = (1 == 2)]
 none FunctionTemplateDecl shape::<deduction guide for Box> : auto (T) -> Box<T>
+none FunctionTemplateDecl shape::across_lines : void (U &&) [<unnamed> = std::enable_if_t<std::is_constructible_v<T, U&&> && !std::is_same_v<U, T>>; from = U{}]
 none FunctionTemplateDecl shape::pass_through : T (T)
 none FunctionTemplateDecl shape::takes_all : void (Ts...)
+none FunctionTemplateDecl shape::tfun : A (C<A>) [A = short; N = 3; C = std::vector; items = C<A>{}]
 none NamespaceAliasDecl shape::alias_of_inner
 none NamespaceDecl other
 none NamespaceDecl shape
 none NamespaceDecl shape::inner
 none TypeAliasDecl shape::Bytes : std::vector<std::byte>
 none TypeAliasDecl shape::Str : std::basic_string<char>
+none TypeAliasTemplateDecl shape::Aliased : type-parameter-0-0 [T = long]
 none TypeAliasTemplateDecl shape::Vec : vector<type-parameter-0-0, allocator<type-parameter-0-0>>
 none TypedefDecl shape::Word : unsigned int
 none UnexposedDecl shape::kVar
@@ -242,20 +314,25 @@ protected FieldDecl shape::Klass::guarded : int
 protected FieldDecl shape::Plain::c : int
 public CXXConstructorDecl shape::Box::Box : void ()
 public CXXConstructorDecl shape::Box::Box : void (T)
+public CXXConstructorDecl shape::Defaulted::Defaulted : void (Defaulted &&)
 public CXXConstructorDecl shape::Klass::Klass : void ()
 public CXXConstructorDecl shape::Klass::Klass : void (double)
 public CXXConversionDecl shape::Klass::operator bool : bool () const
+public CXXDestructorDecl shape::Defaulted::~Defaulted : void ()
 public CXXDestructorDecl shape::Klass::~Klass : void ()
 public CXXMethodDecl shape::Base::inherited : void ()
 public CXXMethodDecl shape::Deep::use : int ()
+public CXXMethodDecl shape::Defaulted::operator= : Defaulted &(const Defaulted &)
+public CXXMethodDecl shape::Defaulted::operator== : bool (const Defaulted &) const
 public CXXMethodDecl shape::Klass::made : int ()
-public CXXMethodDecl shape::Klass::nd : int (int) const noexcept
+public CXXMethodDecl shape::Klass::nd : int (int) const noexcept [x = 3]
 public CXXMethodDecl shape::Klass::ref : int &() &
 public CXXMethodDecl shape::Pair::pick : B () const
 public CXXMethodDecl shape::Pair<int, B>::other : B () const
 public CXXMethodDecl shape::Pair<int, B>::pick : B () const
 public CXXMethodDecl shape::Spaced::operator== : bool (const Spaced &) const
 public CXXMethodDecl shape::Wired::run : int ()
+public CXXMethodDecl shape::WithDefaults::get : T (T) const [fallback = T{}]
 public EnumConstantDecl shape::Enums::Kind::A : shape::Enums::Kind
 public EnumConstantDecl shape::Enums::Kind::B : shape::Enums::Kind
 public EnumDecl shape::Enums::Kind : int
@@ -296,6 +373,28 @@ BREAKS = [
     ("BODIES", frozenset(), "none CXXRecordDecl shape::defined_here::Local : struct", True),
     # every cursor counted: template parameters come in, and the first access specifier (they share one USR)
     ("counted", lambda cursor: True, "private UnexposedDecl shape::Plain::", True),
+    # ---- the defaults
+    # nothing read for any declaration
+    ("DEFAULTS_READ", {}, "none FunctionDecl shape::at_namespace_scope : int (int) [q = 1]", False),
+    # a function's parameters still read, a template's parameters no more
+    ("DEFAULTS_READ", {k: ("PARM_DECL",) for k in api_delta.DEFAULTS_READ if k in api_delta.FUNCTIONS},
+     "none ClassTemplateDecl shape::WithDefaults [T = int; U = std::vector<T>]", False),
+    # a function template's parameters no more: its template parameters are still read
+    ("DEFAULTS_READ", {**api_delta.DEFAULTS_READ, "FUNCTION_TEMPLATE": api_delta.TEMPLATE_PARAMETERS},
+     "none FunctionTemplateDecl shape::tfun : A (C<A>) [A = short; N = 3; C = std::vector; items = C<A>{}]", False),
+    ("assignment_at", lambda text: -1, "public CXXMethodDecl shape::Klass::nd : int (int) const noexcept [x = 3]", False),
+    # the first `=` wherever it is: the one of an `operator==` written in a type
+    ("assignment_at", lambda text: text.find("="), "none FunctionDecl shape::compare_in_type : int (decltype(&Spaced::operator==)) [p = nullptr]", False),
+    # an extent read one character past its end: the `)` or the `,` after the parameter
+    ("extent_text", lambda cursor, sources: EXTENT_TEXT(cursor, sources) + ")",
+     "none FunctionDecl shape::brace_defaults : void (std::vector<int>, void (*)(int, int)) [v = {1, 2}; cb = nullptr]", False),
+    # the text decoded first and the byte offsets used on it: an em dash is three of the one, one of the other
+    ("extent_text", lambda cursor, sources: sources[pathlib.Path(str(cursor.extent.start.file)).resolve()].decode()[
+        cursor.extent.start.offset:cursor.extent.end.offset],
+     "none FunctionDecl shape::after_a_dash : int (int) [q = 1]", False),
+    ("collapsed", lambda text: text.strip(),
+     "none FunctionTemplateDecl shape::across_lines : void (U &&) [<unnamed> = std::enable_if_t<std::is_constructible_v<T, U&&> && !std::is_same_v<U, T>>; from = U{}]",
+     False),
 ]
 
 # The 0.20.0 release's record of v0.19.2 against v0.20.0: `status access name`, each section as it was printed.
@@ -379,7 +478,7 @@ new public byoio::turn::TurnClient::Credentials::password_algorithms
 
 def row(d):
     """A declaration as the rows below are written."""
-    return f"{d.access} {d.kind} {d.name}{'' if not d.type else ' : ' + d.type}"
+    return f"{d.access} {d.kind} {d.name}{'' if not d.type else ' : ' + d.type}{'' if not d.defaults else ' [' + d.defaults + ']'}"
 
 
 def sections(text):
@@ -441,6 +540,12 @@ class TheReader(NeedsLibclang, unittest.TestCase):
         self.assertEqual(headers, 3)
         self.assertEqual(with_prose, self.reading(TREE)[0])
 
+    def test_defaults_written_through_a_macro_are_read_as_far_as_they_are(self):
+        # The tool's docstring says what is not read whole; these rows are that, not what should be.
+        got, headers = self.reading(MACRO_TREE)
+        self.assertEqual(headers, 1)
+        self.assertEqual(got, sorted(MACRO_ROWS))
+
     def test_a_header_that_does_not_parse_stops_the_reading(self):
         with self.assertRaises(api_delta.CannotRead) as caught:
             self.reading({"shape/broken.hpp": "struct Broken {\n"})
@@ -475,6 +580,15 @@ class TheReader(NeedsLibclang, unittest.TestCase):
         self.assertGreater(len(declarations), 1_000)
         self.assertTrue(all(d.name.startswith(("byoio", "[byoio/")) for d in declarations),
                         "a declaration outside namespace byoio, or from a header that is not public")
+        # Three defaults of the real tree, as their headers spell them: a parameter's, a template's
+        # and one on an abbreviated function template, which has no function of its own to read under.
+        by_name = {}
+        for d in declarations:
+            by_name.setdefault(d.name, []).append(d)
+        self.assertEqual([d.defaults for d in by_name["byoio::stun::ServerNonces::issue"]], ["offered = {}"])
+        self.assertEqual([d.defaults for d in by_name["byoio::ice::IceAgent"]],
+                         ["CP = byoio::crypto::OpenSSLCrypto"])
+        self.assertEqual([d.defaults for d in by_name["byoio::stun::add_message_integrity_sha256"]], ["digest_len = 32"])
 
     def test_the_pins_agree(self):
         for path in (TOOL, os.path.abspath(__file__)):
@@ -497,21 +611,29 @@ class EveryRuleCanBeBroken(NeedsLibclang, unittest.TestCase):
                 self.assertEqual(line in broken, appears, f"with {rule} broken, the row did not move")
 
     def test_the_delta_names_what_went_what_arrived_and_what_changed(self):
-        old = {api_delta.Declaration("n::kept", "FunctionDecl", "int ()", "none"): "h:1",
-               api_delta.Declaration("n::moved", "FunctionDecl", "int (int)", "none"): "h:2",
-               api_delta.Declaration("n::gone", "FunctionDecl", "int ()", "public"): "h:3"}
-        new = {api_delta.Declaration("n::kept", "FunctionDecl", "int ()", "none"): "h:1",
-               api_delta.Declaration("n::moved", "FunctionDecl", "int (int, int)", "none"): "h:2",
-               api_delta.Declaration("n::fresh", "FunctionDecl", "int ()", "private"): "h:4"}
+        old = {api_delta.Declaration("n::kept", "FunctionDecl", "int ()", "none", ""): "h:1",
+               api_delta.Declaration("n::moved", "FunctionDecl", "int (int)", "none", ""): "h:2",
+               api_delta.Declaration("n::gone", "FunctionDecl", "int ()", "public", ""): "h:3",
+               api_delta.Declaration("n::defaulted", "FunctionDecl", "int (int)", "none", "x = 1"): "h:5"}
+        new = {api_delta.Declaration("n::kept", "FunctionDecl", "int ()", "none", ""): "h:1",
+               api_delta.Declaration("n::moved", "FunctionDecl", "int (int, int)", "none", ""): "h:2",
+               api_delta.Declaration("n::fresh", "FunctionDecl", "int ()", "private", ""): "h:4",
+               # the same type, another default: a call written against the old one may not compile
+               api_delta.Declaration("n::defaulted", "FunctionDecl", "int (int)", "none", "x = 2"): "h:5"}
         removed, added = api_delta.delta(old, new)
-        self.assertEqual([(s, d.name) for s, d, _ in removed], [("gone", "n::gone"), ("CHANGED", "n::moved")])
-        self.assertEqual([(s, d.name) for s, d, _ in added], [("new", "n::fresh"), ("CHANGED", "n::moved")])
+        # each side in the order of the names
+        self.assertEqual([(s, d.name) for s, d, _ in removed],
+                         [("CHANGED", "n::defaulted"), ("gone", "n::gone"), ("CHANGED", "n::moved")])
+        self.assertEqual([(s, d.name) for s, d, _ in added],
+                         [("CHANGED", "n::defaulted"), ("new", "n::fresh"), ("CHANGED", "n::moved")])
         out = io.StringIO()
         api_delta.report("old", old, 1, "new", new, 1, out)
         text = out.getvalue()
         self.assertIn("  gone    [public               ] FunctionDecl n::gone : int ()   (old h:3)\n", text)
         self.assertIn("  CHANGED [none                 ] FunctionDecl n::moved : int (int, int)   (new h:2)\n", text)
-        self.assertIn("  NOT IN new any more: CHANGED 1 (none 1)", text)
+        self.assertIn("  CHANGED [none                 ] FunctionDecl n::defaulted : int (int)   (old h:5) [x = 1]\n", text)
+        self.assertIn("  CHANGED [none                 ] FunctionDecl n::defaulted : int (int)   (new h:5) [x = 2]\n", text)
+        self.assertIn("  NOT IN new any more: CHANGED 2 (none 2)", text)
         self.assertIn("  NOT IN old yet: new 1 (private 1)", text)
 
 
@@ -604,6 +726,36 @@ class TheAcceptance(NeedsLibclang, unittest.TestCase):
         self.assertIn("NOT IN v0.20.0 any more: CHANGED 5 (private 4, public 1)", out.getvalue())
         self.assertIn("NOT IN v0.19.2 yet: CHANGED 5 (private 4, public 1)", out.getvalue())
         self.assertIn("NOT IN v0.19.2 yet: new 60 (in a private struct 3, none 32, private 7, public 18)", out.getvalue())
+
+    def test_the_delta_states_the_defaults_the_release_gained(self):
+        # What the tag's notes said by hand of ServerNonces::issue(): a parameter gained, with a
+        # default, so a call written against three parameters still compiles. Read here from the
+        # headers of the two revisions: nonce.hpp line 87 at v0.19.2, lines 97 and 98 at v0.20.0.
+        # The three are the only lines of the record that carry a default: the other 69 changed
+        # no parameter's.
+        old, _ = api_delta.git_tree("v0.19.2", 50, self.cindex, self.resource)
+        new, _ = api_delta.git_tree("v0.20.0", 50, self.cindex, self.resource)
+        out = io.StringIO()
+        api_delta.report("v0.19.2", old, 58, "v0.20.0", new, 58, out)
+        got, unparsed = sections(out.getvalue())
+        self.assertEqual(unparsed, 0)
+        with_defaults = [(line[0], line[3], line[7]) for line in got["gone"] + got["new"] if line[7] is not None]
+        self.assertEqual(with_defaults, [
+            ("CHANGED", "byoio::turn::TurnServerAgent::finish_response",
+             "request_key = std::nullopt; had_fingerprint = false"),
+            ("CHANGED", "byoio::stun::ServerNonces::issue", "offered = {}"),
+            ("CHANGED", "byoio::turn::TurnServerAgent::finish_response",
+             "request_key = std::nullopt; had_fingerprint = false; request_algorithm = byoio::stun::kPwdAlgMd5; "
+             "response_sha256 = false"),
+        ])
+        issue = [line for line in got["gone"] + got["new"] if line[3] == "byoio::stun::ServerNonces::issue"]
+        self.assertEqual([(line[0], line[4], line[7]) for line in issue], [
+            ("CHANGED", "std::string (const core::TransportAddress &, TimePoint, const CP &) const", None),
+            ("CHANGED", "std::string (const core::TransportAddress &, TimePoint, const CP &, "
+                        "const std::vector<std::uint16_t> &) const", "offered = {}"),
+        ])
+        finish = [line for line in got["gone"] + got["new"] if line[3] == "byoio::turn::TurnServerAgent::finish_response"]
+        self.assertEqual([line[4].count(", ") for line in finish], [8, 10])
 
 
 if __name__ == "__main__":

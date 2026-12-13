@@ -58,9 +58,17 @@ using byoio::stun::TxnId;
 // One session's fixed parameters: this agent's identity/role and the
 // component set it's responsible for (e.g. just {kComponentRtp}, or both
 // RTP+RTCP). `ta` is the RFC 8445 §14.2 check-pacing interval.
+// Every field of this type has a default member initializer, as has every
+// field of GatherConfig, StunClientCmd, TurnClientCmd and
+// TurnClient::Credentials. Not for what a `Config{}` holds, which is the same
+// either way: so that a consumer can write `IceAgentConfig{.lite = true}`
+// with the rest left out. GCC and Clang warn, under -Wextra, of a field an
+// initializer leaves out when it has no default of its own -- a class-type
+// field too, on GCC -- and with -Werror that is a field the consumer cannot
+// leave out. The commands, events and datagrams are not all like this.
 struct IceAgentConfig {
-    IceCredentials local;
-    IceCredentials remote;
+    IceCredentials local{};
+    IceCredentials remote{};
     IceRole role = IceRole::Controlling;
     std::uint64_t tiebreaker = 0;
     std::vector<std::uint16_t> components{kComponentRtp};

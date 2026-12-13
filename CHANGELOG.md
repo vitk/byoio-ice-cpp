@@ -42,16 +42,22 @@ people reading the history -- not a compatibility promise.
   it is changed. No code, test or other document changed.
 - **A tool reads out what a release changed in the public declarations.**
   `tools/api_delta.py OLD [NEW]` reads every declaration of the public
-  headers from each tree through libclang -- name, kind, type and access --
-  and reports what is new, gone or changed, with the counts a release's
-  notes quote. It is a report, not a gate: exit 0 whatever it says, and
-  exit 2 only when the run proved nothing. `tools/test_api_delta.py` holds
-  the reader to a fixture's known rows, breaks each of its rules in turn and
-  requires a row to move, and accepts the tool on the delta of v0.19.2
-  against v0.20.0 as that release recorded it: 72 declarations by status,
-  access and name. CI runs the tests in the `tools` job, with the binding
-  pinned in the tool's script block, and then the delta of the pushed commit
-  since the last tag; that job's checkout now fetches the whole history.
+  headers from each tree through libclang -- name, kind, type, access and
+  default arguments -- and reports what is new, gone or changed, with the
+  counts a release's notes quote. A default argument added, removed or
+  changed is a changed declaration: of v0.19.2 against v0.20.0 the report
+  says by itself what the 0.20.0 tag's notes said by hand, that
+  `ServerNonces::issue()` gained a parameter with a default, so a call
+  written against three still compiles. It is a report, not a gate: exit 0
+  whatever it says, and exit 2 only when the run proved nothing.
+  `tools/test_api_delta.py` holds the reader to a fixture's known rows,
+  breaks each of its rules in turn and requires a row to move, and accepts
+  the tool on the delta of v0.19.2 against v0.20.0 as that release recorded
+  it: 72 declarations by status, access and name, and the three lines of it
+  that carry a default. CI runs the tests in the `tools` job, with the
+  binding pinned in the tool's script block, and then the delta of the pushed
+  commit since the last tag; that job's checkout now fetches the whole
+  history.
 - **A server can keep the key of either password algorithm and never see
   the password.** RFC 8489 §18.5.1 defines the SHA-256 key as a plain hash
   of the same three fields as the MD5 key, and §9.2.2 notes that SIP systems
@@ -130,6 +136,40 @@ people reading the history -- not a compatibility promise.
   algorithm, both made to name the last algorithm supported on the list, each
   server made to sign under the MD5 key, and authentication made to serve a
   request whose signature does not verify.
+- **What a consumer writes is compiled, and what the headers refuse is not.**
+  The header check compiles each public header on its own and the build
+  compiles the library's own translation units; neither is a consumer.
+  `tools/api_fixtures/` holds what a consumer writes, and
+  `tools/check_api_use.py` compiles each file to an object file with the
+  project's warning flags, g++ and clang++ both: every default argument on a
+  declaration a consumer reaches, left out by a call (twenty); the seven class
+  templates written as `X<>`, and the converting constructor of `result`;
+  the nine configuration types, with each of their 69 fields set alone; a
+  type of the consumer's own for each of the nine concepts and for the one
+  requires-clause, and a credential policy on each hook; every C++ code block
+  of the tree's Markdown, ten, copied line for line and held to the file, so
+  a snippet that changes is compiled again; and twelve writings the headers
+  refuse, which must fail with the compiler saying what each says it will.
+  `coverage` reads the headers as `api_delta.py` does and requires the
+  fixtures to name every default and every concept; `since REV` compiles a
+  revision's fixtures against the working tree, for a release's notes;
+  `control` breaks a copy of `include/` four ways and requires the fixture
+  named for each to fail while the declaration delta says what it can: it
+  reports a removed default argument and nothing of a tightened concept or a
+  dropped include, so between the two every break is seen. The selftest's 46
+  scenarios and the mutation test of them run in CI, with the check.
+  The first fixtures found four things. Nineteen fields of five of the nine
+  configuration types had no default member initializer, so that
+  `Config{.one_field = x}` did not compile under `-Wextra -Werror` (the first
+  entry under Fixed). The README's first snippet declared a reference it never
+  used. A comment in `ice/mdns.hpp` said a type that models both a generator
+  and a provider is rejected; the provider's overload takes it, the comment
+  says so now, and a fixture holds it -- the fixture that had been written for
+  that clause compiled against the header with the clause removed. And three
+  includes are needed only by a template's body once a consumer instantiates
+  it -- `ice/gather.hpp`'s of `ice/mdns.hpp`, `stun/client.hpp`'s of
+  `stun/txn_id.hpp` and `stun/auth.hpp`'s of `stun/integrity.hpp` -- so the
+  header check cannot see one of them go; the fixtures can.
 
 ### Changed
 
@@ -164,6 +204,30 @@ people reading the history -- not a compatibility promise.
   `URLError`, the sibling branch, which is how this one stayed untested from
   the tool's first commit; two tests now inject an `HTTPError`, for an RFC's
   number and for a draft's name.
+- **Every field of the nine configuration types the fixture check sets has a
+  default member initializer, so that one field can be set alone.** Nineteen
+  fields of five of them had none: `IceAgentConfig::local` and `remote`;
+  `GatherConfig::stun_servers` and `turn_servers`; `server`, `username`,
+  `password`, `realm` and `nonce` of `StunClientCmd`; `kind`, `peer`, `data`,
+  `lifetime`, `requested_family` and `reservation_token` of `TurnClientCmd`;
+  and the four strings of `TurnClient::Credentials`. What a value-initialized
+  configuration holds is the same as before (`TurnClientCmd::kind` is
+  `Allocate`, the enumerator it already held). But a configuration written
+  with one field, `IceAgentConfig{.lite = true}`, or the README's own
+  `tc.handle_write({.kind = ...})`, did not compile with `-Wextra -Werror`:
+  GCC and Clang warn of a field an initializer leaves out when it has no
+  default of its own. On the fixture
+  that sets each of the nine types' 69 fields alone, the headers before this
+  gave GCC 147 errors, one for each field left out, and Clang its first 20
+  (45 with its limit lifted: it does not warn of a field of class type);
+  they give none now.
+
+  The nine types are what the fixture covers, and no more. By a walk of the
+  public headers, 124 other fields of 64 aggregates a consumer reaches have
+  no default member initializer -- the commands, events, datagrams and
+  attributes -- and a consumer who leaves one of those out after a designator
+  is warned of in the same way; one who names every field, as the README's
+  snippets do, is not. Those are left as they are.
 
 ## [0.20.0] — 2026-12-10
 

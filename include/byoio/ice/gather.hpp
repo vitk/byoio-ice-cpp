@@ -115,8 +115,8 @@ struct GatherConfig {
     std::uint16_t component = kComponentRtp;
     bool include_loopback = false;
     bool include_link_local = false;
-    std::vector<StunServerConfig> stun_servers;
-    std::vector<TurnServerConfig> turn_servers;
+    std::vector<StunServerConfig> stun_servers{};
+    std::vector<TurnServerConfig> turn_servers{};
     // Applied to every internal StunClientTransaction/TurnClient Allocate;
     // override for a tighter/looser gathering deadline than the RFC 8489
     // §6.2.1 default (mainly useful for tests).
