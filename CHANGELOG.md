@@ -32,7 +32,38 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **ICE both-lite selection and single-pair check now run before
+  `max_candidate_pairs` is applied** (`include/byoio/ice/agent.hpp`,
+  `include/byoio/ice/detail/agent_lifecycle.hpp`; RFC 8445 §8.2; regression
+  introduced in v0.21.0). Previously `Start()` counted pairs and selected a
+  pair from the already-capped checklist (which retains the highest-priority
+  pairs per §6.1.2.5, not necessarily the longest-prefix pair), and
+  `peer_updated_candidates()` re-applied the cap without keeping the
+  selected pair. Now `lite_selection()` walks each configured component's
+  formed pairs in O(1) extra space per component before the cap, passes the
+  selected keys to `form_capped_pairs()` to keep through the cap at both
+  `Start()` and `peer_updated_candidates()`, and passes those same keys to
+  `select_lite_pairs()`. When both IPv4 and IPv6 pairs exist for a
+  component, each address family selects its own winner first (a strict
+  total order within a family) and the two family winners are compared by
+  priority and sorted addresses, avoiding scan-order and cap sensitivity
+  when two pairs of one family bracket a pair of the other in priority.
+  A pre-Start incoming `USE-CANDIDATE` nomination on a both-lite agent is
+  left undisturbed rather than competing with `lite_selection()` under a
+  tight cap.
+  *Behaviour changes:* (1) a Controlled both-lite agent whose
+  `max_candidate_pairs` cap left one pair in a component that actually has
+  several now stays `Running` at `Start()` and waits for
+  `peer_updated_candidates()` instead of concluding immediately on the
+  capped pair and refusing the peer's list; (2) a capped Controlling agent
+  (and a capped Controlled agent after `peer_updated_candidates()`) now
+  selects and retains the rule's pair rather than the highest-priority pair
+  the cap had kept; (3) in a mixed IPv4/IPv6 component where two pairs of
+  one family bracket a pair of the other in priority, the selected pair is
+  the cross-family winner of the two per-family winners rather than the
+  result of a single priority-ordered scan.
 
 ## [0.21.0] — 2026-12-13
 

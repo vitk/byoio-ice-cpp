@@ -94,7 +94,9 @@ struct IceAgentConfig {
     // peer_is_lite, each side selects from the candidate exchange at
     // Start() and concludes with no STUN exchanged: both roles when every
     // component has one pair, the Controlling side always, by the rule
-    // RFC 8445 §8.2 points at (see lite_pair_outranks()). A Controlled side
+    // RFC 8445 §8.2 points at (see lite_pair_outranks()). The pairs are
+    // counted and the one selected before max_candidate_pairs is applied,
+    // and the checklist keeps the selected pair. A Controlled side
     // with several pairs in a component waits for the Controlling side's
     // updated candidate list, peer_updated_candidates(), which the
     // application relays. An explicitly configured role is preserved.
@@ -115,7 +117,10 @@ struct IceAgentConfig {
     // Consent runs out this long after the last valid response (§5.1: after
     // 30 seconds).
     Duration consent_timeout{std::chrono::seconds(30)};
-    std::size_t max_candidate_pairs = 100;  // per agent; zero is normalized to one
+    // The checklist holds at most this many pairs; zero is normalized to one.
+    // A both-lite agent selects its pair before the cap and the checklist
+    // keeps that pair (RFC 8445 §8.2).
+    std::size_t max_candidate_pairs = 100;
     // Upper bound on candidates stored per side (local and remote
     // independently). Unset defaults to max(256, max_candidate_pairs); an
     // explicit zero is normalized to one. Bounds memory and per-packet
@@ -697,11 +702,28 @@ private:
     [[nodiscard]] static bool lite_pair_outranks(const CandidatePair& a,
                                                  const CandidatePair& b) noexcept;
 
-    // The pair a component selects, or none when it has none.
-    [[nodiscard]] std::optional<std::size_t> select_lite_pair(std::uint16_t component) const;
+    // Result of walking every both-lite pair before the checklist cap: the
+    // selected pair's key for each configured component that has any, and
+    // whether no configured component has more than one distinct pair
+    // (RFC 8445 §8.2).
+    struct LiteSelection {
+        std::vector<PairKey> keys;
+        bool single_pair = true;
+    };
 
-    // Selects for every configured component and reports each pair.
-    void select_lite_pairs();
+    // Walks every local candidate with every remote one of each configured
+    // component and address family (RFC 8445 §8.2) -- before any cap on the
+    // checklist, which keeps the pairs of the highest priority and not always
+    // the one the rule selects. Within each address family the rule is a
+    // total order, so each family's winner is found on its own and the two
+    // family winners are then compared by priority and sorted addresses.
+    // Start() and peer_updated_candidates() hand the selected keys to
+    // form_capped_pairs() as pairs to keep, then pass them to
+    // select_lite_pairs().
+    [[nodiscard]] LiteSelection lite_selection() const;
+
+    // Marks and reports each selected pair that survived into the checklist.
+    void select_lite_pairs(const std::vector<PairKey>& keys);
 
     // The Controlled side's half of RFC 8445 §8.2's updated candidate
     // exchange; see peer_updated_candidates().

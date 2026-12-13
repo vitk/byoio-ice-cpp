@@ -3,6 +3,7 @@
 // Controlling side's updated candidate list, and what that command refuses.
 // The cases with one pair per component are in ice_agent_lite_tests.cpp.
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -651,4 +652,549 @@ TEST_CASE(
                   "an incoming check has nominated");
     // The nomination the check gave stands.
     check_selected_pair(bob, 1, at(10, 1, 0, 2, 2000), at(10, 0, 0, 3, 1000));
+}
+
+// ---- The pair cap and the both-lite selection ----
+//
+// RFC 8445 §8.2 counts a component's pairs and has a lite agent select one
+// of them before any cap: the cap is §6.1.2.5's, a full agent's bound on the
+// checks it sends, and a lite agent sends none. The cases below hold the
+// selection to that where a cap bites, on one side and on both.
+
+namespace {
+
+// Two both-lite agents with the caps given, the application's part played
+// here: the Controlling side's selected candidate goes to the Controlled
+// side as its updated candidate list. Each has two interfaces, 10.0.0.3 and
+// 10.2.0.3 on the Controlling side and 10.1.0.2 and 10.2.0.2 on the
+// Controlled one, and the Controlled side's 10.1.0.2 is prioritized higher:
+// the pairs of the highest priority are not the ones the rule selects. The
+// pair on the 10.2.0 subnet is, its two addresses sharing 31 bits.
+struct Exchange {
+    std::vector<IceAgentEvent> from_alice;  // at Start()
+    std::vector<IceAgentEvent> from_bob;    // after the list
+};
+
+Exchange exchange(std::size_t alice_cap, std::size_t bob_cap) {
+    // A cap of zero is one pair, as the constructor makes it.
+    const auto bound = [](std::size_t cap) {
+        return std::min<std::size_t>(std::max<std::size_t>(1, cap), 4);
+    };
+    IceAgentConfig a = both_lite(IceRole::Controlling, "alice");
+    IceAgentConfig b = both_lite(IceRole::Controlled, "bob");
+    a.max_candidate_pairs = alice_cap;
+    b.max_candidate_pairs = bob_cap;
+    Agent alice{a};
+    Agent bob{b};
+    const std::vector<Candidate> alice_locals{on(10, 0, 0, 3, 1000), on(10, 2, 0, 3, 1001)};
+    std::vector<Candidate> bob_locals{on(10, 1, 0, 2, 2000), on(10, 2, 0, 2, 2001)};
+    bob_locals[0].priority += 256;
+    add_locals(alice, alice_locals);
+    add_remotes(alice, bob_locals);
+    add_locals(bob, bob_locals);
+    add_remotes(bob, alice_locals);
+
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    REQUIRE(bob.handle_write(start_ice_checks()));
+    Exchange out;
+    out.from_alice = drain_events(alice);
+    // The caps hold.
+    REQUIRE(alice.checklist().pairs().size() <= bound(alice_cap));
+    REQUIRE(bob.checklist().pairs().size() <= bound(bob_cap));
+    REQUIRE(out.from_alice.size() == 2);
+    REQUIRE(out.from_alice[0].kind == IceAgentEvent::Kind::Nominated);
+
+    std::vector<Candidate> list;
+    for (const auto& c : alice_locals) {
+        if (c.address == out.from_alice[0].local) list.push_back(c);
+    }
+    REQUIRE(list.size() == 1);
+    REQUIRE(bob.handle_write(peer_updated_candidates(std::move(list))));
+    out.from_bob = drain_events(bob);
+    REQUIRE(bob.checklist().pairs().size() <= bound(bob_cap));
+    return out;
+}
+
+// The Controlling side selected 10.2.0.3 with 10.2.0.2 at Start() and
+// reported Completed; the Controlled side took the list, selected the mirror
+// of that pair and reported Completed. The two ends are on one pair.
+void check_agreed(const Exchange& x) {
+    const auto local = at(10, 2, 0, 3, 1001);
+    const auto remote = at(10, 2, 0, 2, 2001);
+    REQUIRE(x.from_alice.size() == 2);
+    CHECK(x.from_alice[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(x.from_alice[0].local == local);
+    CHECK(x.from_alice[0].remote == remote);
+    CHECK(x.from_alice[1].kind == IceAgentEvent::Kind::Completed);
+    REQUIRE(x.from_bob.size() == 2);
+    CHECK(x.from_bob[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(x.from_bob[0].local == remote);
+    CHECK(x.from_bob[0].remote == local);
+    CHECK(x.from_bob[1].kind == IceAgentEvent::Kind::Completed);
+}
+
+// The checklist holds exactly one pair, (local, remote), nominated and
+// Succeeded.
+void check_only_pair(const Agent& agent, const TransportAddress& local,
+                     const TransportAddress& remote) {
+    REQUIRE(agent.checklist().pairs().size() == 1);
+    const auto& pair = agent.checklist().pairs().front();
+    CHECK(pair.local.base == local);
+    CHECK(pair.remote.address == remote);
+    CHECK(pair.nominated);
+    CHECK(pair.state == CandidatePairState::Succeeded);
+}
+
+}  // namespace
+
+// Two agents, each under a cap that used to make it select another pair than
+// the rule does: the Controlling side among the pairs its cap had kept, the
+// Controlled one at Start(), with the one pair its cap had left and none of
+// the list. Whatever caps the two were given, they end on the pair the rule
+// selects over every pair, the pair two uncapped agents select.
+TEST_CASE("both-lite: two agents with different caps select the same pair, the rule's") {
+    SUBCASE("the Controlled side capped at one pair") {
+        check_agreed(exchange(100, 1));
+    }
+    SUBCASE("the Controlling side capped at one pair") {
+        check_agreed(exchange(1, 100));
+    }
+    SUBCASE("both capped at one pair") {
+        check_agreed(exchange(1, 1));
+    }
+    SUBCASE("a cap of zero, which is one pair, on both sides") {
+        check_agreed(exchange(0, 0));
+    }
+}
+
+// Four pairs over two interfaces on each side. A cap of one used to leave the
+// checklist one pair, and the Controlled side took the session for one of a
+// single pair: it concluded at Start() with the pair the cap had kept, the
+// first one formed, and refused the Controlling side's list. The pairs are
+// counted before the cap: several are several, nothing is selected at
+// Start(), and the pair the cap leaves in the checklist is the rule's own.
+TEST_CASE(
+    "both-lite, the Controlled side capped at one pair: several pairs are still several, and it "
+    "waits for the list") {
+    IceAgentConfig cfg = both_lite(IceRole::Controlled, "bob");
+    cfg.max_candidate_pairs = 1;
+    Agent bob{cfg};
+    add_locals(bob, {on(10, 1, 0, 2, 2000), on(10, 2, 0, 2, 2001)});
+    add_remotes(bob, {on(10, 0, 0, 3, 1000), on(10, 2, 0, 3, 1001)});
+
+    REQUIRE(bob.handle_write(start_ice_checks()));
+    const auto& kept = bob.checklist().pairs();
+    REQUIRE(kept.size() == 1);  // the cap holds
+    CHECK(kept.front().local.base == at(10, 2, 0, 2, 2001));
+    CHECK(kept.front().remote.address == at(10, 2, 0, 3, 1001));
+    CHECK(!kept.front().nominated);
+    CHECK(bob.state() == ChecklistState::Running);
+    check_quiet(bob);
+    // A tick of the clock changes none of that: a lite agent sends no check.
+    REQUIRE(bob.handle_timeout(Agent::time_type{} + std::chrono::seconds(5)));
+    CHECK(bob.state() == ChecklistState::Running);
+    check_quiet(bob);
+
+    REQUIRE(bob.handle_write(peer_updated_candidates({on(10, 2, 0, 3, 1001)})));
+    const auto events = drain_events(bob);
+    REQUIRE(events.size() == 2);
+    CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(events[0].component == kComponentRtp);
+    CHECK(events[0].local == at(10, 2, 0, 2, 2001));
+    CHECK(events[0].remote == at(10, 2, 0, 3, 1001));
+    CHECK(events[1].kind == IceAgentEvent::Kind::Completed);
+    CHECK(bob.state() == ChecklistState::Completed);
+    check_only_pair(bob, at(10, 2, 0, 2, 2001), at(10, 2, 0, 3, 1001));
+    check_quiet(bob);
+}
+
+// The cap keeps the pairs of the highest priority, and the rule selects
+// another: of 10.0.0.3 and 10.2.0.3 here, the one on the peer's subnet, which
+// is not the one the peer prioritized. Capped at one pair, the Controlling
+// side used to select the pair the cap had kept. It selects over every pair,
+// and the cap keeps the pair it selected.
+TEST_CASE("both-lite, the Controlling side capped at one pair: the rule's pair, not the cap's") {
+    IceAgentConfig cfg = both_lite(IceRole::Controlling, "alice");
+    cfg.max_candidate_pairs = 1;
+    Agent alice{cfg};
+    add_locals(alice, {on(10, 0, 0, 3, 1000), on(10, 2, 0, 3, 1001)});
+    Candidate on_the_other_subnet = on(10, 1, 0, 2, 2000);
+    on_the_other_subnet.priority += 256;
+    add_remotes(alice, {on_the_other_subnet, on(10, 2, 0, 2, 2001)});
+
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    const auto events = drain_events(alice);
+    REQUIRE(events.size() == 2);
+    CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(events[0].component == kComponentRtp);
+    CHECK(events[0].local == at(10, 2, 0, 3, 1001));
+    CHECK(events[0].remote == at(10, 2, 0, 2, 2001));
+    CHECK(events[1].kind == IceAgentEvent::Kind::Completed);
+    CHECK(alice.state() == ChecklistState::Completed);
+    check_only_pair(alice, at(10, 2, 0, 3, 1001), at(10, 2, 0, 2, 2001));
+    check_quiet(alice);
+}
+
+// The list holds one remote candidate, and the Controlled side pairs each of
+// its three local candidates with it. The two that are not on the 10.2.0
+// subnet are prioritized higher: capped at two pairs, the checklist used to
+// hold their pairs and not the mirror of the Controlling side's pair, and
+// another local candidate was selected. The pair the rule selects is kept
+// through the cap here too.
+TEST_CASE(
+    "both-lite, the Controlled side on three interfaces capped at two pairs: the list's pair is "
+    "kept through the cap") {
+    IceAgentConfig cfg = both_lite(IceRole::Controlled, "bob");
+    cfg.max_candidate_pairs = 2;
+    Agent bob{cfg};
+    std::vector<Candidate> locals{on(10, 1, 0, 2, 2000), on(10, 2, 0, 2, 2001),
+                                  on(10, 3, 0, 2, 2002)};
+    locals[0].priority += 256;
+    locals[2].priority += 512;
+    add_locals(bob, locals);
+    add_remotes(bob, {on(10, 0, 0, 3, 1000), on(10, 2, 0, 3, 1001)});
+    REQUIRE(bob.handle_write(start_ice_checks()));
+    CHECK(bob.state() == ChecklistState::Running);
+    REQUIRE(bob.checklist().pairs().size() == 2);
+
+    REQUIRE(bob.handle_write(peer_updated_candidates({on(10, 2, 0, 3, 1001)})));
+    const auto events = drain_events(bob);
+    REQUIRE(events.size() == 2);
+    CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(events[0].local == at(10, 2, 0, 2, 2001));
+    CHECK(events[0].remote == at(10, 2, 0, 3, 1001));
+    CHECK(events[1].kind == IceAgentEvent::Kind::Completed);
+    CHECK(bob.state() == ChecklistState::Completed);
+    REQUIRE(bob.checklist().pairs().size() == 2);  // the cap holds
+    const auto mirror = std::find_if(bob.checklist().pairs().begin(), bob.checklist().pairs().end(),
+                                     [](const CandidatePair& p) {
+                                         return p.local.base == at(10, 2, 0, 2, 2001) &&
+                                                p.remote.address == at(10, 2, 0, 3, 1001);
+                                     });
+    REQUIRE(mirror != bob.checklist().pairs().end());
+    CHECK(mirror->nominated);
+    CHECK(mirror->state == CandidatePairState::Succeeded);
+}
+
+// A pair on IPv4 and a pair on IPv6 are two pairs (§8.2 pairs within one
+// address family), and the cap, taking one, used to leave the Controlled
+// side with the single pair of a single-pair session. It waits for the list.
+TEST_CASE(
+    "both-lite, a pair on each address family is two pairs: a Controlled side capped at one pair "
+    "waits for the list") {
+    IceAgentConfig cfg = both_lite(IceRole::Controlled, "bob");
+    cfg.max_candidate_pairs = 1;
+    Agent bob{cfg};
+    // 10.1.1.3 with 10.1.1.2 on IPv4; 2001:db8:1::2 with 2001:db8:1::3 on IPv6.
+    add_locals(bob, {on(10, 1, 1, 3, 1000), on6(2, 1001)});
+    add_remotes(bob, {on(10, 1, 1, 2, 2000), on6(3, 2001)});
+    REQUIRE(bob.handle_write(start_ice_checks()));
+    CHECK(bob.state() == ChecklistState::Running);
+    check_quiet(bob);
+
+    // The Controlling side's list: its IPv4 candidate.
+    REQUIRE(bob.handle_write(peer_updated_candidates({on(10, 1, 1, 2, 2000)})));
+    const auto events = drain_events(bob);
+    REQUIRE(events.size() == 2);
+    CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(events[0].local == at(10, 1, 1, 3, 1000));
+    CHECK(events[0].remote == at(10, 1, 1, 2, 2000));
+    CHECK(events[1].kind == IceAgentEvent::Kind::Completed);
+    CHECK(bob.state() == ChecklistState::Completed);
+}
+
+// The Controlling side of the capped case above, over two address families,
+// with a pair on IPv6 of the lowest priority. A prefix is compared within
+// one family (Rule 9 of RFC 6724) and the priority across two, so the rule's
+// pair is still the one on the 10.2.0 subnet, and not the pair of the
+// highest priority, which the cap kept.
+TEST_CASE(
+    "both-lite, two address families and a cap of one pair: the rule's pair is the one kept") {
+    IceAgentConfig cfg = both_lite(IceRole::Controlling, "alice");
+    cfg.max_candidate_pairs = 1;
+    Agent alice{cfg};
+    Candidate on_the_other_subnet = on(10, 1, 0, 2, 2000);
+    on_the_other_subnet.priority += 256;
+    auto on_ipv6 = on6(3, 1002);  // 2001:db8:1::3
+    auto peer_on_ipv6 = on6(4, 2002);
+    on_ipv6.priority -= 256;
+    peer_on_ipv6.priority -= 256;
+    add_locals(alice, {on(10, 0, 0, 3, 1000), on(10, 2, 0, 3, 1001), on_ipv6});
+    add_remotes(alice, {on_the_other_subnet, on(10, 2, 0, 2, 2001), peer_on_ipv6});
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    const auto events = drain_events(alice);
+    REQUIRE(events.size() == 2);
+    CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(events[0].local == at(10, 2, 0, 3, 1001));
+    CHECK(events[0].remote == at(10, 2, 0, 2, 2001));
+    CHECK(events[1].kind == IceAgentEvent::Kind::Completed);
+    CHECK(alice.state() == ChecklistState::Completed);
+    check_only_pair(alice, at(10, 2, 0, 3, 1001), at(10, 2, 0, 2, 2001));
+    check_quiet(alice);
+}
+
+// One pair for the component is one pair under any cap: both roles conclude
+// at Start(), with no list.
+TEST_CASE(
+    "both-lite, one pair for a component: a cap of one pair is no cap, and both roles conclude "
+    "at Start()") {
+    const auto local = at(10, 2, 0, 2, 2001);
+    const auto remote = at(10, 2, 0, 3, 1001);
+    SUBCASE("the Controlling side") {
+        IceAgentConfig cfg = both_lite(IceRole::Controlling, "alice");
+        cfg.max_candidate_pairs = 1;
+        Agent alice{cfg};
+        add_locals(alice, {on(10, 2, 0, 2, 2001)});
+        add_remotes(alice, {on(10, 2, 0, 3, 1001)});
+        REQUIRE(alice.handle_write(start_ice_checks()));
+        const auto events = drain_events(alice);
+        REQUIRE(events.size() == 2);
+        CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
+        CHECK(events[0].local == local);
+        CHECK(events[0].remote == remote);
+        CHECK(events[1].kind == IceAgentEvent::Kind::Completed);
+        CHECK(alice.state() == ChecklistState::Completed);
+        check_only_pair(alice, local, remote);
+        check_quiet(alice);
+    }
+    SUBCASE("the Controlled side") {
+        IceAgentConfig cfg = both_lite(IceRole::Controlled, "bob");
+        cfg.max_candidate_pairs = 1;
+        Agent bob{cfg};
+        add_locals(bob, {on(10, 2, 0, 2, 2001)});
+        add_remotes(bob, {on(10, 2, 0, 3, 1001)});
+        REQUIRE(bob.handle_write(start_ice_checks()));
+        const auto events = drain_events(bob);
+        REQUIRE(events.size() == 2);
+        CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
+        CHECK(events[0].local == local);
+        CHECK(events[0].remote == remote);
+        CHECK(events[1].kind == IceAgentEvent::Kind::Completed);
+        CHECK(bob.state() == ChecklistState::Completed);
+        check_only_pair(bob, local, remote);
+        check_quiet(bob);
+    }
+}
+
+// A remote candidate of an address family none of ours shares forms no pair
+// (§8.2 pairs within one family): with one pair, the Controlled side
+// concludes at Start(), though the peer gave a candidate more.
+TEST_CASE("both-lite, a remote candidate of another address family forms no pair") {
+    IceAgentConfig cfg = both_lite(IceRole::Controlled, "bob");
+    cfg.max_candidate_pairs = 1;
+    Agent bob{cfg};
+    add_locals(bob, {on(10, 2, 0, 2, 2001)});
+    add_remotes(bob, {on(10, 2, 0, 3, 1001), on6(3, 2001)});
+    REQUIRE(bob.handle_write(start_ice_checks()));
+    const auto events = drain_events(bob);
+    REQUIRE(events.size() == 2);
+    CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(events[0].local == at(10, 2, 0, 2, 2001));
+    CHECK(events[0].remote == at(10, 2, 0, 3, 1001));
+    CHECK(events[1].kind == IceAgentEvent::Kind::Completed);
+    CHECK(bob.state() == ChecklistState::Completed);
+    check_only_pair(bob, at(10, 2, 0, 2, 2001), at(10, 2, 0, 3, 1001));
+}
+
+// Two local candidates on one address are one pair, the higher-priority one
+// of the two: pairs are counted as the checklist would hold them, and the
+// Controlled side concludes at Start().
+TEST_CASE("both-lite, two local candidates on one address are one pair") {
+    IceAgentConfig cfg = both_lite(IceRole::Controlled, "bob");
+    cfg.max_candidate_pairs = 1;
+    Agent bob{cfg};
+    Candidate twin = on(10, 2, 0, 2, 2001);
+    twin.priority += 256;
+    add_locals(bob, {on(10, 2, 0, 2, 2001), twin});
+    add_remotes(bob, {on(10, 2, 0, 3, 1001)});
+    REQUIRE(bob.handle_write(start_ice_checks()));
+    const auto events = drain_events(bob);
+    REQUIRE(events.size() == 2);
+    CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(events[0].local == at(10, 2, 0, 2, 2001));
+    CHECK(events[0].remote == at(10, 2, 0, 3, 1001));
+    CHECK(events[1].kind == IceAgentEvent::Kind::Completed);
+    CHECK(bob.state() == ChecklistState::Completed);
+    check_only_pair(bob, at(10, 2, 0, 2, 2001), at(10, 2, 0, 3, 1001));
+    REQUIRE(bob.checklist().pairs().size() == 1);
+    CHECK(bob.checklist().pairs().front().local.priority == twin.priority);
+}
+
+// Candidates for a component not in cfg.components do not enter the
+// single-pair count: an extra component neither hides a second pair in a
+// configured component nor turns a configured component's single pair into
+// several.
+TEST_CASE("both-lite, an unconfigured component does not affect the single-pair decision") {
+    SUBCASE("configured component has two pairs and an unconfigured one has one: waits for list") {
+        IceAgentConfig cfg = both_lite(IceRole::Controlled, "bob");
+        cfg.components = {1};
+        cfg.max_candidate_pairs = 1;
+        Agent bob{cfg};
+        add_locals(bob,
+                   {on(10, 1, 0, 2, 2000, 1), on(10, 2, 0, 2, 2001, 1), on(10, 1, 0, 2, 2002, 2)});
+        add_remotes(bob,
+                    {on(10, 0, 0, 3, 1000, 1), on(10, 2, 0, 3, 1001, 1), on(10, 0, 0, 3, 1002, 2)});
+        REQUIRE(bob.handle_write(start_ice_checks()));
+        CHECK(bob.state() == ChecklistState::Running);
+        check_quiet(bob);
+        REQUIRE(bob.handle_write(peer_updated_candidates({on(10, 2, 0, 3, 1001, 1)})));
+        const auto events = drain_events(bob);
+        REQUIRE(events.size() == 2);
+        CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
+        CHECK(events[0].local == at(10, 2, 0, 2, 2001));
+        CHECK(events[0].remote == at(10, 2, 0, 3, 1001));
+        CHECK(events[1].kind == IceAgentEvent::Kind::Completed);
+        CHECK(bob.state() == ChecklistState::Completed);
+    }
+    SUBCASE("configured component has one pair and an unconfigured one has two: concludes") {
+        IceAgentConfig cfg = both_lite(IceRole::Controlled, "bob");
+        cfg.components = {1};
+        cfg.max_candidate_pairs = 1;
+        Agent bob{cfg};
+        add_locals(bob,
+                   {on(10, 2, 0, 2, 2001, 1), on(10, 1, 0, 2, 2002, 2), on(10, 2, 0, 2, 2003, 2)});
+        add_remotes(bob,
+                    {on(10, 2, 0, 3, 1001, 1), on(10, 0, 0, 3, 1002, 2), on(10, 2, 0, 3, 1003, 2)});
+        REQUIRE(bob.handle_write(start_ice_checks()));
+        const auto events = drain_events(bob);
+        REQUIRE(events.size() == 2);
+        CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
+        CHECK(events[0].local == at(10, 2, 0, 2, 2001));
+        CHECK(events[0].remote == at(10, 2, 0, 3, 1001));
+        CHECK(events[1].kind == IceAgentEvent::Kind::Completed);
+        CHECK(bob.state() == ChecklistState::Completed);
+        check_only_pair(bob, at(10, 2, 0, 2, 2001), at(10, 2, 0, 3, 1001));
+    }
+}
+
+// Mixed address families where two IPv4 pairs bracket an IPv6 pair in
+// priority: the lower-priority IPv4 pair has the longer prefix (31 bits vs
+// 14), so it wins within IPv4, and the IPv6 pair then beats that IPv4 winner
+// on priority. Selecting each family's winner first and nominating the
+// pre-cap key makes the choice independent of candidate order and of the
+// cap (including cap 2, where the checklist holds the IPv6 pair beside the
+// higher-priority IPv4 pair).
+TEST_CASE(
+    "both-lite, mixed address families: family winners decide, independent of order and cap") {
+    Candidate alice_v4_far = on(10, 0, 0, 3, 1000);
+    Candidate alice_v4_near = on(10, 2, 0, 3, 1001);
+    Candidate alice_v6 = on6(3, 1002);
+    alice_v4_far.priority += 512;
+    alice_v4_near.priority -= 512;
+
+    Candidate bob_v4 = on(10, 2, 0, 2, 2001);
+    Candidate bob_v6 = on6(4, 2002);
+    bob_v4.priority += 512;
+
+    std::vector<Candidate> order{alice_v4_far, alice_v4_near, alice_v6};
+    const std::array<std::size_t, 3> caps{1, 2, 100};
+    const std::array<std::array<std::size_t, 3>, 6> perms{
+        {{{0, 1, 2}}, {{0, 2, 1}}, {{1, 0, 2}}, {{1, 2, 0}}, {{2, 0, 1}}, {{2, 1, 0}}}};
+
+    for (const auto& p : perms) {
+        for (const std::size_t cap : caps) {
+            CAPTURE(cap);
+            IceAgentConfig ac = both_lite(IceRole::Controlling, "alice");
+            ac.max_candidate_pairs = cap;
+            Agent alice{ac};
+            add_locals(alice, {order[p[0]], order[p[1]], order[p[2]]});
+            add_remotes(alice, {bob_v4, bob_v6});
+            REQUIRE(alice.handle_write(start_ice_checks()));
+            REQUIRE(alice.checklist().pairs().size() <= cap);
+            const auto from_alice = drain_events(alice);
+            REQUIRE(from_alice.size() == 2);
+            CHECK(from_alice[0].kind == IceAgentEvent::Kind::Nominated);
+            CHECK(from_alice[0].local == alice_v6.address);
+            CHECK(from_alice[0].remote == bob_v6.address);
+            CHECK(from_alice[1].kind == IceAgentEvent::Kind::Completed);
+            if (cap == 1) {
+                check_only_pair(alice, alice_v6.address, bob_v6.address);
+            } else {
+                check_selected_pair(alice, kComponentRtp, alice_v6.address, bob_v6.address);
+            }
+
+            IceAgentConfig bc = both_lite(IceRole::Controlled, "bob");
+            bc.max_candidate_pairs = cap;
+            Agent bob{bc};
+            add_locals(bob, {bob_v4, bob_v6});
+            add_remotes(bob, {order[p[0]], order[p[1]], order[p[2]]});
+            REQUIRE(bob.handle_write(start_ice_checks()));
+            REQUIRE(bob.state() == ChecklistState::Running);
+            REQUIRE(drain_events(bob).empty());
+            REQUIRE(bob.handle_write(peer_updated_candidates({alice_v6})));
+            REQUIRE(bob.checklist().pairs().size() <= cap);
+            const auto from_bob = drain_events(bob);
+            REQUIRE(from_bob.size() == 2);
+            CHECK(from_bob[0].kind == IceAgentEvent::Kind::Nominated);
+            CHECK(from_bob[0].local == bob_v6.address);
+            CHECK(from_bob[0].remote == alice_v6.address);
+            CHECK(from_bob[1].kind == IceAgentEvent::Kind::Completed);
+            check_only_pair(bob, bob_v6.address, alice_v6.address);
+        }
+    }
+}
+
+// A pre-Start USE-CANDIDATE on a capped both-lite Controlled agent has
+// already shown the peer is full, not lite; Start() must keep the accepted
+// nomination through the cap rather than letting lite_selection() compete
+// with it or overwrite it.
+TEST_CASE(
+    "both-lite, pre-Start USE-CANDIDATE under a cap of one pair survives Start() undisturbed") {
+    IceAgentConfig cfg = both_lite(IceRole::Controlled, "bob");
+    cfg.max_candidate_pairs = 1;
+    Agent bob{cfg};
+    Candidate low_local = on(10, 1, 0, 2, 2000);
+    Candidate hi_local = on(10, 2, 0, 2, 2001);
+    hi_local.priority += 512;
+    Candidate low_remote = on(10, 0, 0, 3, 1000);
+    Candidate hi_remote = on(10, 2, 0, 3, 1001);
+    hi_remote.priority += 512;
+    add_locals(bob, {low_local, hi_local});
+    add_remotes(bob, {low_remote, hi_remote});
+
+    OpenSSLCrypto crypto;
+    const auto check = build_check_request(TxnId{}, cfg.remote.ufrag, cfg.local, 100,
+                                           IceRole::Controlling, 7, /*use_candidate=*/true, crypto);
+    REQUIRE(check);
+    REQUIRE(
+        bob.handle_read(IceInboundDatagram{low_local.address, low_remote.address, check.value()}));
+    const auto pre = drain_events(bob);
+    REQUIRE(pre.size() == 2);
+    CHECK(pre[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(pre[0].local == low_local.address);
+    CHECK(pre[0].remote == low_remote.address);
+    CHECK(pre[1].kind == IceAgentEvent::Kind::Completed);
+    (void)bob.poll_write();
+
+    REQUIRE(bob.handle_write(start_ice_checks()));
+    CHECK(drain_events(bob).empty());
+    CHECK(bob.state() == ChecklistState::Completed);
+    check_only_pair(bob, low_local.address, low_remote.address);
+}
+
+// RFC 8445 §6.1.2.3 sets the lowest bit of the pair priority when the
+// Controlling candidate outranks the Controlled one. Here the IPv4 and IPv6
+// pairs have the same min/max candidate priorities, with the Controlling
+// side's candidate higher on IPv6 and lower on IPv4: the IPv6 pair wins only
+// because lite_selection() computes pair priorities under the agent's role.
+TEST_CASE("both-lite, pre-cap priority uses the agent's role for the RFC 8445 §6.1.2.3 tie bit") {
+    IceAgentConfig cfg = both_lite(IceRole::Controlling, "alice");
+    cfg.max_candidate_pairs = 1;
+    Agent alice{cfg};
+    Candidate l4 = on(10, 2, 0, 3, 1001);
+    Candidate r4 = on(10, 2, 0, 2, 2001);
+    r4.priority += 256;
+    Candidate l6 = on6(3, 1002);
+    l6.priority += 256;
+    Candidate r6 = on6(4, 2002);
+    add_locals(alice, {l4, l6});
+    add_remotes(alice, {r4, r6});
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    const auto events = drain_events(alice);
+    REQUIRE(events.size() == 2);
+    CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(events[0].local == l6.address);
+    CHECK(events[0].remote == r6.address);
+    CHECK(events[1].kind == IceAgentEvent::Kind::Completed);
+    check_only_pair(alice, l6.address, r6.address);
 }

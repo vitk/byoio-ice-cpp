@@ -185,11 +185,19 @@ would never re-select).
 
 With several pairs in a component, §8.2 has the Controlling agent send an
 updated candidate list, since two agents may select different pairs. Both
-sides select by one rule here, read the same from either end: the pair
-whose two addresses share the longest prefix (RFC 6724's longest matching
-prefix, Rule 8 of its Section 5 and Rule 9 of its Section 6, counted over the
-whole address and within one address family), then the pair of the higher
-priority, then the pair whose two addresses, sorted, are the smaller. The
+sides select by one rule here, read the same from either end: within each
+address family, the pair whose two addresses share the longest prefix (RFC
+6724's longest matching prefix, Rule 8 of its Section 5 and Rule 9 of its
+Section 6, counted over the whole address and within one address family),
+then the pair of the higher priority, then the pair whose two addresses,
+sorted, are the smaller; when both IPv4 and IPv6 pairs exist, each family's
+winner is selected first and the two are compared by priority and sorted
+addresses. Pairs are counted and selected over all formed pairs before
+`max_candidate_pairs` is applied, and each configured component's selected
+pair is kept through the cap (both at `Start()` and in
+`peer_updated_candidates()`), so two peers with different caps still agree
+on the same pair and a cap of one pair does not turn a multiple-pair session
+into a single-pair one. The
 Controlling side selects at `Start()`: its `Nominated` events name its
 selected candidates, which is the list, and it reports `Completed` there,
 before the list has gone out -- delivering it is the application's to do,
@@ -384,7 +392,8 @@ by default (zero is normalized to one). Initial and trickled pairing use
 `(component, family, address)` and extracts only the pairs needed to fill the
 cross-product. When more pairs exist than the cap, slots are distributed evenly
 across components (RFC 8445 §6.1.2.5) while keeping the highest-priority pairs
-within each component (pre-Start nominations are retained first). Trickle and
+within each component (pre-Start nominations -- and, in both-lite sessions,
+each configured component's pre-cap selected pair -- are retained first). Trickle and
 inbound discovery may replace a lower-priority unchecked slot, preserving any
 component's sole pair and letting an unrepresented component take an unchecked
 slot from an over-represented component; pairs that have sent checks and

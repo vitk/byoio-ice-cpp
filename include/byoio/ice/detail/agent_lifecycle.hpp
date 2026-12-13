@@ -241,31 +241,91 @@ inline bool IceAgent<CP>::lite_pair_outranks(const CandidatePair& a,
     return *high_a < *high_b;
 }
 
-// The pair a component selects when both agents are lite: the first of its
-// pairs by lite_pair_outranks(), or none.
+// RFC 8445 §8.2 adds each selected pair to the valid list; with no check to
+// run on it, its state is Succeeded at once. A pair dropped by a cap smaller
+// than the number of configured components is absent here and left for
+// maybe_conclude() to judge.
 template <class CP>
-inline std::optional<std::size_t> IceAgent<CP>::select_lite_pair(std::uint16_t component) const {
-    std::optional<std::size_t> best;
-    for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
-        if (checklist_.pair(i).local.component != component) continue;
-        if (!best || lite_pair_outranks(checklist_.pair(i), checklist_.pair(*best))) best = i;
-    }
-    return best;
-}
-
-// RFC 8445 §8.2 adds the selected pair to the valid list; with no check to
-// run on it, its state is Succeeded at once. A component with no pair is
-// left as it is, for maybe_conclude() to judge.
-template <class CP>
-inline void IceAgent<CP>::select_lite_pairs() {
-    for (const auto component : cfg_.components) {
-        const auto idx = select_lite_pair(component);
+inline void IceAgent<CP>::select_lite_pairs(const std::vector<PairKey>& keys) {
+    for (const auto& key : keys) {
+        const auto idx = find_pair_index(key.local_base, key.remote, key.component);
         if (!idx) continue;
         CandidatePair& p = checklist_.pair(*idx);
         p.state = CandidatePairState::Succeeded;
         p.nominated = true;
-        on_nominated(component, *idx);
+        on_nominated(key.component, *idx);
     }
+}
+
+// For each configured component, the pair both lite agents select and whether
+// the component has at most one distinct pair -- taken over the pairs
+// RFC 8445 §8.2 forms for it (every local candidate with every remote one of
+// its component and address family) and not over the checklist, where a cap
+// (§6.1.2.5, a full agent's bound on the checks it sends) has kept the pairs
+// of the highest priority. Those are not always the pair the rule selects: a
+// Controlling agent capped at one pair selected the pair the cap had kept,
+// and a Controlled one whose cap had left it a single pair concluded at
+// Start() with that one, taking several pairs for one, and refused the
+// Controlling side's list.
+//
+// Within one address family lite_pair_outranks() is a total order, while
+// across families it skips the prefix comparison (RFC 6724 Rule 9 compares
+// prefixes within one family only); comparing across families inside a single
+// scan would make the winner depend on scan order when two pairs of one
+// family bracket a pair of the other in priority. Each family therefore picks
+// its own winner first, and the two family winners are compared once by
+// priority and sorted addresses. Start() and peer_updated_candidates() give
+// the selected keys to form_capped_pairs() to keep, and then pass those same
+// keys to select_lite_pairs() so a capped checklist cannot disturb the
+// cross-family winner either. Of two candidates on one address, the pair of
+// the higher priority is the one the checklist holds (§6.1.2.4) and the one
+// the rule takes: a tie on the prefix goes to the priority.
+//
+// Nothing is formed but one pair at a time: the product is walked, not
+// built, so a cap on the checklist bounds the memory here too.
+template <class CP>
+inline typename IceAgent<CP>::LiteSelection IceAgent<CP>::lite_selection() const {
+    LiteSelection result;
+    result.keys.reserve(cfg_.components.size());
+    for (const auto component : cfg_.components) {
+        std::optional<CandidatePair> best_v4;
+        std::optional<CandidatePair> best_v6;
+        std::optional<PairKey> first_key;
+        CandidatePair pair;
+        for (const auto& local : local_candidates_) {
+            if (local.component != component) continue;
+            pair.local = local;
+            for (const auto& remote : remote_candidates_) {
+                if (remote.component != component ||
+                    remote.address.family != local.address.family) {
+                    continue;
+                }
+                const PairKey key{component, local.base, remote.address};
+                if (!first_key) {
+                    first_key = key;
+                } else if (key != *first_key) {
+                    result.single_pair = false;
+                }
+                pair.remote = remote;
+                pair.update_priority(role_);
+                auto& best = local.address.family == core::Family::IPv4 ? best_v4 : best_v6;
+                if (!best || lite_pair_outranks(pair, *best)) best = pair;
+            }
+        }
+        const std::optional<CandidatePair>* winner = nullptr;
+        if (best_v4 && best_v6) {
+            winner = lite_pair_outranks(*best_v4, *best_v6) ? &best_v4 : &best_v6;
+        } else if (best_v4) {
+            winner = &best_v4;
+        } else if (best_v6) {
+            winner = &best_v6;
+        }
+        if (winner) {
+            result.keys.push_back(
+                PairKey{component, (*winner)->local.base, (*winner)->remote.address});
+        }
+    }
+    return result;
 }
 
 // RFC 8445 §8.2: "the controlling agent MUST send an updated candidate list
@@ -317,10 +377,15 @@ inline result<void, Error> IceAgent<CP>::peer_updated_candidates(std::vector<Can
     }
     remote_candidates_.clear();
     for (auto& candidate : updated) (void)admit_remote_candidate(std::move(candidate));
-    checklist_.initialize(
-        form_capped_pairs(local_candidates_, remote_candidates_, role_, cfg_.max_candidate_pairs));
+    // Each component's pair is selected before the cap, as at Start(), and
+    // kept through it: with the list's candidate on several of our addresses,
+    // the cap kept the pairs of the higher priority and not the mirror of
+    // the Controlling side's pair.
+    const auto selected = lite_selection();
+    checklist_.initialize(form_capped_pairs(local_candidates_, remote_candidates_, role_,
+                                            cfg_.max_candidate_pairs, selected.keys));
     ++checklist_generation_;
-    select_lite_pairs();
+    select_lite_pairs(selected.keys);
     maybe_conclude();
     return {};
 }
@@ -393,6 +458,15 @@ inline result<void, Error> IceAgent<CP>::start() {
     for (const auto& n : deferred_noms) {
         protected_keys.push_back(PairKey{n.component, n.local_base, n.remote});
     }
+    // Both lite: each component's pair is selected before the cap (RFC 8445
+    // §8.2) and kept through it, for select_lite_pairs() to nominate below.
+    // A pre-Start incoming USE-CANDIDATE has already shown the peer is not
+    // lite, so leave its restored nominations undisturbed.
+    std::optional<LiteSelection> lite_sel;
+    if (cfg_.lite && cfg_.peer_is_lite && !cfg_.trickle && accepted_noms.empty()) {
+        lite_sel = lite_selection();
+        for (const auto& key : lite_sel->keys) protected_keys.push_back(key);
+    }
     auto pairs = form_capped_pairs(local_candidates_, remote_candidates_, role_,
                                    cfg_.max_candidate_pairs, protected_keys);
     checklist_.initialize(std::move(pairs));
@@ -445,7 +519,7 @@ inline result<void, Error> IceAgent<CP>::start() {
                      "both-lite (lite + peer_is_lite) does not support trickle; "
                      "supply all candidates before Start"};
     }
-    if (cfg_.lite && cfg_.peer_is_lite) {
+    if (lite_sel) {
         // RFC 8445 §6.2 (both-lite): "it selects a candidate pair based
         // on the ones in the candidate exchange ... and then updates
         // the peer with the new candidate information reflecting that
@@ -455,26 +529,20 @@ inline result<void, Error> IceAgent<CP>::start() {
         //
         // One pair for every component (the ordinary both-lite IPv4
         // deployment): the selection is identical for either role, so BOTH
-        // endpoints apply it and conclude here. With several pairs in a
-        // component, §8.2 has the Controlling agent update the peer with
-        // its selection. That list goes by the application's signaling: the
-        // Controlling side selects here, and its Nominated events name its
-        // selected candidates, which is the list; the Controlled side
-        // selects nothing at Start() and stays Running, with no event and no
-        // wake-up, until the application relays the list in
-        // peer_updated_candidates().
-        const bool single = [this] {
-            for (const auto component : cfg_.components) {
-                std::size_t count = 0;
-                for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
-                    if (checklist_.pair(i).local.component == component) ++count;
-                }
-                if (count > 1) return false;
-            }
-            return true;
-        }();
-        if (single || role_ == IceRole::Controlling) {
-            select_lite_pairs();
+        // endpoints apply it and conclude here. The pairs are counted before
+        // any cap, as the one selected is: "if there is only one candidate
+        // pair" (§8.2), and a cap that leaves one pair of several does not
+        // make it so.
+        //
+        // With several pairs in a component, §8.2 has the Controlling agent
+        // update the peer with its selection. That list goes by the
+        // application's signaling: the Controlling side selects here, and
+        // its Nominated events name its selected candidates, which is the
+        // list; the Controlled side selects nothing at Start() and stays
+        // Running, with no event and no wake-up, until the application
+        // relays the list in peer_updated_candidates().
+        if (lite_sel->single_pair || role_ == IceRole::Controlling) {
+            select_lite_pairs(lite_sel->keys);
             // Conclusion deliberately does NOT run here: the flags are
             // not final yet and the unified tail conclusion (below)
             // covers this path, including its failure outcomes (a
