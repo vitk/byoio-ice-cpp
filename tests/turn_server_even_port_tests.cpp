@@ -213,3 +213,24 @@ TEST_CASE("EVEN-PORT with R = 0 and a family the server has not: 440, the adapte
     CHECK(error_code_of(answered(h)) == 440);
     CHECK(h.actions.empty());
 }
+
+// The R bit asks for a reserved pair, which is step 8's 508; the family is
+// step 7's, and is answered first (RFC 8656 §7.2). It was the other way round:
+// the reserved pair's 508 covered a family the server has not, where a
+// request without the R bit was answered 440.
+TEST_CASE("EVEN-PORT with the R bit: the family is answered before the reserved pair") {
+    auto message = byoio::turn::decode(to_span(make_even_allocate(true)));
+    REQUIRE(message);
+    message.value().attrs.push_back(
+        {kAttrRequestedAddressFamily, TurnAttrValue{RequestedAddressFamily{kFamilyIpv6}}});
+    bool has_ipv6 = false;  // the default: no relay socket of that family
+    SUBCASE("a family the server has not: 440") {}
+    SUBCASE("a family the server has: 508, for the reserved pair") {
+        has_ipv6 = true;
+    }
+    Harness h;
+    if (has_ipv6) h.agent.set_supports_ipv6(true);
+    h.deliver(client, unwrap(byoio::turn::encode(message.value())));
+    CHECK(error_code_of(answered(h)) == (has_ipv6 ? 508u : 440u));
+    CHECK(h.actions.empty());  // nothing is bound for either
+}

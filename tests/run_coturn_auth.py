@@ -161,11 +161,19 @@ SERVER_SECONDS = "40"
 # asks for one four times or less in 32 allocates one time in 103,621. Five
 # is also the count a relay adapter that does not retry its bind is held to:
 # the system gives an even port about half the time, so such an adapter hands
-# out an odd one within five asks all but one time in 32.
+# out an odd one within five asks all but one time in 32. The seconds stand
+# behind the allocates and the runs, for a machine where a run is slow: a run
+# makes three Allocates, and it takes seven or eight whole sessions of the
+# client in a row -- 5.4 to 6.3 s each here, three runs in twenty-one whole --
+# for 40 s to pass with fewer than 32 Allocates made, which with the coin is
+# less than one time in a hundred million. At 20 s four whole sessions in a
+# row were enough; by a simulation of the caps on these timings, one scenario
+# in about 4,000 ended red for no reason, and at 40 s the seconds add nothing
+# to the allocates' own odds.
 EVEN_PORT_ASKED_AT_LEAST = 5
 EVEN_PORT_ALLOCATES_AT_MOST = 32
 EVEN_PORT_RUNS_AT_MOST = 11
-EVEN_PORT_SECONDS_AT_MOST = 20
+EVEN_PORT_SECONDS_AT_MOST = 40
 UCLIENT_EVEN_PORT = ("-c",)
 TURNS = ["Allocated", "PermissionOk", "AllocationRefreshed", "AllocationClosed"]
 

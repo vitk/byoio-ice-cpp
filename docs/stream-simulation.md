@@ -169,7 +169,7 @@ ctest --test-dir build-asio --output-on-failure
 Coturn tests return CTest skip code 77 only if `turnserver` or `openssl` is absent
 (`turnutils_uclient` too, for `byoio_coturn_auth_interop`, and no certificate).
 A server startup error, TLS failure, protocol error, or deadline is a failure.
-CTest limits each stream test to 60 seconds, and the authentication test to 120; fixture startup and client operations also
+CTest limits each stream test to 60 seconds, and the authentication test to 180; fixture startup and client operations also
 have deadlines. These tests require permission to open loopback sockets. Coturn's
 `allow-loopback-peers` is confined to the private fixture and is not a production
 configuration recommendation. Ephemeral port selection has a small bind race;

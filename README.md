@@ -994,8 +994,8 @@ is the committed, curated list of RFCs this project cares about.
   (`USERHASH` in requests) is not negotiated.
 - Both-lite selection with several pairs per component (RFC 8445 §8.2)
   — done. The Controlling side selects at Start by the longest shared
-  prefix of a pair's two addresses (the rule RFC 6724 ends by, as far as
-  an agent without a routing table can read it), then by the pair
+  prefix of a pair's two addresses (RFC 6724's longest matching prefix, as
+  far as an agent without a routing table can read it), then by the pair
   priority, then by the two addresses sorted, so that both agents read
   the rule the same; the Controlled side waits for the Controlling
   side's updated candidate list, `peer_updated_candidates()`, which the

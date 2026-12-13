@@ -199,21 +199,24 @@ inline unsigned IceAgent<CP>::common_prefix_bits(const TransportAddress& a,
 }
 
 // Whether `a` is the pair to select before `b` when both agents are lite.
-// RFC 8445 Section 8.2 has a lite agent with more than one pair for a
-// component follow the procedures of RFC 6724, which is where the first term
-// is from: Rule 8 of its Section 5 and Rule 9 of its Section 6, "Use longest
+// RFC 8445 Section 8.2 recommends a lite agent with more than one pair for a
+// component the procedures of RFC 6724, which is where the first term is
+// from: Rule 8 of its Section 5 and Rule 9 of its Section 6, "Use longest
 // matching prefix." An address shares every bit with itself, the largest
 // value this rule gives: the case Rule 1 of Section 5, "Prefer same
-// address.", makes a rule of its own.
+// address.", makes a rule of its own. The local candidate is read by its
+// base, which for a lite agent is its address: its candidates are host ones
+// (RFC 8445 Section 2.5), and the peer's by the address it gave.
 //
 // The rules of RFC 6724 before those need a policy table and a routing
 // table, which an agent here has not, and Rule 10, "Otherwise, leave the
 // order unchanged.", is not followed on purpose: the two agents hold their
 // candidate lists in different orders, and would each select another pair. A
 // tie in the prefix goes to the pair of the higher priority, which is the
-// same on both sides (§6.1.2.3), and then to the pair whose two addresses,
-// sorted, are the smaller: read the same from either end. That is what lets
-// the Controlled side select the pair the Controlling side did.
+// same on both sides (RFC 8445 Section 6.1.2.3), and then to the pair whose
+// two addresses, sorted, are the smaller: read the same from either end.
+// That is what lets the Controlled side select the pair the Controlling
+// side did.
 //
 // Nothing here may throw, and the comparison operators of TransportAddress
 // are not all declared so: the last term orders the two addresses of a pair

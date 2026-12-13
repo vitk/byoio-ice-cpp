@@ -1,7 +1,7 @@
 // A consumer omits every default argument a consumer can reach, on a call.
 // One function per site. The comment above each call names where the header
 // declares the default -- the line and the text as tools/api_delta.py reads
-// them -- and `tools/check_api_use.py defaults` holds the two together: a
+// them -- and `tools/check_api_use.py coverage` holds the two together: a
 // default the headers gain wants a line here, and a line here names a default
 // the headers still have.
 //

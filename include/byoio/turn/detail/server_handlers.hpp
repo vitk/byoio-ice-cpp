@@ -154,12 +154,10 @@ inline result<void, Error> TurnServerAgent<CP>::handle_allocate(const TurnMessag
     }
     if ((token && (even || raf || aaf)) || (raf && aaf) || (reserve && aaf) || additional_ipv4)
         return send_error(req, src, 400, "Bad Request");
-    // Relay actions carry neither a reservation nor a second family: a token,
-    // an EVEN-PORT with the R bit (RFC 8656 §7.2, step 8, which asks for a
-    // reserved pair and a token back) and a dual allocation are refused. An
+    // Relay actions carry neither a reservation nor a second family: a token
+    // and a dual allocation are refused (RFC 8656 §7.2, steps 5 and 9). An
     // even port alone is the adapter's to bind.
-    if (token || (even && reserve) || aaf)
-        return send_error(req, src, 508, "Insufficient Capacity");
+    if (token || aaf) return send_error(req, src, 508, "Insufficient Capacity");
     // 440 Address Family Not Supported.
     std::uint8_t family = kFamilyIpv4;
     for (const auto& a : req.attrs) {
@@ -172,6 +170,11 @@ inline result<void, Error> TurnServerAgent<CP>::handle_allocate(const TurnMessag
     if (!supports_family(family)) {
         return send_error(req, src, kErrAddressFamilyNotSupported, "Address Family Not Supported");
     }
+    // An EVEN-PORT with the R bit asks for a reserved pair of ports and a
+    // token back, which a relay action cannot carry. It is step 8's refusal,
+    // after step 7's: a family the server has not is answered 440, whatever
+    // the EVEN-PORT says.
+    if (even && reserve) return send_error(req, src, 508, "Insufficient Capacity");
     // 486 Allocation Quota Reached. RFC 8656 §7.2 step 10: the server
     // "SHOULD define it based on the username used to authenticate the
     // request and not on the client's transport address" -- one heavy

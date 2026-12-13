@@ -186,9 +186,9 @@ would never re-select).
 With several pairs in a component, §8.2 has the Controlling agent send an
 updated candidate list, since two agents may select different pairs. Both
 sides select by one rule here, read the same from either end: the pair
-whose two addresses share the longest prefix (RFC 6724's last rule, Rule 8
-of its Section 5 and Rule 9 of its Section 6, counted over the whole
-address and within one address family), then the pair of the higher
+whose two addresses share the longest prefix (RFC 6724's longest matching
+prefix, Rule 8 of its Section 5 and Rule 9 of its Section 6, counted over the
+whole address and within one address family), then the pair of the higher
 priority, then the pair whose two addresses, sorted, are the smaller. The
 Controlling side selects at `Start()`: its `Nominated` events name its
 selected candidates, which is the list, and it reports `Completed` there,

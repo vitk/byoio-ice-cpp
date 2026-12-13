@@ -120,12 +120,13 @@ Candidate on6(std::uint8_t last, std::uint16_t port) {
 
 }  // namespace
 
-// RFC 8445 §8.2 has a lite agent with more than one pair for a component
-// follow the procedures of RFC 6724, whose last rule is the longest matching
-// prefix (Rule 8 of Section 5 and Rule 9 of Section 6). Of two interfaces on
+// RFC 8445 §8.2 recommends a lite agent with more than one pair for a
+// component the procedures of RFC 6724, whose longest matching prefix is
+// its Rule 8 of Section 5 and Rule 9 of Section 6. Of two interfaces on
 // each side, the pair on one subnet is selected, although another pair has
 // the higher priority. The Nominated event names the local candidate, which
-// is the updated candidate list the application sends the peer (§6.2).
+// is the updated candidate list the application sends the peer (RFC 8445
+// §6.2).
 TEST_CASE(
     "both-lite, several pairs: the Controlling side selects the pair with the longest shared "
     "prefix") {

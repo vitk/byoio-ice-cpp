@@ -175,9 +175,9 @@ people reading the history -- not a compatibility promise.
   one of them go; the fixtures can.
 - **Both agents lite and several pairs in a component complete (RFC 8445
   §8.2).** A lite agent with more than one pair for a component selects by
-  the longest shared prefix of the pair's two addresses -- the rule RFC 6724
-  ends by, counted over the whole address and within one address family --
-  then by the pair priority, then by the two addresses sorted: each term
+  the longest shared prefix of the pair's two addresses -- RFC 6724's longest
+  matching prefix, counted over the whole address and within one address
+  family -- then by the pair priority, then by the two addresses sorted: each
   reads the same from either end, so the Controlled side selects the mirror
   of the Controlling side's pair. The Controlling side selects at `Start()`,
   as before, and its `Nominated` events name the candidates of the updated
@@ -205,7 +205,8 @@ people reading the history -- not a compatibility promise.
   library: `examples/turn_echo.cpp` and `tests/interop_auth/auth_server.cpp`
   bind at most 64 times, past the longest run of odd ports seen in 20,000
   binds on one host, which was 12. `tests/turn_server_even_port_tests.cpp`
-  has ten cases. One subcase of `turn_server_validation_tests.cpp` is a
+  has eleven cases, the last added by the entry under Fixed on the R bit and
+  an address family. One subcase of `turn_server_validation_tests.cpp` is a
   behaviour change and says so there: it sent EVEN-PORT with R = 0 and
   expected 508; it sends the R bit now and expects the same. coturn's own
   client is granted an allocation by this server for the first time and goes
@@ -221,6 +222,15 @@ people reading the history -- not a compatibility promise.
   by the case or the scenario named for them. Two of them are noticed by the
   driver only when the system hands an odd port, which is not under a test's
   control; `tests/README.md` says the odds.
+
+### Changed (breaking while 0.x)
+
+- **`IceAgentCmd::Kind` has a new enumerator, `PeerUpdatedCandidates`.** A
+  switch over the kind that names every enumerator and has no `default` is
+  warned of by `-Wswitch` and does not build with `-Werror`: the new one is
+  to be added. Nothing public was removed or changed: by the declaration
+  delta since 0.20.0 (`tools/api_delta.py v0.20.0`), five declarations are
+  new and the one that changed is private.
 
 ### Changed
 
@@ -300,6 +310,31 @@ people reading the history -- not a compatibility promise.
   default member initializer: the `kind`, the address and the payload of the
   commands, and the fields of the events, datagrams and attributes, which the
   library writes and a consumer reads. They stay as they are.
+- **An Allocate that asks for a reserved even port and an address family the
+  server has not is answered 440 (a behaviour change).** It was answered 508:
+  the R bit's refusal came before the family check. RFC 8656 §7.2 numbers its
+  checks, and step 7's 440 (Address Family Not Supported) comes before step
+  8, where an EVEN-PORT with the R bit is refused 508 by a server that cannot
+  reserve a pair of ports. The family is answered first now, as it was
+  without the R bit; with a family the server has, the R bit is refused 508
+  as before. A case in `tests/turn_server_even_port_tests.cpp` holds both
+  answers; no test had pinned the old one.
+- **The two scenarios that wait for coturn's client to ask for an even port
+  end red for no reason about as often as their comment says.** S6 and S7 of
+  `tests/run_coturn_auth.py` repeat the client until five of its Allocates
+  asked for an even port, and stop at the first of four caps: that count, 32
+  allocates, 11 runs and 20 seconds. The comment gave the odds of the
+  allocates alone -- one time in 103,621 that a fair coin asks four times or
+  fewer in 32. But a run of the client makes three Allocates and a whole
+  session of it lasts 5.4 to 6.3 s, so four whole sessions in a row passed
+  20 s with twelve Allocates made, and by the coin that is a red run about
+  one time in five. In a simulation of the caps on those timings one scenario
+  in about 4,000 ended red for no reason. The comment says so now, and the
+  cap is 40 s, which it takes seven or eight whole sessions in a row to reach
+  with fewer than 32 Allocates made -- by the same simulation, with the coin
+  less than one time in a hundred million, so the seconds add nothing to the
+  allocates' own odds. CTest's limit for the test goes from 120 to 180 s for
+  the longer worst case.
 
 ## [0.20.0] — 2026-12-10
 

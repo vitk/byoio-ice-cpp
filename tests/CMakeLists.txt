@@ -258,6 +258,6 @@ if(BYOIO_BUILD_ASIO_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/run_coturn_auth.py
             $<TARGET_FILE:byoio_interop_auth_client> $<TARGET_FILE:byoio_interop_auth_server>)
         set_tests_properties(byoio_coturn_auth_interop PROPERTIES
-            SKIP_RETURN_CODE 77 TIMEOUT 120)
+            SKIP_RETURN_CODE 77 TIMEOUT 180)
     endif()
 endif()

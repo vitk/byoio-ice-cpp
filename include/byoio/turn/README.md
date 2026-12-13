@@ -200,7 +200,9 @@ and the request is answered 508, as a failed bind is.
 Reservation tokens, EVEN-PORT with the R bit (a reserved pair of ports) and
 dual-family allocation remain unsupported by the relay-action interface.
 Invalid attribute combinations return 400; otherwise requests for these
-resources return 508 instead of silently ignoring their requirements. Other
+resources return 508 instead of silently ignoring their requirements -- after
+the address family's own answer, so a family the server has not is 440
+whatever else is asked for (RFC 8656 §7.2, steps 7 and 8). Other
 malformed attribute decoding remains subject to the existing discard behavior;
 the explicit malformed-transport 400 path requires valid framing and decodable
 remaining attributes. `TurnClient` sends no EVEN-PORT.
