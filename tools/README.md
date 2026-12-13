@@ -369,9 +369,28 @@ A rejected fixture's first line gives text the compiler prints, and the two
 compilers do not print the same text for a refused call: GCC answers a call
 with an argument of the wrong type by the invalid initialization, and Clang by
 the absence of a matching function. Twelve are static assertions, which
-both print alike. The two others name the flag each compiler prints when a
-braced initializer leaves out a field with no default,
-`missing-field-initializers`.
+both print alike. The two others name the end of the flag for a braced
+initializer that leaves out a field with no default, `field-initializers`,
+because its front differs: GCC and Clang 18 print
+`missing-field-initializers`, and Clang 19 and later -- 21 is what CI's
+runner has -- `missing-designated-field-initializers`.
+
+The reason is looked for as a plain part of what the compiler printed, so it
+has to be something every compiler of the job prints. Those two said one
+name, and the job failed on the runner at its first run (2026-12-13) while it
+passed on the host's g++ 13 and Clang 18. So a new reason is read on the
+runner's compilers before the push, in a throwaway container of the runner's
+system, where the packages stay:
+
+```sh
+docker run --rm -v "$PWD:/src:ro" -w /src \
+    -e DEBIAN_FRONTEND=noninteractive \
+    -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+    ubuntu:26.04 bash -c 'apt-get update -qq &&
+                           apt-get install -y -qq libssl-dev clang python3 git >/dev/null &&
+                           python3 tools/check_api_use.py check --min 5 --min-rejected 14 &&
+                           python3 tools/check_api_use.py check --cxx clang++ --min 5 --min-rejected 14'
+```
 
 What the first fixtures found, in the tree they were written against:
 
