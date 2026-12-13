@@ -148,7 +148,7 @@ people reading the history -- not a compatibility promise.
   in a command beside the field that says what it is; a type of the
   consumer's own for each of the nine concepts and for the one
   requires-clause, and a credential policy on each hook; every C++ code block
-  of the tree's Markdown, ten, copied line for line and held to the file, so
+  of the tree's Markdown, eleven, copied line for line and held to the file, so
   a snippet that changes is compiled again; and fourteen writings the headers
   refuse, which must fail with the compiler saying what each says it will.
   `coverage` reads the headers as `api_delta.py` does and requires the
@@ -172,6 +172,26 @@ people reading the history -- not a compatibility promise.
   `ice/mdns.hpp`, `stun/client.hpp`'s of `stun/txn_id.hpp` and
   `stun/auth.hpp`'s of `stun/integrity.hpp` -- so the header check cannot see
   one of them go; the fixtures can.
+- **Both agents lite and several pairs in a component complete (RFC 8445
+  §8.2).** A lite agent with more than one pair for a component selects by
+  the longest shared prefix of the pair's two addresses -- the rule RFC 6724
+  ends by, counted over the whole address and within one address family --
+  then by the pair priority, then by the two addresses sorted: each term
+  reads the same from either end, so the Controlled side selects the mirror
+  of the Controlling side's pair. The Controlling side selects at `Start()`,
+  as before, and its `Nominated` events name the candidates of the updated
+  candidate list. The Controlled side, which stayed `Running` for good, now
+  completes on that list: a new command, `peer_updated_candidates()`, takes
+  it, replaces the remote candidates, forms the pairs again and concludes.
+  The list travels by the application's signaling, and the Controlling side
+  reports `Completed` before it has gone out, so delivering it is then the
+  application's to do. A list that leaves a component without a pair ends in
+  `Failed`. Outside a Controlled both-lite session that has started and not
+  concluded the command is refused and nothing changes: before `Start()`, on
+  a Controlling agent, on an agent that is not both-lite, with trickle set,
+  after ICE has concluded, or once an incoming check has nominated a pair.
+  RFC 6724 is in `tools/rfcs/manifest.json`, and the conformance row that
+  called this partial is covered, with what remains said there.
 
 ### Changed
 
@@ -199,6 +219,14 @@ people reading the history -- not a compatibility promise.
   minutes of margin is less than a slow runner and the package install
   helper's retries together, and a job that ends at its limit is red with
   nothing wrong in the tree.
+- **A Controlling lite agent with several pairs can select another pair
+  than it did (a behaviour change).** The selection was the pair of the
+  highest priority, the first in the checklist among equals. That order is
+  the sort's -- with twenty pairs of one priority it is not the order the
+  pairs were formed in -- and need not be the same under another standard
+  library. It is now the longest shared prefix first, then the priority,
+  then the two addresses sorted: a defined order, and the same on both
+  agents. A component with one pair selects as before.
 
 ### Fixed
 

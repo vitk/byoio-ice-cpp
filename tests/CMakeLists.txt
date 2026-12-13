@@ -118,10 +118,11 @@ byoio_coverage_track(byoio_ice_relay_bridge_tests)
 add_test(NAME byoio_ice_relay_bridge_tests COMMAND byoio_ice_relay_bridge_tests)
 
 # Several translation units in the original case order (see
-# byoio_turn_client_tests above); fixtures in ice_agent_support.hpp.
+# byoio_turn_client_tests above); fixtures in ice_agent_support.hpp. The
+# last is both-lite with several pairs (RFC 8445 §8.2).
 add_executable(byoio_ice_agent_tests
     ice_agent_tests.cpp ice_agent_check_tests.cpp ice_agent_nomination_tests.cpp
-    ice_agent_lite_tests.cpp)
+    ice_agent_lite_tests.cpp ice_agent_both_lite_tests.cpp)
 target_link_libraries(byoio_ice_agent_tests PRIVATE byoio::ice byoio::crypto::openssl byoio_doctest)
 target_compile_features(byoio_ice_agent_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_ice_agent_tests COMMAND byoio_ice_agent_tests)

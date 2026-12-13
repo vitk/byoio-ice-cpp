@@ -1,5 +1,6 @@
 [
   { "number": 8445, "note": "ICE core spec (candidates, checklists, connectivity checks) -- primary spec for include/byoio/ice" },
+  { "number": 6724, "note": "Default Address Selection for IPv6: RFC 8445 Section 8.2 has a lite agent with several pairs for a component follow its procedures; include/byoio/ice/detail/agent_lifecycle.hpp cites its common prefix length (Section 2.2) and its longest-matching-prefix rules (Rule 8 of Section 5, Rule 9 and Rule 10 of Section 6)" },
   { "number": 8489, "note": "STUN (obsoletes 5389) -- primary spec for include/byoio/stun" },
   { "number": 8656, "note": "TURN (obsoletes 5766) -- primary spec for include/byoio/turn" },
   { "number": 8838, "note": "Trickle ICE" },

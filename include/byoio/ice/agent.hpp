@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -91,15 +92,17 @@ struct IceAgentConfig {
     // RFC 8445 §6.2 (both-lite): the application's assertion that the peer
     // is also a lite implementation, to be set on BOTH peers. With lite +
     // peer_is_lite, each side selects from the candidate exchange at
-    // Start() and concludes with no STUN exchanged (both roles when every
-    // component has one pair; only the Controlling side for multiple
-    // pairs, per the documented §8.2 limitation); an explicitly configured
-    // role is preserved. `lite` alone always means Controlled — the
-    // standard lite-server-versus-full-peer
-    // setup (the v0.6.0 reading, where lite + role=Controlling implied
-    // both-lite, broke that default: the default role is Controlling, so a
-    // bare cfg.lite = true self-concluded with no STUN and could starve
-    // the full peer's nomination).
+    // Start() and concludes with no STUN exchanged: both roles when every
+    // component has one pair, the Controlling side always, by the rule
+    // RFC 8445 §8.2 points at (see lite_pair_outranks()). A Controlled side
+    // with several pairs in a component waits for the Controlling side's
+    // updated candidate list, peer_updated_candidates(), which the
+    // application relays. An explicitly configured role is preserved.
+    // `lite` alone always means Controlled — the standard
+    // lite-server-versus-full-peer setup (the v0.6.0 reading, where lite +
+    // role=Controlling implied both-lite, broke that default: the default
+    // role is Controlling, so a bare cfg.lite = true self-concluded with no
+    // STUN and could starve the full peer's nomination).
     bool peer_is_lite = false;
     // RFC 7675: send periodic consent-freshness checks on each component's
     // nominated pair once ICE concludes. Ignored when `lite` is set (a
@@ -136,7 +139,10 @@ struct IceAgentConfig {
 // AddLocalCandidate/AddRemoteCandidate commands keep pairing incrementally,
 // and LocalCandidatesDone/RemoteCandidatesDone signal each side's candidate
 // generation is complete (RFC 8838 §13/§14). Restart (RFC 8445 §9) resets
-// the session under fresh credentials; see restart_ice().
+// the session under fresh credentials; see restart_ice(). When both agents
+// are lite and a component has several pairs, the Controlled side selects on
+// the Controlling side's updated candidate list (RFC 8445 §8.2); see
+// peer_updated_candidates().
 struct IceAgentCmd {
     enum class Kind {
         AddLocalCandidate,
@@ -145,10 +151,12 @@ struct IceAgentCmd {
         LocalCandidatesDone,
         RemoteCandidatesDone,
         Restart,
+        PeerUpdatedCandidates,
     } kind;
     Candidate candidate{};
-    IceCredentials new_local{};   // Restart only
-    IceCredentials new_remote{};  // Restart only
+    IceCredentials new_local{};           // Restart only
+    IceCredentials new_remote{};          // Restart only
+    std::vector<Candidate> candidates{};  // PeerUpdatedCandidates only
 };
 [[nodiscard]] inline IceAgentCmd add_local_candidate(Candidate c) {
     return {IceAgentCmd::Kind::AddLocalCandidate, std::move(c)};
@@ -180,6 +188,28 @@ struct IceAgentCmd {
     cmd.kind = IceAgentCmd::Kind::Restart;
     cmd.new_local = std::move(new_local);
     cmd.new_remote = std::move(new_remote);
+    return cmd;
+}
+
+// RFC 8445 §8.2, both agents lite and several pairs in a component: the
+// Controlling peer's updated candidate list, relayed by the application from
+// the signaling channel. Start() leaves the Controlled side Running until the
+// list arrives. It replaces the remote candidates the peer gave before, the
+// pairs are formed again, each component selects by the rule the Controlling
+// side selected by, and a Nominated event names each pair before Completed. A
+// component the list leaves without a pair ends the session: Nominated for
+// the others, then Failed.
+//
+// The list holds the candidates of the pairs the Controlling side selected,
+// the ones its Nominated events name. Refused, and nothing changed: before
+// Start(), on a Controlling agent (it selected at Start(), and its
+// application sends the list), on an agent that is not both-lite or that has
+// trickle set, after ICE has concluded (a second list is that), and once an
+// incoming check has nominated a pair, which no lite agent sends.
+[[nodiscard]] inline IceAgentCmd peer_updated_candidates(std::vector<Candidate> candidates) {
+    IceAgentCmd cmd;
+    cmd.kind = IceAgentCmd::Kind::PeerUpdatedCandidates;
+    cmd.candidates = std::move(candidates);
     return cmd;
 }
 
@@ -333,6 +363,8 @@ public:
                 return {};
             case IceAgentCmd::Kind::Restart:
                 return restart(std::move(cmd.new_local), std::move(cmd.new_remote));
+            case IceAgentCmd::Kind::PeerUpdatedCandidates:
+                return peer_updated_candidates(std::move(cmd.candidates));
         }
         return {};
     }
@@ -434,8 +466,9 @@ public:
                 // the full-agent algorithm wearing a lite badge). A lite
                 // Controlling agent concluded at Start (§6.2); a lite
                 // Controlled agent concludes per §7.3.2 on an accepted
-                // USE-CANDIDATE. Inbound checks are still answered -- a
-                // response is not a generated check.
+                // USE-CANDIDATE, or per §8.2 on the Controlling peer's
+                // updated candidate list. Inbound checks are still answered
+                // -- a response is not a generated check.
                 if (!cfg_.lite) {
                     auto idx = checklist_.next_check();
                     if (idx) begin_check(*idx, /*use_candidate=*/false);
@@ -650,6 +683,29 @@ private:
     void on_nominated(std::uint16_t component, std::size_t idx, bool emit_event = true);
 
     void maybe_conclude();
+
+    // ---- Both agents lite: the selection (RFC 8445 §6.2, §8.2) ----
+
+    // RFC 6724 Section 2.2's common prefix length of two addresses, as far
+    // as an agent without a routing table can count it.
+    [[nodiscard]] static unsigned common_prefix_bits(const TransportAddress& a,
+                                                     const TransportAddress& b) noexcept;
+
+    // Whether `a` is the pair to select before `b`: the longest matching
+    // prefix (RFC 6724), then the pair priority, then the two addresses
+    // sorted -- each term the same read from either end.
+    [[nodiscard]] static bool lite_pair_outranks(const CandidatePair& a,
+                                                 const CandidatePair& b) noexcept;
+
+    // The pair a component selects, or none when it has none.
+    [[nodiscard]] std::optional<std::size_t> select_lite_pair(std::uint16_t component) const;
+
+    // Selects for every configured component and reports each pair.
+    void select_lite_pairs();
+
+    // The Controlled side's half of RFC 8445 §8.2's updated candidate
+    // exchange; see peer_updated_candidates().
+    result<void, Error> peer_updated_candidates(std::vector<Candidate> updated);
 
     // ---- Consent freshness (RFC 7675) ----
 

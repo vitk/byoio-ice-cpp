@@ -164,7 +164,7 @@ the application can hand over whatever signaling delivers without having to
 filter. Peer-reflexive candidates learned from connectivity checks do not
 arrive this way and are unaffected. `restart_ice()` reopens both sides.
 
-### ICE-lite (RFC 8445 §2.5/§6.2/§7.3.2)
+### ICE-lite (RFC 8445 §2.5/§6.2/§7.3.2/§8.2)
 
 When `lite = true`, the agent is forced to the `Controlled` role (a lite
 agent controls only when the peer is also lite) and generates no
@@ -174,16 +174,44 @@ generated check), and an accepted USE-CANDIDATE constructs the valid,
 nominated pair directly and concludes ICE (§7.3.2).
 `add_local_candidate()` rejects any candidate that isn't `Host` (a lite
 agent MUST NOT gather srflx/relay candidates). The both-agents-lite case
-(§6.2: no checks at all, the controlling side picks the highest-priority
-pair) is an explicit opt-in: set `peer_is_lite = true` alongside `lite` --
-on BOTH peers, since each side independently needs to know the other is
+(§6.2: no checks at all, each side selecting a pair from the candidate
+exchange) is an explicit opt-in: set `peer_is_lite = true` alongside `lite`
+-- on BOTH peers, since each side independently needs to know the other is
 lite. With one pair per component both roles complete at `Start()` (the
 selection is identical either way; nothing to reconcile -- §8.2's exchange
 applies to the multiple-pair case). The combination with trickle is
 rejected at `Start()` (candidates arriving after the one-shot selection
-would never re-select). Multi-pair completion is partial: only the
-Controlling side self-selects -- §8.2's updated candidate exchange to the
-Controlled side is not implemented.
+would never re-select).
+
+With several pairs in a component, §8.2 has the Controlling agent send an
+updated candidate list, since two agents may select different pairs. Both
+sides select by one rule here, read the same from either end: the pair
+whose two addresses share the longest prefix (RFC 6724's last rule, Rule 8
+of its Section 5 and Rule 9 of its Section 6, counted over the whole
+address and within one address family), then the pair of the higher
+priority, then the pair whose two addresses, sorted, are the smaller. The
+Controlling side selects at `Start()`: its `Nominated` events name its
+selected candidates, which is the list, and it reports `Completed` there,
+before the list has gone out -- delivering it is the application's to do,
+over the signaling channel that carried the candidates. The Controlled
+side selects nothing at `Start()` and stays `Running`, with no event and no
+wake-up, until the list arrives in `peer_updated_candidates()`: the remote
+candidates are replaced by it, the pairs are formed again, each component
+selects the mirror of the Controlling side's pair, and ICE completes. A
+component the list leaves without a pair ends the session with `Failed`.
+The command is refused, and nothing changes, outside such a session:
+before `Start()`, on a Controlling agent, on an agent that is not
+both-lite, after ICE has concluded (a second list is that), and once an
+incoming check has nominated a pair, which no lite agent sends.
+
+```cpp
+// The Controlled side, both agents lite, several pairs in a component:
+// Start() left it Running. The Controlling peer's updated candidate list
+// has arrived on the signaling channel; here it names one candidate.
+bob.handle_write(peer_updated_candidates({selected_of_the_peer}));
+// A Nominated event names the mirrored pair for each component, then
+// Completed.
+```
 
 ### Consent freshness (RFC 7675)
 

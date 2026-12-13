@@ -278,4 +278,21 @@ void stun_readme_command(const byoio::core::TransportAddress& server_address) {
     keep(&command);
 }
 
+// The ICE README gives the Controlled side of a both-lite session the
+// Controlling peer's updated candidate list, without the namespace's name.
+void ice_readme_updated_list(byoio::ice::IceAgent<>& bob,
+                             const byoio::ice::Candidate& selected_of_the_peer) {
+    using byoio::ice::peer_updated_candidates;
+    // clang-format off
+    // doc: include/byoio/ice/README.md block 1
+    // The Controlled side, both agents lite, several pairs in a component:
+    // Start() left it Running. The Controlling peer's updated candidate list
+    // has arrived on the signaling channel; here it names one candidate.
+    bob.handle_write(peer_updated_candidates({selected_of_the_peer}));
+    // A Nominated event names the mirrored pair for each component, then
+    // Completed.
+    // end doc
+    // clang-format on
+}
+
 }  // namespace byoio_fixtures::documented_usage

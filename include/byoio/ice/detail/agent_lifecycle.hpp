@@ -164,6 +164,164 @@ inline std::uint32_t IceAgent<CP>::check_priority(const Candidate& c) {
     return (c.priority & 0x00ffffffu) | (type_preference(CandidateType::PeerReflexive) << 24);
 }
 
+// ---- Both agents lite: the selection (RFC 8445 §6.2, §8.2) ----
+
+// RFC 6724 Section 2.2 defines the common prefix length of two addresses as
+// "the length of the longest prefix (looking at the most significant, or
+// leftmost, bits) that the two addresses have in common", and counts it up to
+// the length of the source address's prefix. A candidate says no prefix
+// length, so the count here runs to the end of the addresses; and it is 0 for
+// two addresses of different families, since Rule 9 of Section 6 compares
+// within one family alone.
+template <class CP>
+inline unsigned IceAgent<CP>::common_prefix_bits(const TransportAddress& a,
+                                                 const TransportAddress& b) noexcept {
+    static_assert(std::countl_zero(std::uint8_t{2}) == 6);
+    const auto count = [](const auto& x, const auto& y) noexcept {
+        unsigned bits = 0;
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            const auto diff = static_cast<std::uint8_t>(x[i] ^ y[i]);
+            if (diff != 0) return bits + static_cast<unsigned>(std::countl_zero(diff));
+            bits += 8;
+        }
+        return bits;
+    };
+    if (a.family != b.family) return 0;
+    const auto* x = std::get_if<core::Ipv4>(&a.ip);
+    const auto* y = std::get_if<core::Ipv4>(&b.ip);
+    if (a.family == core::Family::IPv4 && x != nullptr && y != nullptr) {
+        return count(x->octets, y->octets);
+    }
+    const auto* x6 = std::get_if<core::Ipv6>(&a.ip);
+    const auto* y6 = std::get_if<core::Ipv6>(&b.ip);
+    if (x6 != nullptr && y6 != nullptr) return count(x6->octets, y6->octets);
+    return 0;
+}
+
+// Whether `a` is the pair to select before `b` when both agents are lite.
+// RFC 8445 Section 8.2 has a lite agent with more than one pair for a
+// component follow the procedures of RFC 6724, which is where the first term
+// is from: Rule 8 of its Section 5 and Rule 9 of its Section 6, "Use longest
+// matching prefix." An address shares every bit with itself, the largest
+// value this rule gives: the case Rule 1 of Section 5, "Prefer same
+// address.", makes a rule of its own.
+//
+// The rules of RFC 6724 before those need a policy table and a routing
+// table, which an agent here has not, and Rule 10, "Otherwise, leave the
+// order unchanged.", is not followed on purpose: the two agents hold their
+// candidate lists in different orders, and would each select another pair. A
+// tie in the prefix goes to the pair of the higher priority, which is the
+// same on both sides (§6.1.2.3), and then to the pair whose two addresses,
+// sorted, are the smaller: read the same from either end. That is what lets
+// the Controlled side select the pair the Controlling side did.
+//
+// Nothing here may throw, and the comparison operators of TransportAddress
+// are not all declared so: the last term orders the two addresses of a pair
+// by the one that is, and copies none.
+template <class CP>
+inline bool IceAgent<CP>::lite_pair_outranks(const CandidatePair& a,
+                                             const CandidatePair& b) noexcept {
+    if (a.local.base.family == b.local.base.family) {
+        const unsigned mine = common_prefix_bits(a.local.base, a.remote.address);
+        const unsigned theirs = common_prefix_bits(b.local.base, b.remote.address);
+        if (mine != theirs) return mine > theirs;
+    }
+    if (a.priority != b.priority) return a.priority > b.priority;
+    const TransportAddress* low_a = &a.local.base;
+    const TransportAddress* high_a = &a.remote.address;
+    if (*high_a < *low_a) std::swap(low_a, high_a);
+    const TransportAddress* low_b = &b.local.base;
+    const TransportAddress* high_b = &b.remote.address;
+    if (*high_b < *low_b) std::swap(low_b, high_b);
+    if (*low_a < *low_b) return true;
+    if (*low_b < *low_a) return false;
+    return *high_a < *high_b;
+}
+
+// The pair a component selects when both agents are lite: the first of its
+// pairs by lite_pair_outranks(), or none.
+template <class CP>
+inline std::optional<std::size_t> IceAgent<CP>::select_lite_pair(std::uint16_t component) const {
+    std::optional<std::size_t> best;
+    for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
+        if (checklist_.pair(i).local.component != component) continue;
+        if (!best || lite_pair_outranks(checklist_.pair(i), checklist_.pair(*best))) best = i;
+    }
+    return best;
+}
+
+// RFC 8445 §8.2 adds the selected pair to the valid list; with no check to
+// run on it, its state is Succeeded at once. A component with no pair is
+// left as it is, for maybe_conclude() to judge.
+template <class CP>
+inline void IceAgent<CP>::select_lite_pairs() {
+    for (const auto component : cfg_.components) {
+        const auto idx = select_lite_pair(component);
+        if (!idx) continue;
+        CandidatePair& p = checklist_.pair(*idx);
+        p.state = CandidatePairState::Succeeded;
+        p.nominated = true;
+        on_nominated(component, *idx);
+    }
+}
+
+// RFC 8445 §8.2: "the controlling agent MUST send an updated candidate list
+// to reconcile different agents selecting different candidate pairs", and
+// "ICE processing is complete after and only after the updated candidate
+// exchange is complete." This is the Controlled agent's half of that
+// exchange, done by the application: the list replaces the remote candidates,
+// the pairs are formed again as Start() formed them, and each component
+// selects by the rule the Controlling side selected by. Its pair is the
+// mirror of the Controlling side's: the rule reads the same from either end,
+// and a list that holds the selected candidate leaves one remote address to
+// pair with.
+//
+// Refused before anything is touched, outside a Controlled both-lite session
+// that has started and not concluded; the comment on
+// peer_updated_candidates() names each refusal. A nomination an incoming
+// check gave ends the session's claim to the list: no lite agent sends a
+// check, so the peer is not what peer_is_lite says, and from there the
+// session is a lite one against a full peer.
+template <class CP>
+inline result<void, Error> IceAgent<CP>::peer_updated_candidates(std::vector<Candidate> updated) {
+    if (!cfg_.lite || !cfg_.peer_is_lite) {
+        return Error{ErrorCategory::Invalid, 0,
+                     "peer_updated_candidates() is for a session where both agents are lite "
+                     "(lite and peer_is_lite)"};
+    }
+    if (cfg_.trickle) {
+        return Error{ErrorCategory::Invalid, 0,
+                     "both-lite (lite + peer_is_lite) does not support trickle"};
+    }
+    if (role_ != IceRole::Controlled) {
+        return Error{ErrorCategory::Invalid, 0,
+                     "peer_updated_candidates() is for the Controlled agent: the Controlling one "
+                     "selects at Start(), and its application sends the list"};
+    }
+    if (!started_) {
+        return Error{ErrorCategory::Invalid, 0,
+                     "ICE checks have not started: Start() comes before the peer's updated "
+                     "candidate list"};
+    }
+    if (concluded_) {
+        return Error{ErrorCategory::Invalid, 0,
+                     "ICE has concluded; an updated candidate list needs a restart (RFC 8445 §9)"};
+    }
+    if (!nominated_pair_.empty()) {
+        return Error{ErrorCategory::Invalid, 0,
+                     "an incoming check has nominated a pair, so the peer is not lite; an updated "
+                     "candidate list does not apply"};
+    }
+    remote_candidates_.clear();
+    for (auto& candidate : updated) (void)admit_remote_candidate(std::move(candidate));
+    checklist_.initialize(
+        form_capped_pairs(local_candidates_, remote_candidates_, role_, cfg_.max_candidate_pairs));
+    ++checklist_generation_;
+    select_lite_pairs();
+    maybe_conclude();
+    return {};
+}
+
 // ---- Start and restart (RFC 8445 §6, §9); trickle (RFC 8838) ----
 
 template <class CP>
@@ -289,17 +447,19 @@ inline result<void, Error> IceAgent<CP>::start() {
         // on the ones in the candidate exchange ... and then updates
         // the peer with the new candidate information reflecting that
         // selection, if needed (it is never needed for an IPv4-only
-        // host)". No checks are exchanged between lite agents; each
-        // side selects from the exchange and concludes.
+        // host)". No checks are exchanged between lite agents; each side
+        // selects from the exchange.
         //
-        // Single-pair-per-component (the ordinary both-lite IPv4
-        // deployment): the selection is identical for either role --
-        // there is nothing to reconcile -- so BOTH endpoints apply it
-        // (§8.2's updated candidate exchange applies to the multiple-
-        // pair case). For multiple pairs per component only the
-        // Controlling side self-selects: the Controlled side's
-        // selection arrives via the peer's update, which this library
-        // does not yet transport (documented conformance limitation).
+        // One pair for every component (the ordinary both-lite IPv4
+        // deployment): the selection is identical for either role, so BOTH
+        // endpoints apply it and conclude here. With several pairs in a
+        // component, §8.2 has the Controlling agent update the peer with
+        // its selection. That list goes by the application's signaling: the
+        // Controlling side selects here, and its Nominated events name its
+        // selected candidates, which is the list; the Controlled side
+        // selects nothing at Start() and stays Running, with no event and no
+        // wake-up, until the application relays the list in
+        // peer_updated_candidates().
         const bool single = [this] {
             for (const auto component : cfg_.components) {
                 std::size_t count = 0;
@@ -311,20 +471,7 @@ inline result<void, Error> IceAgent<CP>::start() {
             return true;
         }();
         if (single || role_ == IceRole::Controlling) {
-            for (const auto component : cfg_.components) {
-                std::optional<std::size_t> idx;
-                for (std::size_t i = 0; i < checklist_.pairs().size(); ++i) {
-                    if (checklist_.pair(i).local.component != component) continue;
-                    if (!idx || checklist_.pair(i).priority > checklist_.pair(*idx).priority) {
-                        idx = i;
-                    }
-                }
-                if (!idx) continue;
-                CandidatePair& p = checklist_.pair(*idx);
-                p.state = CandidatePairState::Succeeded;
-                p.nominated = true;
-                on_nominated(component, *idx);
-            }
+            select_lite_pairs();
             // Conclusion deliberately does NOT run here: the flags are
             // not final yet and the unified tail conclusion (below)
             // covers this path, including its failure outcomes (a
