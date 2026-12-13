@@ -339,10 +339,14 @@ TEST_CASE("TURN Allocate rejects missing transport and conflicting optional attr
         req.attrs.push_back(
             {kAttrAdditionalAddressFamily, TurnAttrValue{AdditionalAddressFamily{kFamilyIpv6}}});
     }
-    SUBCASE("unsupported even port") {
+    // The R bit asks for a reserved pair of ports and a token back, which a
+    // relay action cannot carry: refused before the adapter is asked (RFC
+    // 8656 §7.2, step 8). An even port alone was refused here too, until the
+    // adapter was asked for one; it is turn_server_even_port_tests.cpp's now.
+    SUBCASE("a reserved even port") {
         req.attrs.push_back(
             {kAttrRequestedTransport, TurnAttrValue{RequestedTransport{kProtoUdp}}});
-        req.attrs.push_back({kAttrEvenPort, TurnAttrValue{EvenPort{false}}});
+        req.attrs.push_back({kAttrEvenPort, TurnAttrValue{EvenPort{true}}});
         expected = 508;
     }
     h.deliver(client, unwrap(byoio::turn::encode(req)));

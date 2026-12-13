@@ -33,19 +33,10 @@ inline result<void, Error> TurnServerAgent<CP>::expire_pending_allocates(TimePoi
         const TransportAddress client = it->first;
         PendingAllocate pa = std::move(it->second);
         it = pending_allocates_.erase(it);
-        in_flight_.erase({client, pa.txn_id});
-        TurnMessage resp;
-        resp.method = kMethodAllocate;
-        resp.cls = MsgClass::Error;
-        resp.txn_id = pa.txn_id;
-        resp.attrs.push_back(make_error_code(kErrInsufficientCapacity, "Insufficient Capacity"));
         // Retire every due entry in one drive: returning after the
         // first left the rest due-but-alive for a tick each, with
         // poll_timeout() reporting a past deadline the whole time.
-        if (auto r = finish_response(client, pa.txn_id, pa.had_integrity, pa.username, pa.realm,
-                                     resp, pa.request_key, pa.had_fingerprint,
-                                     byoio::stun::kPwdAlgMd5, pa.response_sha256);
-            !r) {
+        if (auto r = refuse_pending(client, pa); !r) {
             return r;
         }
     }

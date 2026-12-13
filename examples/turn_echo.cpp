@@ -84,9 +84,16 @@ private:
     byoio::crypto::OpenSSLCrypto crypto_{};
 };
 
+// How many times a relay socket is bound for an even port before the request
+// is reported as one no socket could be bound for. The port the system picks
+// is even half the time: the longest run of odd ports seen in 20,000 binds on
+// one host was 12, so 64 is past any run a test will meet.
+constexpr unsigned kEvenPortAttempts = 64;
+
 // Real relay adapter for the TurnServerAgent: owns one UDP relay socket per
-// allocation.  AllocateRelaySocket binds a real socket and reports the address
-// back; SendToPeer transmits from the relay socket; FreeRelaySocket closes it.
+// allocation.  AllocateRelaySocket binds a real socket -- on an even port when
+// the action asks for one -- and reports the address back; SendToPeer
+// transmits from the relay socket; FreeRelaySocket closes it.
 // Permissions/channels are policy-only (enforced in core), so the adapter is a
 // no-op for them.  Incoming peer datagrams on a relay socket are fed back to
 // the agent as PeerDatagram events by the server loop below
@@ -98,15 +105,29 @@ public:
     void execute(TurnServerAgent<>& agent, const ServerAction& a) {
         switch (a.kind) {
             case ServerAction::Kind::AllocateRelaySocket: {
+                // RFC 8656 §7.2: a request with EVEN-PORT and R = 0 is given an
+                // even port, so bind again while the system picks an odd one,
+                // open() closing the socket held each time. None even in
+                // kEvenPortAttempts is a failure to bind, which the agent
+                // answers 508.
                 UdpSocket sock;
-                sock.open(Family::IPv4);
-                sock.bind(TransportAddress::ipv4({127, 0, 0, 1}, 0));
-                const TransportAddress relayed = sock.local_addr();
-                relays.emplace(relayed, std::move(sock));
+                TransportAddress relayed;
+                for (unsigned attempt = 0; attempt < kEvenPortAttempts; ++attempt) {
+                    sock.open(Family::IPv4);
+                    sock.bind(TransportAddress::ipv4({127, 0, 0, 1}, 0));
+                    relayed = sock.local_addr();
+                    if (!a.even_port || relayed.port % 2 == 0) break;
+                }
+                const bool even = !a.even_port || relayed.port % 2 == 0;
                 TurnServerEvent ev{};
-                ev.kind = TurnServerEvent::Kind::RelaySocketBound;
+                if (even) {
+                    relays.emplace(relayed, std::move(sock));
+                    ev.kind = TurnServerEvent::Kind::RelaySocketBound;
+                    ev.relayed = relayed;
+                } else {
+                    ev.kind = TurnServerEvent::Kind::RelaySocketError;
+                }
                 ev.client = a.client;
-                ev.relayed = relayed;
                 ev.operation = a.operation;
                 resync_instance_clock(agent);  // relay-bound arms allocation expiry
                 (void)agent.handle_event(ev);

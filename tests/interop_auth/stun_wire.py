@@ -194,6 +194,22 @@ class Message:
         features = self.nonce_features()
         return features is not None and bool(features & PASSWORD_ALGORITHMS_BIT)
 
+    def address(self, kind):
+        """The (address, port) of a XOR-*-ADDRESS attribute of this message
+        (RFC 8489, Section 14.2), or None when it has none."""
+        value = self.value(kind)
+        return None if value is None else xored_address(value)
+
+    def channel_number(self):
+        """The channel number of CHANNEL-NUMBER (RFC 8656, Section 18.1: 16
+        bits, then two that are ignored), or None when it has none."""
+        value = self.value(CHANNEL_NUMBER)
+        if value is None:
+            return None
+        if len(value) != 4:
+            raise WireError(f"CHANNEL-NUMBER is {len(value)} bytes, 4 wanted")
+        return struct.unpack_from(">H", value)[0]
+
     def __str__(self):
         parts = []
         for a in self.attrs:
@@ -250,6 +266,19 @@ def nonce_features(nonce):
     except binascii.Error:
         return None
     return None if len(features) != 3 else int.from_bytes(features, "big")
+
+
+def xored_address(value):
+    """An IPv4 XOR-MAPPED-ADDRESS, XOR-PEER-ADDRESS or XOR-RELAYED-ADDRESS
+    value (RFC 8489, Section 14.2) as (address, port): the port with the
+    magic cookie's first 16 bits XORed back, the address with the cookie.
+    WireError for any other shape, so that an address of another family is
+    never read as one of this: the value is 8 bytes, its family byte 0x01."""
+    if len(value) == 8 and value[1] == 0x01:
+        port = struct.unpack_from(">H", value, 2)[0] ^ (MAGIC >> 16)
+        address = struct.unpack_from(">I", value, 4)[0] ^ MAGIC
+        return ".".join(str((address >> shift) & 0xFF) for shift in (24, 16, 8, 0)), port
+    raise WireError(f"not an IPv4 XOR address: {value.hex()}")
 
 
 def read(datagram):
@@ -356,6 +385,34 @@ OUR_CHALLENGE = bytes.fromhex(
     "42784a756f4b487467556a35525049486c7a56675242497857304a7170653872"
     "4679684b49626b70585f36426e56744d39384100800200080002000000010000"
 )
+# Three datagrams captured on 2026-12-13: coturn 4.6.1's turnutils_uclient
+# asking, with -c, for an even relayed port alone; this library's server's
+# success to it; and a ChannelBind of the same run.
+OUR_EVEN_ALLOCATE = bytes.fromhex(
+    "000300cc2112a442645bba3f39100622c22eca310019000411000000000d"
+    "000400000309001800010000000000060005616c69636500000000150073"
+    "6f624d61744a6f7332674141414141414141414141764945426677414141"
+    "514141414141414141414141414141414f43794167414341414558686547"
+    "5a4e4e4352322d39564f50477a566153387174456a4e7a716242302d3879"
+    "64326b496e4a6c4d437335654a7446414241776b61784c4e77000014000b"
+    "6578616d706c652e6f72670000080014dcdb05504b8be1f00a06df339b49"
+    "96d3775afcdd802800040dcc0c8f"
+)
+OUR_EVEN_SUCCESS = bytes.fromhex(
+    "010300402112a442645bba3f39100622c22eca31001600080001fdd45e12"
+    "a443002000080001c1a05e12a443000d000400000309000800145923c8b0"
+    "b7de61e3d40f500700a920061a6e926b80280004b44c6fc2"
+)
+COTURN_CHANNEL_BIND = bytes.fromhex(
+    "000900c82112a442eaaa05b90739771ef2edadc9000c00046fc400000012"
+    "00080001b4715e12a44300060005616c696365000000001500736f624d61"
+    "744a6f733267414141414141414141414176494542667741414151414141"
+    "4141414141414141414141414c707341674143414145306a563752723357"
+    "385a6f63552d35374d66456746335a386c4661514f7971746b764547765f"
+    "744c6543666b486b6237324f6e73312d336e614d77000014000b6578616d"
+    "706c652e6f726700000800142dc48cf925411aefd83368edaf16a327116d"
+    "21538028000471d9bb72"
+)
 
 
 def _pack(type_, attrs, cookie=MAGIC):
@@ -374,14 +431,19 @@ def _error(code, reason):
     return struct.pack(">BBBB", 0, 0, code // 100, code % 100) + reason
 
 
-def _refused(datagram, words):
-    """read() must raise WireError, and say `words`."""
+def _refused_by(function, argument, words):
+    """function(argument) must raise WireError, and say `words`."""
     try:
-        read(datagram)
+        function(argument)
     except WireError as error:
         assert words in str(error), f"{words!r} is not in {str(error)!r}"
         return
-    raise AssertionError(f"read accepted what it must refuse: {datagram.hex()}")
+    raise AssertionError(f"{function.__name__} accepted what it must refuse: {argument!r}")
+
+
+def _refused(datagram, words):
+    """read() must raise WireError, and say `words`."""
+    return _refused_by(read, datagram, words)
 
 
 def check():
@@ -416,6 +478,8 @@ def check():
          "5769 2.2: the attributes in order")
     that(success.text(SOFTWARE) == "test vector", "5769 2.2: SOFTWARE")
     that(success.value(XOR_MAPPED_ADDRESS) == bytes.fromhex("0001a147e112a643"), "5769 2.2: XOR-MAPPED-ADDRESS")
+    that(success.address(XOR_MAPPED_ADDRESS) == ("192.0.2.1", 32853), "5769 2.2: the mapped address, 192.0.2.1 port 32853")
+    that(success.address(XOR_RELAYED_ADDRESS) is None, "14.2: no XOR-RELAYED-ADDRESS in a Binding success")
 
     # RFC 5769, Section 2.4: long-term credentials under MD5.
     long_term = read(RFC5769_2_4)
@@ -464,6 +528,31 @@ def check():
     that(coturn.value(SOFTWARE).startswith(b"Coturn-"), "18.3: SOFTWARE in coturn's challenge")
     that(coturn.nonce_features() is None and coturn.password_algorithms() is None,
          "a captured challenge of coturn: no cookie and no list")
+
+    # RFC 8656, Section 7.2: a request with EVEN-PORT and R clear is given a
+    # relayed address on an even port; a RESERVATION-TOKEN comes only with a
+    # reservation. Captured: coturn's client with -c asking for one, and this
+    # library's server's success to it.
+    even = read(OUR_EVEN_ALLOCATE)
+    that((even.class_name, even.method_name) == ("request", "Allocate") and even.value(EVEN_PORT) == b"\x00",
+         "8656 18.7: EVEN-PORT with R clear, in an Allocate of coturn's client")
+    granted = read(OUR_EVEN_SUCCESS)
+    that((granted.class_name, granted.method_name, granted.txn == even.txn) == ("success", "Allocate", True),
+         "a captured success of this library's server: an Allocate, answering that request")
+    that(granted.address(XOR_RELAYED_ADDRESS) == ("127.0.0.1", 56518), "7.2: the relayed address, on an even port")
+    that(granted.address(XOR_MAPPED_ADDRESS) == ("127.0.0.1", 57522), "a captured success of this library's server: the client's address")
+    that([a.kind for a in granted.attrs] == [XOR_RELAYED_ADDRESS, XOR_MAPPED_ADDRESS, LIFETIME, MESSAGE_INTEGRITY, FINGERPRINT]
+         and granted.value(LIFETIME) == even.value(LIFETIME),
+         "7.2: the relayed address, the lifetime and the client's address in the success, and no token")
+
+    # RFC 8656, Section 18.1: CHANNEL-NUMBER is the number, then two bytes
+    # that are ignored. Section 18.3: XOR-PEER-ADDRESS is encoded as
+    # XOR-MAPPED-ADDRESS is.
+    bind = read(COTURN_CHANNEL_BIND)
+    that((bind.class_name, bind.method_name) == ("request", "ChannelBind") and bind.channel_number() == 0x6FC4,
+         "18.1: CHANNEL-NUMBER, in a ChannelBind of coturn's client")
+    that(bind.address(XOR_PEER_ADDRESS) == ("127.0.0.1", 38243), "18.3: XOR-PEER-ADDRESS, in that ChannelBind")
+    that(granted.channel_number() is None, "18.1: no CHANNEL-NUMBER in an Allocate success")
 
     # RFC 8656, Section 18: the TURN attribute types, in an Allocate of
     # coturn's client. Section 18.8: REQUESTED-TRANSPORT is the protocol and
@@ -524,6 +613,12 @@ def check():
              "an attribute header cut short at 20")
     _refused(_pack(type_of(BINDING, 3), [(PASSWORD_ALGORITHMS, bytes.fromhex("00010007"))]),
              "PASSWORD-ALGORITHMS: parameters longer than the attribute")
+    # An XOR address of another family, or cut short, and a CHANNEL-NUMBER
+    # that is not four bytes: read as nothing, never as an address or a number.
+    _refused_by(xored_address, bytes.fromhex("0002a147e112a643"), "not an IPv4 XOR address")
+    _refused_by(xored_address, bytes.fromhex("0001a147e112"), "not an IPv4 XOR address")
+    _refused_by(Message.channel_number, Message(0, CHANNEL_BIND, b"", [Attr(CHANNEL_NUMBER, b"\x6f\xc4")]),
+                "CHANNEL-NUMBER is 2 bytes, 4 wanted")
 
     # RFC 8656, Section 12.4: a channel number, a length and the data.
     # (Shorter than a STUN header, so the reader must not ask for 20 bytes

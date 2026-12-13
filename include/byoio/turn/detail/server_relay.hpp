@@ -38,6 +38,14 @@ inline result<void, Error> TurnServerAgent<CP>::handle_relay_bound(TransportAddr
     PendingAllocate pa = std::move(it->second);
     pending_allocates_.erase(it);
     in_flight_.erase({client, pa.txn_id});
+    // RFC 8656 §7.2: of an EVEN-PORT with R = 0 the server "allocates a
+    // relayed transport address with an even port number". A socket on an odd
+    // one, from an adapter that did not read the action's even_port, is
+    // released and the request refused as one no socket could be bound for.
+    if (pa.even_port && relayed.port % 2 != 0) {
+        emit_action(act(ServerAction::Kind::FreeRelaySocket, client, relayed));
+        return refuse_pending(client, pa);
+    }
 
     Allocation alloc;
     alloc.client = client;
@@ -67,8 +75,18 @@ inline result<void, Error> TurnServerAgent<CP>::handle_relay_error(TransportAddr
     if (operation == 0 || it->second.generation != operation) return {};  // stale/untokenized
     PendingAllocate pa = std::move(it->second);
     pending_allocates_.erase(it);
-    in_flight_.erase({client, pa.txn_id});
     // 508 Insufficient Capacity: could not bind a relay socket.
+    return refuse_pending(client, pa);
+}
+
+// The 508 that ends a pending Allocate nothing could be bound for: the adapter
+// reported a failure, or an odd port for a request that asked for an even one.
+// Signed as the request asked (RFC 8489 §9.2.4), as every deferred response
+// is. The pending entry is gone before this; its mark in in_flight_ goes here.
+template <class CP>
+inline result<void, Error> TurnServerAgent<CP>::refuse_pending(TransportAddress client,
+                                                               const PendingAllocate& pa) {
+    in_flight_.erase({client, pa.txn_id});
     TurnMessage resp;
     resp.method = kMethodAllocate;
     resp.cls = MsgClass::Error;

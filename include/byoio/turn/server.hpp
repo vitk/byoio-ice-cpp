@@ -151,6 +151,10 @@ struct ServerAction {
     std::uint32_t lifetime = 0;   // RefreshAllocation
     bool df = false;              // SendToPeer: send with the DF bit set (§11.2)
     std::uint32_t operation = 0;  // AllocateRelaySocket: correlation token
+    // AllocateRelaySocket: the request asked for an even relayed port (RFC
+    // 8656 §7.2, EVEN-PORT with R = 0). One the adapter binds odd is released
+    // and the request refused with 508.
+    bool even_port = false;
 };
 
 // Outbound response bytes to send to a client.
@@ -368,6 +372,7 @@ private:
         // when the request named a password algorithm, MESSAGE-INTEGRITY when
         // it named neither.
         bool response_sha256 = false;
+        bool even_port = false;  // the action asked the adapter for an even port
     };
     // If the adapter never reports the relay-bind result, the pending entry
     // (which 437-locks the 5-tuple, suppresses retransmissions via in_flight_
@@ -464,9 +469,9 @@ private:
                             TransportAddress relayed = {}, TransportAddress peer = {},
                             std::uint16_t channel = 0, std::uint8_t family = 0, Bytes data = {},
                             std::uint32_t lifetime = 0, bool df = false,
-                            std::uint32_t operation = 0) {
-        return {k,      client,          relayed,  peer, channel,
-                family, std::move(data), lifetime, df,   operation};
+                            std::uint32_t operation = 0, bool even_port = false) {
+        return {k,        client, relayed,   peer,     channel, family, std::move(data),
+                lifetime, df,     operation, even_port};
     }
 
     [[nodiscard]] bool supports_family(std::uint8_t f) const noexcept {
@@ -633,6 +638,11 @@ private:
                                            std::uint32_t operation);
 
     result<void, Error> handle_relay_error(TransportAddress client, std::uint32_t operation);
+
+    // The 508 that ends a pending Allocate the adapter could not satisfy: it
+    // reported no socket, or one on an odd port where the request asked for
+    // an even one (RFC 8656 §7.2). The pending entry is gone before this.
+    result<void, Error> refuse_pending(TransportAddress client, const PendingAllocate& pa);
 
     result<void, Error> handle_peer_datagram(TransportAddress relayed, TransportAddress peer,
                                              Bytes data);

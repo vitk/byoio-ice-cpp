@@ -95,8 +95,9 @@ people reading the history -- not a compatibility promise.
   Appendix B.1 and on three captured datagrams, and sixteen broken copies of
   it are each noticed by that check. What coturn cannot verify is in
   `docs/conformance.md`: it has no password algorithms, and its client asks
-  for EVEN-PORT in every mode but `-c`, so none of its allocations completes
-  against this server (508, as the even-port rows already said). Each
+  for EVEN-PORT in every mode but `-c`, so without `-c` none of its
+  allocations completes against this server (508, as the even-port rows say;
+  what `-c` is granted is in the entry on an even relayed port, below). Each
   scenario was seen to fail under the change it guards, and with
   `turnserver` hidden the test skips and CI's no-skips gate fails. The
   programs are built wherever tests are, so that clang-tidy lints them, but
@@ -192,6 +193,34 @@ people reading the history -- not a compatibility promise.
   after ICE has concluded, or once an incoming check has nominated a pair.
   RFC 6724 is in `tools/rfcs/manifest.json`, and the conformance row that
   called this partial is covered, with what remains said there.
+- **An even relayed port without a reservation (RFC 8656 §7.2).** An Allocate
+  with EVEN-PORT and R = 0 was answered 508, as every EVEN-PORT was. The
+  `AllocateRelaySocket` action now carries `even_port`: the adapter is asked
+  for a relay socket on an even port and binds again while the system hands it
+  an odd one, and a socket it reports on an odd port is released and the
+  request answered 508, as a failed bind is. The R bit, which asks for a
+  reserved pair of ports and a token back, is refused with 508 as before, as
+  a RESERVATION-TOKEN and a dual allocation are, and `TurnClient` sends no
+  EVEN-PORT. The bind is the adapter's own and no helper for it is in the
+  library: `examples/turn_echo.cpp` and `tests/interop_auth/auth_server.cpp`
+  bind at most 64 times, past the longest run of odd ports seen in 20,000
+  binds on one host, which was 12. `tests/turn_server_even_port_tests.cpp`
+  has ten cases. One subcase of `turn_server_validation_tests.cpp` is a
+  behaviour change and says so there: it sent EVEN-PORT with R = 0 and
+  expected 508; it sends the R bit now and expects the same. coturn's own
+  client is granted an allocation by this server for the first time and goes
+  on using it: `turnutils_uclient` with `-c` asks for an even port by a coin
+  of its own, and two scenarios of `tests/run_coturn_auth.py` run it until
+  five of its Allocates asked, reading each XOR-RELAYED-ADDRESS off the wire,
+  since the client itself does not look at the port. Without `-c` it asks for
+  the R bit, and the two scenarios that ran it are held to that answer. The
+  reader gained `address()` and `channel_number()`, on three datagrams
+  captured from that client and from this server's answer, and its check
+  holds 55 claims where it held 45; twenty-six broken copies of it are
+  noticed, ten of them new. Fourteen mutants of the change are each noticed
+  by the case or the scenario named for them. Two of them are noticed by the
+  driver only when the system hands an odd port, which is not under a test's
+  control; `tests/README.md` says the odds.
 
 ### Changed
 

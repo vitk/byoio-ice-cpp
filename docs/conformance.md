@@ -65,7 +65,7 @@ unit/integration tests; gaps are noted explicitly.
 | Peer→client relay: permission-gated first (§11.3), then ChannelData when bound, else Data indication | §11/§12 | covered | M4 |
 | ICMP error relay (Data indication + ICMP attr) | §11/§18.13 | covered | M4 |
 | Allocation/permission/channel expiry → FreeRelaySocket | §6/§9/§12 | covered | M4 |
-| EVEN-PORT reservation (R bit, paired relayed ports) | §18.7 | partial: codec parses; server rejects requests with 508 because even-port provisioning is unsupported. coturn's own client asks for EVEN-PORT in every mode but `-c`, so it cannot complete an allocation here ([interoperability](#interoperability-with-coturn)) | — |
+| EVEN-PORT (an even relayed port; with the R bit, a reserved pair) | §7.2/§18.7 | partial: an Allocate with EVEN-PORT and R = 0 is answered a success whose XOR-RELAYED-ADDRESS is on an even port. The `AllocateRelaySocket` action carries `even_port`; the adapter binds again while the system hands it an odd port, and a socket it reports on an odd port is released and the request refused with 508. The R bit, which asks for a reserved pair and a token back, is refused with 508, and this library's client sends no EVEN-PORT. Against coturn 4.6.1's own client: with `-c` it asks for an even port by a coin of its own, and each such Allocate is granted on one; without `-c` it asks for the R bit, and is refused ([interoperability](#interoperability-with-coturn)) | — |
 | DONT-FRAGMENT (DF bit on relayed Send) | §7.2/§11.1/§11.2 | covered: a non-DF-capable server (default; opt-in via `set_df_supported`) treats DONT-FRAGMENT as unknown comprehension-required on Allocate -- 420, with DONT-FRAGMENT in the response's UNKNOWN-ATTRIBUTES list -- and discards DF Send indications; when enabled, `ServerAction::SendToPeer` carries `df` | — |
 | RESERVATION-TOKEN (even-port pair reservation) | §18.10 | partial: codec parses; client stores the field; server rejects unsupported reservation requests with 508 | — |
 | 403 Forbidden (access control / allocation rejection) | §19 | partial: client surfaces a received 403 (with REASON-PHRASE) as an Error event; server has no policy mechanism to generate it | — |
@@ -93,16 +93,20 @@ of itself is never the proof.
 The reader is an instrument, so it is checked before it is trusted, and the
 driver runs that check first. It holds on the test vectors of RFC 5769
 Sections 2.1, 2.2 and 2.4 and RFC 8489 Appendix B.1 (as erratum EID 6268
-corrected it), on three datagrams captured from coturn 4.6.1 and from this
-library's server, and on shapes built from the RFC's sections; sixteen
+corrected it), on six datagrams captured from coturn 4.6.1 and from this
+library's server, and on shapes built from the RFC's sections; twenty-six
 broken copies of it are each noticed by that check.
 
 | What is verified | How | Section |
 | --- | --- | --- |
 | A challenge with no nonce cookie and no PASSWORD-ALGORITHMS is answered with USERNAME, REALM, NONCE and MESSAGE-INTEGRITY alone, and the answer comes signed with MESSAGE-INTEGRITY | this library's Binding and TURN clients against a coturn server: Allocate, CreatePermission, Refresh and Delete included | §9.2.5, §14.5 |
 | A request under a stale nonce is answered 438 with a new NONCE, one retry follows, and it succeeds | this library's Refresh, and a Binding started from the nonce a former transaction was given, each sent 2.5 s after that nonce was issued to a coturn started with `--stale-nonce=1` | §9.2.4 |
-| A challenge whose nonce carries the cookie and that lists PASSWORD-ALGORITHMS, SHA-256 first, is answered by a client that has no password algorithms: it brings the nonce back as it came, signs with MESSAGE-INTEGRITY, names neither password attribute, and is authenticated and answered under MESSAGE-INTEGRITY | coturn's `turnutils_uclient` against this library's server, behind a policy that keeps a key under each algorithm and has no password | §9.2, §9.2.4 |
+| A challenge whose nonce carries the cookie and that lists PASSWORD-ALGORITHMS, SHA-256 first, is answered by a client that has no password algorithms: it brings the nonce back as it came, signs with MESSAGE-INTEGRITY, names neither password attribute, and is authenticated and answered under MESSAGE-INTEGRITY -- here 508, for the reserved pair of ports it asks for without `-c` | coturn's `turnutils_uclient` against this library's server, behind a policy that keeps a key under each algorithm and has no password | §9.2, §9.2.4 |
 | A 438 that carries NONCE, REALM and the list is retried with the new nonce | the same client, after the server program moved its TURN agent's clock two hours past the first challenge | §9.2.4 |
+| An Allocate success this server signs is accepted, and used: the client's Refresh, and its CreatePermission or ChannelBind, follow on the allocation, each carrying a nonce this server issued and answered | the same client with `-c`, against `auth_server.cpp`, whose relay sockets are real ones; it is run until five of its Allocates asked for an even port | §9.2.4, §8.2, §12.2 |
+| An Allocate with EVEN-PORT and R = 0 is granted a relayed address on an even port, and one with no EVEN-PORT any port; the answer carries no RESERVATION-TOKEN | the XOR-RELAYED-ADDRESS of each of those successes, read off the wire: the client itself does not look at the port (below) | §7.2 |
+| The same after a 438: the retry with the new nonce completes the allocation | the same client with `-c`, after the server program moved its TURN agent's clock two hours past the first challenge | §7.2, §9.2.4 |
+| A ChannelBind is bound, or refused 400, by its channel number alone: the client picks numbers from 0x4000 through 0x7FFF, the range of RFC 5766, and RFC 8656 binds 0x4000 through 0x4FFF alone | every ChannelBind of those runs, each held to its own number; most runs of the client end at their first one, with its exit status 255 | §12.2 |
 | The reader against this library itself: a challenge that lists SHA-256 first is answered under MESSAGE-INTEGRITY-SHA256 and so answered, and both ends wrote the same bytes | this library's client against its server | §9.2.4, §9.2.5 |
 
 Each scenario was seen to fail under the change it guards: both clients made
@@ -110,7 +114,13 @@ to sign with MESSAGE-INTEGRITY-SHA256 where the challenge listed nothing,
 both clients made not to retry on 438, both servers made to answer 400 to a
 stale nonce, each server made to sign a response with the other attribute,
 and, with `turnserver` hidden from `PATH`, a skip that CI's no-skips gate
-refuses.
+refuses. Of the even port: the server made to refuse an even relayed port, or
+not to tell its adapter that one was asked for, fails S6 and S7; made to
+accept the R bit, it fails S4 and S5. An odd port granted is seen by a case
+alone, since the adapter binds an even one whatever the server would say of
+it; and an adapter made not to bind again fails S6 and S7 through the parity
+the system hands out, eight times of eight in each when it was measured, and
+never for certain.
 
 **What this does not verify:**
 
@@ -120,15 +130,19 @@ refuses.
   webrtc-rs/stun either, so what coturn verifies is the legacy peer, on both
   sides of this library. The next section checks that side against a peer
   scripted from the RFC instead, which is the weaker check.
-- **A signature this server puts on a success response, as a third-party
-  client sees it.** coturn's client checks the integrity of a success
-  response (read in its 4.6.1 source, `src/apps/uclient/startuclient.c`), and
-  it gets none here: `turnutils_uclient` asks for EVEN-PORT in every mode
-  but `-c`, and by a coin flip in that one, while this server provisions no
-  even ports and answers 508, as RFC 8656 Section 7.2 lets it (the EVEN-PORT
-  and RESERVATION-TOKEN rows above). What is verified with it is the
-  authenticated exchange before that answer. In the next section a scripted
-  peer's own HMAC reads these signatures; a third party's is still wanted.
+- **A success response signed with MESSAGE-INTEGRITY-SHA256, as a third-party
+  client sees it.** coturn's client accepts this server's signed Allocate
+  success, but under MESSAGE-INTEGRITY (above): coturn 4.6.1 has no password
+  algorithms and names neither. In the next section a scripted peer's own HMAC
+  reads the SHA-256 signatures; a third party's is still wanted.
+- **That the relayed port is even, as a client sees it.** coturn's client does
+  not look at the port it was relayed to (read in its 4.6.1 source,
+  `src/apps/uclient/startuclient.c`): the parity of the XOR-RELAYED-ADDRESS
+  is read here by this library's own driver, with a reader checked against RFC
+  5769 Section 2.2 and a captured datagram.
+- **A client of this library asking for an even port.** `TurnClient` sends no
+  EVEN-PORT, so nothing here has this library's client ask for one or handle
+  a granted one.
 
 ## The password algorithms against a scripted peer
 

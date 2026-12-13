@@ -65,7 +65,8 @@ byoio_coverage_track(byoio_stun_auth_tests)
 # byoio_turn_client_tests above); fixtures in turn_server_support.hpp.
 add_executable(byoio_turn_server_tests
     turn_server_tests.cpp turn_server_refresh_tests.cpp turn_server_auth_tests.cpp
-    turn_server_validation_tests.cpp turn_server_expiry_tests.cpp turn_server_names.cpp)
+    turn_server_validation_tests.cpp turn_server_expiry_tests.cpp
+    turn_server_even_port_tests.cpp turn_server_names.cpp)
 target_link_libraries(byoio_turn_server_tests PRIVATE byoio::turn byoio::crypto::openssl byoio_doctest)
 target_compile_features(byoio_turn_server_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_turn_server_tests COMMAND byoio_turn_server_tests)

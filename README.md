@@ -90,6 +90,9 @@ How the pieces fit, and every protocol state machine in use, is in
   - Error codes enforced: 401/437/440/441/442/443/486/508, plus allocation quota
   - Allocation/permission/channel expiry; the Allocate success response is deferred
     until the adapter reports the relay socket bind
+  - A relay socket on an even port when an Allocate asks for one (EVEN-PORT with
+    R = 0): the action's `even_port` tells the adapter, which binds again while the
+    system hands it an odd one. A reserved pair (the R bit) is refused with 508
 - **ICE (RFC 8445), core + orchestration + gathering (M6-M11)**:
   - Candidate model + RFC 8445 §5.1.2 priority/foundation math; pairing + pruning (§6.1.2)
   - The `Checklist` scheduler (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks)
@@ -237,7 +240,7 @@ the sans-IO design principle this library follows). The namespaces mirror the de
 | `byoio::core` | Sans-IO primitives: `Protocol` concept, `result`/`Error`, byte spans, bounds-checked `Cursor`/`Writer`, big-endian codec, `TransportAddress`, `Clock` |
 | `byoio::crypto` | `CryptoProvider` concept (HMAC-SHA1/SHA256, SHA-256, MD5, CRC-32, `random_bytes`; every method `const`); `NullCrypto` for tests, `OpenSSLCrypto` default backend |
 | `byoio::stun` | STUN (RFC 8489): message/attribute codec, message-type encoding, MESSAGE-INTEGRITY / -SHA256 / FINGERPRINT, short- and long-term auth key derivation, RFC 7983 demux, `stun:`/`stuns:` URI parsing + sans-IO `StunDiscovery`/`DnsResolver` |
-| `byoio::turn` | TURN (RFC 8656):<br/>• message + attribute codec, ChannelData framing<br/>• sans-IO `TurnClient`/`TurnServer` state machines (Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data)<br/>• server enforces 401/437/440/441/442/443/486/508 + allocation/permission/channel expiry |
+| `byoio::turn` | TURN (RFC 8656):<br/>• message + attribute codec, ChannelData framing<br/>• sans-IO `TurnClient`/`TurnServer` state machines (Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data)<br/>• server enforces 401/437/440/441/442/443/486/508 + allocation/permission/channel expiry; a relay socket on an even port on request |
 | `byoio::ice` | ICE (RFC 8445, M6-M11):<br/>• candidate model + priority/foundation (§5.1), pairing/pruning (§6.1.2)<br/>• `Checklist` scheduler (§6.1.4 frozen algorithm + §7.2.5.4 triggered checks)<br/>• new STUN attributes (PRIORITY/USE-CANDIDATE/ICE-CONTROL(LED\|LING)) added to `byoio::stun::attr`<br/>• `CheckClientTransaction` (per-pair check with retransmission)<br/>• `IceAgent` (Ta pacing, inbound checks, peer-reflexive learning, role conflict, nomination, trickle, ICE-lite, consent freshness, ICE restart)<br/>• `CandidateGatherer` (host/srflx/relay gathering, mDNS candidates draft opt-in)<br/>• SDP candidate-attribute parse/format (RFC 8839 §5.1, with opt-in mDNS `.local` support) |
 | `byoio::transport` | Optional `TlsStream` memory-BIO engine (`byoio::transport::tls` CMake target); Blocking-UDP I/O adapter (examples/integration only): `UdpSocket`, `TransportAddress`↔`sockaddr`, `getaddrinfo` resolve, and `run_blocking_client`/`run_blocking_server` loop drivers that run a sans-IO machine over a real socket with retransmission timers via `poll_timeout` + `poll(2)` |
 | `byoio::netsim` | `SimStreamNetwork`/`SimStreamSocket` ordered byte streams; Simulated-network NAT-traversal test fabric (M12: an adapter for tests, installed like every other target): `SimNetwork` (segments, address pools, virtual clock, link impairment, NAT-aware routing), `NatBox` (RFC 4787 mapping/filtering/port-assignment/refresh/hairpinning + RFC 3489 presets), `SimSocket`/`SimInterfaceEnumerator` adapters mirroring `byoio::transport`'s shape so every protocol layer above runs over it unmodified |
@@ -247,7 +250,7 @@ the sans-IO design principle this library follows). The namespaces mirror the de
 | RFC | Title | Coverage |
 | --- | --- | --- |
 | 8489 | Session Traversal Utilities for NAT (STUN) | full codec (short- and long-term credentials, MESSAGE-INTEGRITY/SHA256, USERHASH, PASSWORD-ALGORITHMS, FINGERPRINT — sent and verified where the RFC requires); client + server state machines, with password-algorithm negotiation (§9.2) in both. Username anonymity (`USERHASH` in requests) is not negotiated — see conformance |
-| 8656 | Traversal Using Relays around NAT (TURN) | codec + `TurnClient` + `TurnServer` (Allocate/Refresh/Permissions/Channels/Send/Data; 401/437/440/441/442/443/486/508; allocation/permission/channel expiry) |
+| 8656 | Traversal Using Relays around NAT (TURN) | codec + `TurnClient` + `TurnServer` (Allocate/Refresh/Permissions/Channels/Send/Data; 401/437/440/441/442/443/486/508; allocation/permission/channel expiry; an even relayed port on request, §7.2). No reserved pairs (the EVEN-PORT R bit, RESERVATION-TOKEN) — see conformance |
 | 7983 | Multiplexing Scheme Updates for SRTP/DTLS | demux `classify(first byte)` — STUN vs ChannelData vs DTLS/SRTP/ZRTP |
 | 7064 | STUN URI | `stun:`/`stuns:` parsing (default ports 3478/5349, IPv4/bracketed IPv6) + sans-IO `StunDiscovery`/`DnsResolver` |
 | 5769 | STUN Test Vectors | conformance (RFC 5769 vectors decoded + verified byte-exact) |
@@ -663,7 +666,8 @@ with no sockets under a fake clock:
   - Generic errors carry the server's REASON-PHRASE (e.g. a 403 "Forbidden IP") into `Error::message`
 - **TURN server integration**: `TurnServerAgent` driven with canned client messages, a
   fake relay adapter (records `ServerAction`s, replays `TurnServerEvent`s), and a fake clock:
-  - Allocate success with XOR-RELAYED-ADDRESS + deferred relay bind
+  - Allocate success with XOR-RELAYED-ADDRESS + deferred relay bind, on an even port
+    when EVEN-PORT with R = 0 asks for one
   - Error codes 437/440/441/442/443/486/508
   - CreatePermission/ChannelBind, Send indication → SendToPeer, ChannelData
   - Peer Data indication / ChannelData relay
@@ -730,11 +734,14 @@ with no sockets under a fake clock:
   `tests/run_coturn_auth.py` starts a private coturn on a free loopback port and checks the
   long-term credential mechanism (RFC 8489 §9.2) against it in both roles -- this library's
   Binding and TURN clients against a coturn server, and coturn's own `turnutils_uclient`
-  against this library's server. For the password algorithms, which no third-party
+  against this library's server, which it asks for an even relayed port (RFC 8656 §7.2) and
+  then uses the allocation of. For the password algorithms, which no third-party
   implementation was found to have, it runs a peer written from the RFC's text alone
   (`tests/interop_auth/rfc8489_peer.py`), in both roles too. It reads every datagram from the
   wire with a reader written from the RFC (`tests/interop_auth/`), never through the library's
-  decoder, and its eighteen scenarios take about ten seconds. It skips (ctest exit 77) when
+  decoder, and its twenty scenarios took eleven to twenty-two seconds in three runs here: longer
+  when coturn's client happens to draw channel numbers this server can bind, which lets its
+  session run to the end. It skips (ctest exit 77) when
   `turnserver` or `turnutils_uclient` is not on `PATH`, and CI's coturn job fails on a skip.
   What it verifies and what it does not is in the conformance matrix, under
   [Interoperability with coturn](docs/conformance.md#interoperability-with-coturn) and

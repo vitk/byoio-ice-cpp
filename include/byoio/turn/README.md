@@ -130,11 +130,11 @@ real sockets anywhere in the test.
 | --- | --- |
 | `tests/turn_tests.cpp` | Message/attribute codec round-trips, ChannelData framing |
 | `tests/turn_client_tests.cpp` (and five more files of the same executable, one of which holds no case) | `TurnClient`: Allocate success/401-reauth/300-alternate/403-forbidden/timeout, Refresh+Delete, CreatePermission, ChannelBind, Send/Data, ChannelData, refresh/expiry timers |
-| `tests/turn_server_tests.cpp` (and four more files of the same executable) | `TurnServerAgent`: Allocate + deferred relay bind, all error codes (437/440/441/442/443/486/508), CreatePermission/ChannelBind, Send->SendToPeer, peer Data/ChannelData relay, retransmission idempotency, expiry |
+| `tests/turn_server_tests.cpp` (and six more files of the same executable) | `TurnServerAgent`: Allocate + deferred relay bind, a relay socket on an even port, all error codes (437/440/441/442/443/486/508), CreatePermission/ChannelBind, Send->SendToPeer, peer Data/ChannelData relay, retransmission idempotency, expiry |
 | `tests/netsim_turn_tests.cpp` | The real client+server pair driven over `byoio::netsim`, proving a relay candidate bypasses a Symmetric-NAT'd client's own mapping/filtering end to end |
 
 The client executable is built from six `.cpp` files and the server from
-five -- `turn_client_delete_tests.cpp`, `turn_client_relay_tests.cpp`, ... --
+seven -- `turn_client_delete_tests.cpp`, `turn_client_relay_tests.cpp`, ... --
 with their fixtures in `tests/turn_client_support.hpp` and
 `tests/turn_server_support.hpp`. One of the client's files holds no case:
 `turn_client_names.cpp` includes `byoio/turn/client.hpp` alone and names what
@@ -189,12 +189,21 @@ one second and the maximum is always at least the default. Zero Refresh deletes
 the allocation; zero Allocate uses the default. The selected Allocate lifetime
 is retained while the adapter binds the relay socket.
 
-Even-port provisioning, reservation tokens and dual-family allocation remain
-unsupported by the relay-action interface. Invalid attribute combinations return
-400; otherwise requests for these resources return 508 instead of silently
-ignoring their requirements. Other malformed attribute decoding remains subject
-to the existing discard behavior; the explicit malformed-transport 400 path
-requires valid framing and decodable remaining attributes.
+An Allocate with EVEN-PORT and R = 0 (RFC 8656 §7.2) is the adapter's to
+honour. Its `AllocateRelaySocket` action carries `even_port`, and the adapter
+binds again while the system hands it an odd port -- a bounded number of
+times, as `examples/turn_echo.cpp` and the server program of
+`tests/interop_auth/` do -- and reports `RelaySocketError` when it finds none.
+A socket the adapter reports on an odd port is released with `FreeRelaySocket`
+and the request is answered 508, as a failed bind is.
+
+Reservation tokens, EVEN-PORT with the R bit (a reserved pair of ports) and
+dual-family allocation remain unsupported by the relay-action interface.
+Invalid attribute combinations return 400; otherwise requests for these
+resources return 508 instead of silently ignoring their requirements. Other
+malformed attribute decoding remains subject to the existing discard behavior;
+the explicit malformed-transport 400 path requires valid framing and decodable
+remaining attributes. `TurnClient` sends no EVEN-PORT.
 
 A response the server must sign or fingerprint but has no room for (a
 challenge whose realm puts it within a few bytes of the message limit) is

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Interoperability of the long-term credential mechanism (RFC 8489,
-Section 9.2): between this library and coturn, in both roles, over loopback
-UDP; and, for what coturn does not implement, with a peer written from the
-RFC. The user is alice, the realm example.org and the password secret, on
-every side.
+Section 9.2), and of an allocation made under it (RFC 8656, Section 7.2):
+between this library and coturn, in both roles, over loopback UDP; and, for
+what coturn does not implement, with a peer written from the RFC. The user is
+alice, the realm example.org and the password secret, on every side.
 
 This library's client and server are the two programs of interop_auth/. They
 write every datagram that crosses a socket as hex (interop_auth/wire_log.hpp)
@@ -34,17 +34,34 @@ RESULT line is one observation among its datagrams, never the proof.
      server                     nonce carries the cookie and whose list
                                 names SHA-256 first, with a request that
                                 names neither attribute and is answered
-                                under MESSAGE-INTEGRITY. It asks for
-                                EVEN-PORT, which this server does not
-                                provision (docs/conformance.md), so that
-                                answer is 508: no allocation completes
-                                with coturn's client, and nothing here
-                                says one does.
+                                under MESSAGE-INTEGRITY. It asks for a
+                                reserved pair of ports, EVEN-PORT with the R
+                                bit, which this server does not provision
+                                (docs/conformance.md), so that answer is
+                                508.
   S5 the same, the nonce expired
                                 The authenticated request is answered 438
                                 with NONCE, REALM and the list; the client
                                 retries with the new nonce and is answered
-                                under MESSAGE-INTEGRITY.
+                                under MESSAGE-INTEGRITY, 508 again.
+  S6 the same with -c, an even  The client asks, by a coin of its own for
+     port                       each Allocate, for an even relayed port alone
+                                or for none in particular. Each is granted,
+                                on an even port when one was asked for, and
+                                the client goes on using the allocation, as
+                                it does only after checking the success's
+                                integrity (read in its 4.6.1 source).
+  S7 the same, the nonce expired
+                                As S6, once past a 438: the retry with the
+                                new nonce completes the allocation.
+
+coturn's client chooses its channel numbers from 0x4000 through 0x7FFF, the
+range of RFC 5766. RFC 8656, Section 12.2 allows 0x4000 through 0x4FFF and
+asks for a 400 outside it, which is this server's answer, so most runs of the
+client end at their first ChannelBind with the exit status 255. Each
+ChannelBind is held to its own number, and the exit status is not read as a
+verdict. The client does not look at the port it was relayed to: that port is
+read here, off the wire.
 
 coturn is a private process on a free loopback port, in a temporary
 directory, started and stopped here. The system service is never touched.
@@ -125,9 +142,10 @@ import stun_wire  # noqa: E402
 import rfc8489_peer as peer  # noqa: E402
 
 # The reader and the peer are instruments, so their own check() is run first
-# and must find at least the claims each found on 2026-12-12: one emptied of
-# them is noticed.
-READER_CLAIMS_AT_LEAST = 45
+# and must find at least the claims each found when it was last added to: the
+# reader's on 2026-12-13, the peer's on 2026-12-12. One emptied of them is
+# noticed.
+READER_CLAIMS_AT_LEAST = 55
 PEER_CLAIMS_AT_LEAST = 56
 # A nonce coturn issues lives --stale-nonce seconds, one here; this is longer.
 STALE_AFTER = 2.5
@@ -137,6 +155,18 @@ USER = "alice"
 CLIENT_TIMEOUT = 20
 UCLIENT_TIMEOUT = 30
 SERVER_SECONDS = "40"
+# coturn's client with -c asks for an even relayed port by a coin of its own,
+# for each Allocate: a run may ask for none. Runs are repeated until a few
+# did, and no longer than this many allocates, runs or seconds: a fair coin
+# asks for one four times or less in 32 allocates one time in 103,621. Five
+# is also the count a relay adapter that does not retry its bind is held to:
+# the system gives an even port about half the time, so such an adapter hands
+# out an odd one within five asks all but one time in 32.
+EVEN_PORT_ASKED_AT_LEAST = 5
+EVEN_PORT_ALLOCATES_AT_MOST = 32
+EVEN_PORT_RUNS_AT_MOST = 11
+EVEN_PORT_SECONDS_AT_MOST = 20
+UCLIENT_EVEN_PORT = ("-c",)
 TURNS = ["Allocated", "PermissionOk", "AllocationRefreshed", "AllocationClosed"]
 
 stun = stun_wire
@@ -283,17 +313,64 @@ def is_coturn_stale(message, old):
     )
 
 
-def is_refused_even_port(request, response):
-    """What this server answers an authenticated request of coturn's client
-    that asks for EVEN-PORT: 508 (RFC 8656, Section 7.2, step 8, a request
-    the server cannot satisfy), signed with MESSAGE-INTEGRITY because the
-    request named neither password attribute (RFC 8489, Section 9.2.4)."""
+def port_asked(request):
+    """What an Allocate asks of the relayed port (RFC 8656, Section 7.2): a
+    reserved pair, EVEN-PORT with the R bit; an even port, EVEN-PORT with
+    R = 0; or any port, no EVEN-PORT. The bits after R are ignored (Section
+    18.7)."""
+    value = request.value(stun.EVEN_PORT)
+    if value is None:
+        return "any"
+    require(len(value) == 1, f"8656 18.7: EVEN-PORT is one byte, not {value.hex()}")
+    return "reserved" if value[0] & 0x80 else "even"
+
+
+def is_refused_reservation(request, response):
+    """What this server answers an authenticated Allocate of coturn's client
+    that asks for a reserved pair of ports: 508 (RFC 8656, Section 7.2, step
+    8, a request the server cannot satisfy), signed with MESSAGE-INTEGRITY
+    because the request named neither password attribute (RFC 8489, Section
+    9.2.4)."""
     return (
-        request.has(stun.EVEN_PORT)
+        port_asked(request) == "reserved"
         and response.cls == 3
         and response.error_code() == 508
         and signed_with(response, stun.MESSAGE_INTEGRITY)
     )
+
+
+def is_granted(request, response):
+    """What this server answers an authenticated Allocate of coturn's client
+    that asks for an even relayed port or for none in particular: a success
+    signed with MESSAGE-INTEGRITY whose XOR-RELAYED-ADDRESS is on an even
+    port when one was asked for (RFC 8656, Section 7.2), and which carries no
+    RESERVATION-TOKEN, which only a reservation brings."""
+    relayed = response.address(stun.XOR_RELAYED_ADDRESS)
+    return (
+        response.cls == 2
+        and signed_with(response, stun.MESSAGE_INTEGRITY)
+        and relayed is not None
+        and (port_asked(request) == "any" or relayed[1] % 2 == 0)
+        and not response.has(stun.RESERVATION_TOKEN)
+    )
+
+
+# The channel numbers RFC 8656, Section 12.2 binds; it asks for a 400 for any
+# other, the range having been cut from RFC 5766's.
+CHANNEL_FIRST, CHANNEL_LAST = 0x4000, 0x4FFF
+
+
+def is_bound_as_asked(request, response, challenge):
+    """Whether this server's answer to a ChannelBind is the one its channel
+    number asks for (RFC 8656, Section 12.2): 0x4000 through 0x4FFF is bound,
+    any other number is a 400. Either is signed with MESSAGE-INTEGRITY, as
+    the request named neither password attribute."""
+    if not (request.method == stun.CHANNEL_BIND and is_legacy_retry(request, challenge)):
+        return False
+    number = request.channel_number()
+    if number is not None and CHANNEL_FIRST <= number <= CHANNEL_LAST:
+        return response.cls == 2 and signed_with(response, stun.MESSAGE_INTEGRITY)
+    return response.cls == 3 and response.error_code() == 400 and signed_with(response, stun.MESSAGE_INTEGRITY)
 
 
 def same_wire(one, one_socket, other, other_socket):
@@ -323,10 +400,10 @@ def run_client(path, args, timeout=CLIENT_TIMEOUT):
     return Log(result.stdout + result.stderr)
 
 
-def run_uclient(uclient, port):
+def run_uclient(uclient, port, *extra):
     """coturn's own TURN client against our TURN port: two messages, to
-    itself through the relay."""
-    args = [uclient, "-u", USER, "-w", "secret", "-p", str(port), "-n", "2", "-y", "127.0.0.1"]
+    itself through the relay, with `extra` on its command line."""
+    args = [uclient, "-u", USER, "-w", "secret", "-p", str(port), "-n", "2", "-y", "127.0.0.1", *extra]
     result = subprocess.run(args, capture_output=True, text=True, timeout=UCLIENT_TIMEOUT)
     written.append((" ".join(args), result.stdout + result.stderr))
     return result.returncode
@@ -477,7 +554,7 @@ def check_legacy_session(bare, challenge, authenticated, answer, name):
     require(bare.cls == 0 and bare.method == stun.ALLOCATE and not bare.has(stun.USERNAME), f"{name}: the bare Allocate: {bare}")
     require(is_our_challenge(challenge, 401), f"{name}: our 401: {challenge}")
     require(is_legacy_retry(authenticated, challenge), f"{name}: coturn's retry: {authenticated}")
-    require(is_refused_even_port(authenticated, answer), f"{name}: our answer to it: {answer}")
+    require(is_refused_reservation(authenticated, answer), f"{name}: our answer to it: {answer}")
 
 
 def scenario_ours(client, server, turnserver, uclient):
@@ -630,13 +707,13 @@ def scenario_uclient(server, uclient, name, *options):
             )
             retry, answer = pairs[2]
             require(is_legacy_retry(retry, renewed), f"S5: coturn's retry after the 438: {retry}")
-            require(is_refused_even_port(retry, answer), f"S5: our answer to it: {answer}")
+            require(is_refused_reservation(retry, answer), f"S5: our answer to it: {answer}")
             later = list(zip(pairs[3::2], pairs[4::2], strict=False))
             require(len(pairs) == 3 + 2 * len(later), f"S5: a request of a later attempt unanswered")
             for (bare, challenge), (authenticated, answer) in later:
                 check_legacy_session(bare, challenge, authenticated, answer, "S5")
             authenticated = 2 + len(later)
-        refused = f"{authenticated} of its authenticated Allocates, each answered 508 for EVEN-PORT (its exit status {code})"
+        refused = f"{authenticated} of its authenticated Allocates, each answered 508 for a reserved pair (its exit status {code})"
         if options:
             return f"the client retried the 438 with the renewed nonce at once; {refused}"
         return refused
@@ -648,6 +725,132 @@ def scenario_uclient_plain(client, server, turnserver, uclient):
 
 def scenario_uclient_expired(client, server, turnserver, uclient):
     return scenario_uclient(server, uclient, "S5", "--nonce-expires-after-first-challenge")
+
+
+# The fields of what a run of coturn's client with -c showed, each a count
+# added over the runs of one scenario.
+SEEN = ("asked", "stale", "granted_after_stale", "later", "bound", "refused")
+
+
+def check_granting_run(pairs, name):
+    """One run of coturn's client with -c against our server, as the server
+    saw it. Every allocation is a bare Allocate answered our 401, then a
+    retry that names neither password attribute (RFC 8489, Section 9.2.5)
+    and is answered 508 for a reserved pair, or granted, on an even port when
+    one was asked for; a retry that met a 438 is sent again with the new
+    nonce. A request the client sends on an allocation it was granted -- a
+    Refresh, a CreatePermission, a ChannelBind -- carries a nonce this server
+    issued and is answered under MESSAGE-INTEGRITY: the client took the
+    signed success.
+
+    What was seen: `asked`, what each authenticated Allocate asked for; the
+    438s met, and those whose retry was granted; the Refresh and
+    CreatePermission requests; the ChannelBinds bound, and those refused a
+    400 for their number."""
+    asked, challenges = [], []
+    seen = dict.fromkeys(SEEN[1:], 0)
+    index = 0
+    while index < len(pairs):
+        request, response = pairs[index]
+        index += 1
+        if request.method == stun.ALLOCATE and not request.has(stun.USERNAME):
+            require(is_our_challenge(response, 401), f"{name}: our 401: {response}")
+            challenges.append(response)
+            require(index < len(pairs), f"{name}: no retry of {request}")
+            retry, answer = pairs[index]
+            index += 1
+            require(is_legacy_retry(retry, response), f"{name}: coturn's retry: {retry}")
+            met_stale = False
+            if answer.cls == 3 and answer.error_code() == 438:
+                renewed = answer
+                require(
+                    is_our_challenge(renewed, 438) and renewed.value(stun.NONCE) != response.value(stun.NONCE),
+                    f"{name}: our 438: {renewed}",
+                )
+                challenges.append(renewed)
+                require(index < len(pairs), f"{name}: no retry after the 438")
+                retry, answer = pairs[index]
+                index += 1
+                require(is_legacy_retry(retry, renewed), f"{name}: coturn's retry after the 438: {retry}")
+                met_stale = True
+                seen["stale"] += 1
+            granted = is_granted(retry, answer)
+            require(granted or is_refused_reservation(retry, answer), f"{name}: our answer to a {port_asked(retry)} port: {answer}")
+            asked.append(port_asked(retry))
+            seen["granted_after_stale"] += met_stale and granted
+            continue
+        # Anything else is sent on an allocation: with a nonce this server
+        # issued in this run, whichever allocation it was.
+        challenge = next((c for c in challenges if c.value(stun.NONCE) == request.value(stun.NONCE)), None)
+        require(challenge is not None, f"{name}: a request carrying no nonce of this server: {request}")
+        if request.method == stun.CHANNEL_BIND:
+            require(is_bound_as_asked(request, response, challenge), f"{name}: our answer to channel {request.channel_number()}: {response}")
+            seen["bound" if response.cls == 2 else "refused"] += 1
+        else:
+            require(
+                is_legacy_retry(request, challenge) and response.cls == 2 and signed_with(response, stun.MESSAGE_INTEGRITY),
+                f"{name}: {request}, answered {response}",
+            )
+            seen["later"] += 1
+    require(asked, f"{name}: no allocation attempted")
+    seen["asked"] = asked
+    return seen
+
+
+def scenario_uclient_even(server, uclient, name, *options):
+    """coturn's client with -c, run again until a few of its Allocates asked
+    for an even port: the coin is the client's, so a run may ask for none.
+    Each run has a server of its own, which is what makes the first nonce
+    expire in every run of S7."""
+    seen = dict.fromkeys(SEEN[1:], 0)
+    seen["asked"], codes = [], []
+    runs = 0
+    started = time.monotonic()
+
+    def enough():
+        return (
+            seen["asked"].count("even") >= EVEN_PORT_ASKED_AT_LEAST
+            or len(seen["asked"]) >= EVEN_PORT_ALLOCATES_AT_MOST
+            or runs >= EVEN_PORT_RUNS_AT_MOST
+            or time.monotonic() - started >= EVEN_PORT_SECONDS_AT_MOST
+        )
+
+    while not enough():
+        with OurServer(server, *options) as ours:
+            codes.append(run_uclient(uclient, ours.turn, *UCLIENT_EVEN_PORT))
+            # Read while the server's directory still exists.
+            one = check_granting_run(exchanges(ours.log, "turn", "RECV"), name)
+        for field in SEEN[1:]:
+            seen[field] += one[field]
+        seen["asked"] += one["asked"]
+        runs += 1
+    asked_even = seen["asked"].count("even")
+    require(
+        asked_even >= EVEN_PORT_ASKED_AT_LEAST,
+        f"{name}: {asked_even} of {len(seen['asked'])} Allocates asked for an even port in {runs} runs "
+        f"and {time.monotonic() - started:.1f} s, {EVEN_PORT_ASKED_AT_LEAST} wanted",
+    )
+    seen["line"] = (
+        f"{runs} run{'' if runs == 1 else 's'}: {asked_even} Allocates asked for an even port and "
+        f"{seen['asked'].count('any')} for any port, each granted, on an even port when one was asked for; "
+        f"{seen['later']} Refresh and CreatePermission requests; ChannelBind: {seen['bound']} bound and "
+        f"{seen['refused']} answered 400 for a number outside 0x4000-0x4FFF; the client ended "
+        f"{codes.count(0)} of {runs} times with the status 0"
+    )
+    return seen
+
+
+def scenario_uclient_even_plain(client, server, turnserver, uclient):
+    seen = scenario_uclient_even(server, uclient, "S6")
+    require(seen["stale"] == 0, f"S6: {seen['stale']} requests met a 438 on a server whose nonces live an hour")
+    return seen["line"]
+
+
+def scenario_uclient_even_expired(client, server, turnserver, uclient):
+    seen = scenario_uclient_even(server, uclient, "S7", "--nonce-expires-after-first-challenge")
+    require(seen["stale"] >= 1, "S7: no request met a 438")
+    require(seen["granted_after_stale"] >= 1, "S7: no retry after a 438 was granted")
+    return f"{seen['granted_after_stale']} of {seen['stale']} retries after a 438 were granted; " + seen["line"]
 
 
 # ---- the scripted peer of the password algorithms -----------------------------------------
@@ -1014,6 +1217,8 @@ SCENARIOS = [
     ("S3 coturn, a nonce gone stale", scenario_stale),
     ("S4 coturn's client, our server", scenario_uclient_plain),
     ("S5 the same, the nonce expired", scenario_uclient_expired),
+    ("S6 the same with -c, an even port", scenario_uclient_even_plain),
+    ("S7 the same, the nonce expired", scenario_uclient_even_expired),
     ("P1 a foreign server lists SHA-256 first", scenario_peer_sha256),
     ("P2 the same, our TURN client", scenario_peer_turn),
     ("P3 a foreign server lists MD5 first", scenario_peer_md5_first),

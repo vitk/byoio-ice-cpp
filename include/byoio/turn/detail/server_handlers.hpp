@@ -154,8 +154,12 @@ inline result<void, Error> TurnServerAgent<CP>::handle_allocate(const TurnMessag
     }
     if ((token && (even || raf || aaf)) || (raf && aaf) || (reserve && aaf) || additional_ipv4)
         return send_error(req, src, 400, "Bad Request");
-    // Relay actions cannot provision reservations, even ports or dual allocations.
-    if (token || even || aaf) return send_error(req, src, 508, "Insufficient Capacity");
+    // Relay actions carry neither a reservation nor a second family: a token,
+    // an EVEN-PORT with the R bit (RFC 8656 §7.2, step 8, which asks for a
+    // reserved pair and a token back) and a dual allocation are refused. An
+    // even port alone is the adapter's to bind.
+    if (token || (even && reserve) || aaf)
+        return send_error(req, src, 508, "Insufficient Capacity");
     // 440 Address Family Not Supported.
     std::uint8_t family = kFamilyIpv4;
     for (const auto& a : req.attrs) {
@@ -195,10 +199,11 @@ inline result<void, Error> TurnServerAgent<CP>::handle_allocate(const TurnMessag
     pa.created_at = now();
     pa.had_fingerprint = req_had_fingerprint(req);
     pa.generation = ++relay_generation_;
+    pa.even_port = even;  // here only without the R bit
     pending_allocates_[src] = std::move(pa);
     in_flight_.insert({src, req.txn_id});
     emit_action(act(ServerAction::Kind::AllocateRelaySocket, src, {}, {}, 0, family, {}, 0, false,
-                    pending_allocates_[src].generation));
+                    pending_allocates_[src].generation, even));
     return {};
 }
 
