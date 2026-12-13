@@ -99,6 +99,13 @@ struct RawDatagram {
 
 // Application command to the TURN client.
 struct TurnClientCmd {
+    // `kind` has no default member initializer, and that is on purpose: it
+    // says what the command is, so `TurnClientCmd{.lifetime = 600}`, which
+    // would read as an Allocate, is warned of under -Wextra. Every other field
+    // has one, each being asked for by some kinds of command only:
+    // `TurnClientCmd{.kind = ...}`, as the README writes it, is the whole
+    // command (IceAgentConfig says when a field gets a default and when it
+    // does not).
     enum class Kind {
         Allocate,
         Refresh,
@@ -107,10 +114,7 @@ struct TurnClientCmd {
         SendTo,           // Send indication
         SendDataChannel,  // ChannelData message
         Delete,           // Refresh with LIFETIME=0
-    } kind = Kind::Allocate;
-    // Every field has a default member initializer, so that `TurnClientCmd{.kind = ...}`,
-    // as the README writes it, compiles with the rest left out (IceAgentConfig says why).
-    // `kind` is Allocate: the zero a value-initialized command already held.
+    } kind;
     TransportAddress peer{};                  // CreatePermission/ChannelBind/SendTo/SendDataChannel
     std::uint16_t channel = 0;                // ChannelBind/SendDataChannel
     Bytes data{};                             // SendTo/SendDataChannel

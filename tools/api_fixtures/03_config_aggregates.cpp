@@ -1,10 +1,11 @@
 // A consumer configures by fields: the configuration value is written with
 // braces and nothing else, a field or two are set on it, and the rest is left
-// to the header. Each of the nine configuration types is value-initialized,
-// each of its fields is set on one, and each is set alone in an initializer,
-// which asks for the field by name and in its place. A constructor, a field
-// renamed, reordered or given no default, or a field a consumer cannot reach,
-// ends one of these lines.
+// to the header. Each of the nine configuration types is value-initialized and
+// each of its fields is set on one; each is set alone in an initializer, which
+// asks for the field by name and in its place -- in a command, beside the one
+// field that has no default, since that field says what the command is. A
+// constructor, a field renamed or reordered, a default gone from a field, or a
+// field a consumer cannot reach, ends one of these lines.
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -198,15 +199,17 @@ void stun_client_command() {
     config.password_algorithm = byoio::stun::kPwdAlgSha256;
     keep(&config);
 
+    // `server` has no default: a command is sent somewhere. The rest have one.
     alone(byoio::stun::StunClientCmd{.server = kServer});
-    alone(byoio::stun::StunClientCmd{.username = "alice"});
-    alone(byoio::stun::StunClientCmd{.password = "secret"});
-    alone(byoio::stun::StunClientCmd{.realm = "example.org"});
-    alone(byoio::stun::StunClientCmd{.nonce = "nonce"});
-    alone(byoio::stun::StunClientCmd{.fingerprint = true});
-    alone(byoio::stun::StunClientCmd{.long_term = true});
-    alone(byoio::stun::StunClientCmd{.password_algorithms = kSha256Listed});
-    alone(byoio::stun::StunClientCmd{.password_algorithm = byoio::stun::kPwdAlgSha256});
+    alone(byoio::stun::StunClientCmd{.server = kServer, .username = "alice"});
+    alone(byoio::stun::StunClientCmd{.server = kServer, .password = "secret"});
+    alone(byoio::stun::StunClientCmd{.server = kServer, .realm = "example.org"});
+    alone(byoio::stun::StunClientCmd{.server = kServer, .nonce = "nonce"});
+    alone(byoio::stun::StunClientCmd{.server = kServer, .fingerprint = true});
+    alone(byoio::stun::StunClientCmd{.server = kServer, .long_term = true});
+    alone(byoio::stun::StunClientCmd{.server = kServer, .password_algorithms = kSha256Listed});
+    alone(byoio::stun::StunClientCmd{.server = kServer,
+                                     .password_algorithm = byoio::stun::kPwdAlgSha256});
 }
 
 void turn_client_command() {
@@ -221,13 +224,16 @@ void turn_client_command() {
     config.reservation_token = 42;
     keep(&config);
 
-    alone(byoio::turn::TurnClientCmd{.kind = byoio::turn::TurnClientCmd::Kind::CreatePermission});
-    alone(byoio::turn::TurnClientCmd{.peer = kPeer});
-    alone(byoio::turn::TurnClientCmd{.channel = 0x4000});
-    alone(byoio::turn::TurnClientCmd{.data = {std::byte{1}, std::byte{2}}});
-    alone(byoio::turn::TurnClientCmd{.lifetime = 600});
-    alone(byoio::turn::TurnClientCmd{.requested_family = 6});
-    alone(byoio::turn::TurnClientCmd{.reservation_token = 42});
+    // `kind` has no default: it says what the command is. The rest have one,
+    // each being asked for by a kind of its own.
+    using Kind = byoio::turn::TurnClientCmd::Kind;
+    alone(byoio::turn::TurnClientCmd{.kind = Kind::CreatePermission});
+    alone(byoio::turn::TurnClientCmd{.kind = Kind::CreatePermission, .peer = kPeer});
+    alone(byoio::turn::TurnClientCmd{.kind = Kind::ChannelBind, .channel = 0x4000});
+    alone(byoio::turn::TurnClientCmd{.kind = Kind::SendTo, .data = {std::byte{1}, std::byte{2}}});
+    alone(byoio::turn::TurnClientCmd{.kind = Kind::Refresh, .lifetime = 600});
+    alone(byoio::turn::TurnClientCmd{.kind = Kind::Allocate, .requested_family = 6});
+    alone(byoio::turn::TurnClientCmd{.kind = Kind::Allocate, .reservation_token = 42});
 }
 
 void turn_client_credentials() {

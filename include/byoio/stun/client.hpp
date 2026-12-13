@@ -65,9 +65,13 @@ struct RawDatagram {
 // Application command: start a Binding transaction (with optional credentials
 // and a flag to add FINGERPRINT).
 struct StunClientCmd {
-    // Every field has a default member initializer, so that `StunClientCmd{.server = a}`
-    // compiles with the rest left out (IceAgentConfig says why).
-    TransportAddress server{};
+    // `server` has no default member initializer, and that is on purpose: a
+    // command is sent somewhere, so a braced command which leaves the server
+    // out is warned of under -Wextra, where one which leaves out the rest
+    // compiles, since the credentials and the flags all have defaults:
+    // `StunClientCmd{.server = a}` is the whole command (IceAgentConfig says
+    // when a field gets a default and when it does not).
+    TransportAddress server;
     std::optional<std::string> username{};  // short-term or long-term
     std::optional<std::string> password{};  // short-term key / long-term pw
     std::string realm{};                    // learned from 401 challenge

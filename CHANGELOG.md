@@ -144,11 +144,12 @@ people reading the history -- not a compatibility promise.
   project's warning flags, g++ and clang++ both: every default argument on a
   declaration a consumer reaches, left out by a call (twenty); the seven class
   templates written as `X<>`, and the converting constructor of `result`;
-  the nine configuration types, with each of their 69 fields set alone; a
-  type of the consumer's own for each of the nine concepts and for the one
+  the nine configuration types, with each of their 69 fields set -- alone, or
+  in a command beside the field that says what it is; a type of the
+  consumer's own for each of the nine concepts and for the one
   requires-clause, and a credential policy on each hook; every C++ code block
   of the tree's Markdown, ten, copied line for line and held to the file, so
-  a snippet that changes is compiled again; and twelve writings the headers
+  a snippet that changes is compiled again; and fourteen writings the headers
   refuse, which must fail with the compiler saying what each says it will.
   `coverage` reads the headers as `api_delta.py` does and requires the
   fixtures to name every default and every concept; `since REV` compiles a
@@ -158,18 +159,19 @@ people reading the history -- not a compatibility promise.
   reports a removed default argument and nothing of a tightened concept or a
   dropped include, so between the two every break is seen. The selftest's 46
   scenarios and the mutation test of them run in CI, with the check.
-  The first fixtures found four things. Nineteen fields of five of the nine
-  configuration types had no default member initializer, so that
-  `Config{.one_field = x}` did not compile under `-Wextra -Werror` (the first
-  entry under Fixed). The README's first snippet declared a reference it never
-  used. A comment in `ice/mdns.hpp` said a type that models both a generator
-  and a provider is rejected; the provider's overload takes it, the comment
-  says so now, and a fixture holds it -- the fixture that had been written for
-  that clause compiled against the header with the clause removed. And three
-  includes are needed only by a template's body once a consumer instantiates
-  it -- `ice/gather.hpp`'s of `ice/mdns.hpp`, `stun/client.hpp`'s of
-  `stun/txn_id.hpp` and `stun/auth.hpp`'s of `stun/integrity.hpp` -- so the
-  header check cannot see one of them go; the fixtures can.
+  The first fixtures found four things. Seventeen fields of five of the nine
+  configuration types had no default member initializer where leaving it out
+  means something, so that `Config{.one_field = x}` did not compile with
+  `-Wextra -Werror` (the first entry under Fixed). The README's first snippet
+  declared a reference it never used. A comment in `ice/mdns.hpp` said a type
+  that models both a generator and a provider is rejected; the provider's
+  overload takes it, the comment says so now, and a fixture holds it -- the
+  fixture that had been written for that clause compiled against the header
+  with the clause removed. And three includes are needed only by a template's
+  body once a consumer instantiates it -- `ice/gather.hpp`'s of
+  `ice/mdns.hpp`, `stun/client.hpp`'s of `stun/txn_id.hpp` and
+  `stun/auth.hpp`'s of `stun/integrity.hpp` -- so the header check cannot see
+  one of them go; the fixtures can.
 
 ### Changed
 
@@ -211,30 +213,36 @@ people reading the history -- not a compatibility promise.
   `URLError`, the sibling branch, which is how this one stayed untested from
   the tool's first commit; two tests now inject an `HTTPError`, for an RFC's
   number and for a draft's name.
-- **Every field of the nine configuration types the fixture check sets has a
-  default member initializer, so that one field can be set alone.** Nineteen
-  fields of five of them had none: `IceAgentConfig::local` and `remote`;
-  `GatherConfig::stun_servers` and `turn_servers`; `server`, `username`,
-  `password`, `realm` and `nonce` of `StunClientCmd`; `kind`, `peer`, `data`,
-  `lifetime`, `requested_family` and `reservation_token` of `TurnClientCmd`;
-  and the four strings of `TurnClient::Credentials`. What a value-initialized
-  configuration holds is the same as before (`TurnClientCmd::kind` is
-  `Allocate`, the enumerator it already held). But a configuration written
-  with one field, `IceAgentConfig{.lite = true}`, or the README's own
-  `tc.handle_write({.kind = ...})`, did not compile with `-Wextra -Werror`:
-  GCC and Clang warn of a field an initializer leaves out when it has no
-  default of its own. On the fixture
-  that sets each of the nine types' 69 fields alone, the headers before this
-  gave GCC 147 errors, one for each field left out, and Clang its first 20
-  (45 with its limit lifted: it does not warn of a field of class type);
-  they give none now.
+- **A field of a configuration type has a default member initializer where
+  leaving it out means something, so that such a field can be set alone.**
+  Seventeen fields of five of the nine configuration types had none:
+  `IceAgentConfig::local` and `remote`; `GatherConfig::stun_servers` and
+  `turn_servers`; `username`, `password`, `realm` and `nonce` of
+  `StunClientCmd`; `peer`, `data`, `lifetime`, `requested_family` and
+  `reservation_token` of `TurnClientCmd`; and the four strings of
+  `TurnClient::Credentials`. Each stands for something a consumer may well
+  not give: no credential yet, no server, no requested lifetime. What a
+  value-initialized configuration holds is the same as before. But a
+  configuration written with one field, `IceAgentConfig{.lite = true}`, or the
+  README's own `tc.handle_write({.kind = ...})`, did not compile with
+  `-Wextra -Werror`: a field an initializer leaves out is warned of when it
+  has no default of its own. On the fixture that sets the nine types' 69
+  fields, the headers before this gave GCC 124 errors, one for each field
+  left out, and Clang its first 20 (45 with its limit lifted: it names the
+  first field left out of each initializer, where GCC names each); they give
+  none now.
 
-  The nine types are what the fixture covers, and no more. By a walk of the
-  public headers, 124 other fields of 64 aggregates a consumer reaches have
-  no default member initializer -- the commands, events, datagrams and
-  attributes -- and a consumer who leaves one of those out after a designator
-  is warned of in the same way; one who names every field, as the README's
-  snippets do, is not. Those are left as they are.
+  The rule cuts both ways: two fields are left without a default on purpose.
+  `StunClientCmd::server` is where a command is sent, and `TurnClientCmd::kind`
+  is what the command is. With a default, `StunClientCmd{.username = "alice"}`
+  compiled and named no server, and `TurnClientCmd{.lifetime = 600}` read as
+  an Allocate. Both are warned of under `-Wextra` now -- each is the first
+  field of its struct, so Clang names it too -- and two fixtures under
+  `rejected/` hold that. No other public aggregate was touched. By a walk of
+  the public headers, 124 fields of 64 aggregates a consumer reaches have no
+  default member initializer: the `kind`, the address and the payload of the
+  commands, and the fields of the events, datagrams and attributes, which the
+  library writes and a consumer reads. They stay as they are.
 
 ## [0.20.0] — 2026-12-10
 

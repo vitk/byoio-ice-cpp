@@ -318,10 +318,10 @@ error.
 |---|---|
 | `01_default_arguments.cpp` | Every default argument on a declaration a consumer reaches, left out by a call: twenty, one function per site, its comment naming the header, the line and the text as `api_delta.py` reads them. The formatter breaks a comment longer than the column in two; `coverage` reads it as one. |
 | `02_default_template_arguments.cpp` | The seven class templates written as `X<>`, and the converting constructor of `result`, whose unnamed template parameter is left out. |
-| `03_config_aggregates.cpp` | The nine configuration types, value-initialized, with each of their 69 fields set on one and each set alone in an initializer. |
+| `03_config_aggregates.cpp` | The nine configuration types, value-initialized, with each of their 69 fields set on one and each set in an initializer -- alone, or, in a command, beside the field that says what the command is. That field has no default on purpose, and `rejected/` holds that a command without it does not compile. |
 | `04_consumer_models.cpp` | A type of the consumer's own for each of the nine concepts and for the one requires-clause (a provider that is not const, and a type that is both a generator and a provider); a provider of the consumer's own given to every class template that takes one; and two credential policies, one written on each hook, given to both servers. |
 | `05_documented_usage.cpp` | Every C++ code block of the tree's Markdown, ten, copied line for line between a `doc:` line and `end doc`, and the adapter loops the README describes. |
-| `rejected/` | Twelve writings the headers refuse, each saying in its first line what the compiler will print. |
+| `rejected/` | Fourteen writings the headers refuse, each saying in its first line what the compiler will print. |
 
 | Command | Role |
 |---|---|
@@ -368,25 +368,33 @@ Usage section says so.
 A rejected fixture's first line gives text the compiler prints, and the two
 compilers do not print the same text for a refused call: GCC answers a call
 with an argument of the wrong type by the invalid initialization, and Clang by
-the absence of a matching function. The twelve are static assertions, which
-both print alike.
+the absence of a matching function. Twelve are static assertions, which
+both print alike. The two others name the flag each compiler prints when a
+braced initializer leaves out a field with no default,
+`missing-field-initializers`.
 
 What the first fixtures found, in the tree they were written against:
 
-- Nineteen fields of five configuration types had no default member
-  initializer: `IceAgentConfig::local` and `remote`, `GatherConfig`'s two
-  lists of servers, `StunClientCmd`'s first five, six of `TurnClientCmd`, and
+- Seventeen fields of five configuration types had no default member
+  initializer where leaving it out means something: `IceAgentConfig::local`
+  and `remote`, `GatherConfig`'s two lists of servers, `username`, `password`,
+  `realm` and `nonce` of `StunClientCmd`, five of `TurnClientCmd`, and
   `TurnClient::Credentials`' four. A value-initialized configuration held the
   same values all the same, but `Config{.one_field = x}` did not compile
-  under `-Wextra -Werror`: GCC and Clang warn of a field an initializer leaves
-  out when it has no default of its own, and the README's own TURN snippet
-  writes `TurnClientCmd` that way. They have one now. That is the nine types
-  of `03_config_aggregates.cpp` and no more. On 2026-12-13 a walk of the
-  headers with libclang found 124 other fields of 64 public aggregates a
-  consumer reaches with none, among them `IceAgentCmd::kind` and the datagrams
-  a consumer hands to `handle_read`. A consumer who names every field is not
-  warned, and the README's snippets name every field; whether those are to
-  have defaults too is left open.
+  under `-Wextra -Werror`: a field an initializer leaves out is warned of when
+  it has no default of its own, and the README's own TURN snippet writes
+  `TurnClientCmd` that way. They have one now. Two fields of those types are
+  left without one on purpose: `StunClientCmd::server`, since a command is
+  sent somewhere, and `TurnClientCmd::kind`, since it says what the command
+  is -- with a default there, `StunClientCmd{.username = "alice"}` compiled
+  and named no server. `03_config_aggregates.cpp` sets its other fields
+  beside them, and two fixtures under `rejected/` hold that a command without
+  them does not compile. No other public aggregate was changed: on 2026-12-13
+  a walk of the headers with libclang found 124 fields of 64 public
+  aggregates a consumer reaches with none, among them `IceAgentCmd::kind` and
+  the datagrams a consumer hands to `handle_read`. They stay so: a default is
+  given where leaving it out means something, and a field every use of the
+  type needs has none.
 - The README's first snippet declared a reference it never used.
 - A comment in `ice/mdns.hpp` said a type that models both a generator and a
   provider is rejected. It is taken by the provider's overload. The fixture

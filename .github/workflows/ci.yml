@@ -235,10 +235,10 @@ jobs:
         # warning an error, and every Markdown block held as written.
         # --min 5: a fixture may go and the run stays meaningful; an empty
         # directory or a wrong path must fail, not pass as a run with nothing
-        # to compile. --min-rejected 12: the same of the writings refused.
+        # to compile. --min-rejected 14: the same of the writings refused.
         run: |
-          python3 tools/check_api_use.py check --min 5 --min-rejected 12
-          python3 tools/check_api_use.py check --cxx clang++ --min 5 --min-rejected 12
+          python3 tools/check_api_use.py check --min 5 --min-rejected 14
+          python3 tools/check_api_use.py check --cxx clang++ --min 5 --min-rejected 14
       - name: The fixtures name every default and every concept
         # The headers as api_delta.py reads them: every default argument on a
         # declaration a consumer reaches is named by a fixture, and every

@@ -140,7 +140,7 @@ void stream_read(byoio::netsim::SimStreamSocket& socket) {
 }
 
 void client_transaction(const byoio::stun::StunClientCmd& command) {
-    // default: byoio/stun/client.hpp:119 byoio::stun::StunClientTransaction::StunClientTransaction
+    // default: byoio/stun/client.hpp:123 byoio::stun::StunClientTransaction::StunClientTransaction
     // [rp = kDefaultRetxPolicy]
     const byoio::stun::StunClientTransaction<byoio::crypto::OpenSSLCrypto> transaction{command};
     keep(&transaction);
@@ -169,7 +169,7 @@ void tls_stream(SSL_CTX* context) {
 }
 
 void turn_client(const byoio::core::TransportAddress& server) {
-    // default: byoio/turn/client.hpp:198 byoio::turn::TurnClient::TurnClient [retx =
+    // default: byoio/turn/client.hpp:202 byoio::turn::TurnClient::TurnClient [retx =
     // byoio::stun::kDefaultRetxPolicy]
     const byoio::turn::TurnClient<byoio::crypto::OpenSSLCrypto> client{
         server, {"alice", "example.org", "secret", ""}};
