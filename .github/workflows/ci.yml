@@ -102,7 +102,13 @@ jobs:
   tools:
     name: tools (the repository's own checks)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Thirty minutes, from fifteen: with the fixture check the job took 697 s
+    # on a runner on 2026-12-13 (244 s and 230 s before it), 263 s of them the
+    # mutation test of the fixture check's selftest and 120 s its control. A
+    # margin of three minutes is less than a slow runner's and the package
+    # install helper's retries together, and a run that ends at the cap is
+    # red without anything being wrong.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:

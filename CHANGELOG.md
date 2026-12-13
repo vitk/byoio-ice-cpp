@@ -190,6 +190,13 @@ people reading the history -- not a compatibility promise.
   at once, the fault as met and found on the third attempt, package lists
   that cannot be fetched, a package that never arrives, and no package
   named.
+- **The `tools` CI job may run for thirty minutes, from fifteen.** With
+  the fixture check's steps the job took 697 seconds on a runner, where
+  it had taken 244 and 230 on the two pushes before: 263 of them are the
+  mutation test of the fixture check's selftest and 120 its control. Three
+  minutes of margin is less than a slow runner and the package install
+  helper's retries together, and a job that ends at its limit is red with
+  nothing wrong in the tree.
 
 ### Fixed
 
