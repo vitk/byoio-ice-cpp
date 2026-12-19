@@ -32,6 +32,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.22.0] — 2026-12-19
+
 ### Added
 
 - **The TURN client asks for an even relayed port (RFC 8656 §7.1, §18.7).**
