@@ -129,13 +129,14 @@ real sockets anywhere in the test.
 | Test file | Covers |
 | --- | --- |
 | `tests/turn_tests.cpp` | Message/attribute codec round-trips, ChannelData framing |
-| `tests/turn_client_tests.cpp` (and six more files of the same executable, one of which holds no case) | `TurnClient`: Allocate success/401-reauth/300-alternate/403-forbidden/timeout, Refresh+Delete, CreatePermission, ChannelBind, Send/Data, ChannelData, refresh/expiry timers |
+| `tests/turn_client_tests.cpp` (and seven more files of the same executable, one of which holds no case) | `TurnClient`: Allocate success/401-reauth/300-alternate/403-forbidden/timeout, Refresh+Delete, CreatePermission, ChannelBind, Send/Data, ChannelData, refresh/expiry timers |
 | `tests/turn_server_tests.cpp` (and six more files of the same executable) | `TurnServerAgent`: Allocate + deferred relay bind, a relay socket on an even port, all error codes (437/440/441/442/443/486/508), CreatePermission/ChannelBind, Send->SendToPeer, peer Data/ChannelData relay, retransmission idempotency, expiry |
 | `tests/netsim_turn_tests.cpp` | The real client+server pair driven over `byoio::netsim`, proving a relay candidate bypasses a Symmetric-NAT'd client's own mapping/filtering end to end; the same client asking that server for an even relayed port, and for the reserved pair and the token it does not provision |
 
-The client executable is built from seven `.cpp` files and the server from
+The client executable is built from eight `.cpp` files and the server from
 seven -- `turn_client_delete_tests.cpp`, `turn_client_relay_tests.cpp`,
-`turn_client_even_port_tests.cpp`, ... --
+`turn_client_even_port_tests.cpp`,
+`turn_client_allocate_success_tests.cpp`, ... --
 with their fixtures in `tests/turn_client_support.hpp` and
 `tests/turn_server_support.hpp`. One of the client's files holds no case:
 `turn_client_names.cpp` includes `byoio/turn/client.hpp` alone and names what
@@ -227,12 +228,27 @@ The event also says what a success did not give of what the request asked
 (§7.2), as a server that did not honour it gives: `odd_port`, when EVEN-PORT
 was in the request and the relayed port is odd; `no_reservation_token`, when
 the R bit was and the success brought no token; `other_address_family`, when
-a family was requested and the relayed address is in another. The allocation
+the relayed address is in another family than the one requested, or than
+IPv4 when none was -- the family an ordinary Allocate is for -- and no
+`reservation_token` was presented: the address a token reserved is its own.
+The allocation
 stands, on the address it was given: an application that cannot use it
 deletes it (`start_delete()`), and whether it can handle the families of
 `relayed` and `srflx` is its own to judge, as §7.3 asks of the client. The
 parity of an allocation made with a `reservation_token` is not judged: the
 port a token reserved is the one above an even one, odd by design.
+
+A success that lacks what §7.2 has it carry is not applied. An Allocate
+success without XOR-RELAYED-ADDRESS or XOR-MAPPED-ADDRESS, or whose LIFETIME
+is missing or zero, fails the Allocate: no `Allocated` is reported, nothing is
+kept, the client is Idle again, and an `Error` (category `Parse`) names the
+attribute that is missing. A Refresh success without LIFETIME fails the
+refresh the same way, and the allocation keeps the deadline it had (§8.3);
+the Delete's own success needs no LIFETIME. The response is the server's own,
+it having passed the integrity check, so nothing is waited for: the
+application asks again. The server may hold the allocation the client cannot
+use until its lifetime runs out, and an Allocate from the same transport
+address is answered 437 until then.
 
 A response the server must sign or fingerprint but has no room for (a
 challenge whose realm puts it within a few bytes of the message limit) is

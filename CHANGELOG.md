@@ -59,13 +59,36 @@ people reading the history -- not a compatibility promise.
   RESERVATION-TOKEN, and one that asked for an address family and was
   granted another, were each reported `Allocated` with nothing to tell them
   from a success that gave what was asked. The event has three fields for
-  it: `odd_port`, `no_reservation_token` and `other_address_family`. The
+  it: `odd_port`, `no_reservation_token` and `other_address_family`; the
+  last is also set when no family was requested and the relayed address is
+  not IPv4, the family an ordinary Allocate is for (RFC 8656 §7.2), while an
+  allocation a `reservation_token` asked for is not judged. The
   allocation stands on the address `relayed` names: an application that
   cannot use it deletes it (`start_delete()`), and whether it can handle the
   address families of `relayed` and `srflx` is its own to judge, as RFC 8656
   §7.3 asks. The parity of an allocation made with a `reservation_token` is
   not judged: the port a token reserved is the one above an even one, odd by
   design.
+- **A TURN Allocate success that lacks an attribute it must carry is no
+  longer reported as an allocation (RFC 8656 §7.2, §8.3, RFC 8489 §6.3.3; a
+  behaviour change).** An Allocate success without XOR-RELAYED-ADDRESS was
+  reported `Allocated` with the relayed address 0.0.0.0:0, one without
+  XOR-MAPPED-ADDRESS with that for the server-reflexive address, and one
+  without LIFETIME, or with LIFETIME zero, with a lifetime of zero, which
+  closed the allocation on the next timer tick; in each the client was
+  `allocated()`. The STUN client already failed a Binding success without
+  XOR-MAPPED-ADDRESS; the TURN client now fails such an Allocate the same
+  way: no `Allocated`, nothing kept, the client Idle, and an `Error` of
+  category `Parse` naming the attribute that is missing. Nothing is waited
+  for, the response being the server's own. The server may hold the
+  allocation until its lifetime runs out, and an Allocate from the same
+  transport address is answered 437 until then. A Refresh success without
+  LIFETIME fails the refresh the same way -- it was reported refreshed for
+  the lifetime granted before -- and the allocation keeps the deadline it
+  had. The coturn driver's scripted peer answered an Allocate success
+  without XOR-MAPPED-ADDRESS, and its scenarios P2 and P5 passed on that;
+  the peer carries the attribute now, and its old answer is a scenario of
+  its own, P13, which expects the client to refuse it.
 
 ### Changed (breaking while 0.x)
 

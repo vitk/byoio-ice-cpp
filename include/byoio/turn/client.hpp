@@ -175,14 +175,22 @@ struct TurnClientEvent {
     std::optional<std::uint64_t> reservation_token{};
     // Allocated: what the request asked of the relayed port and the success
     // did not give. RFC 8656 §7.2 has the server grant an even port to
-    // EVEN-PORT, a RESERVATION-TOKEN with the R bit and the family that
-    // REQUESTED-ADDRESS-FAMILY named, or answer 508 (§7.4); a success without
-    // one of them is a server that did not honour the request. The
-    // allocation stands, on the address `relayed` names, and the application
-    // decides: one that cannot use it deletes it (start_delete()).
+    // EVEN-PORT, a RESERVATION-TOKEN with the R bit and the relayed address
+    // in the family REQUESTED-ADDRESS-FAMILY named -- IPv4 when none was
+    // named, the family an ordinary Allocate is for -- or answer 508 (§7.4);
+    // a success without one of them is a server that did not honour the
+    // request. The allocation stands, on the address `relayed` names, and the
+    // application decides: one that cannot use it deletes it (start_delete()).
+    // A success that lacks XOR-RELAYED-ADDRESS or XOR-MAPPED-ADDRESS, or
+    // whose LIFETIME is missing or zero, is not applied at all (§7.2): the
+    // Allocate fails, an Error names what is missing and the client is Idle.
+    // The same of a Refresh success without LIFETIME (§8.3): the refresh
+    // fails and the allocation keeps the deadline it had.
     bool odd_port = false;              // EVEN-PORT was in the request; the relayed port is odd
     bool no_reservation_token = false;  // the R bit was in it; the success brought no token
-    bool other_address_family = false;  // a family was asked; `relayed` is of another one
+    // No RESERVATION-TOKEN was in the request, and `relayed` is in another
+    // family than the one requested, or than IPv4.
+    bool other_address_family = false;
 };
 
 // Outbound bytes to send to the TURN server.

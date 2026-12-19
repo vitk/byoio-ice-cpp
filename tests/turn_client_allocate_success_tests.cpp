@@ -1,0 +1,268 @@
+// What the TURN client applies of a success (RFC 8656 §7.2, §7.3, §8.3). An
+// Allocate success is applied only when it carries XOR-RELAYED-ADDRESS,
+// XOR-MAPPED-ADDRESS and a LIFETIME that is more than zero: without one of
+// them the Allocate fails, no allocation is reported or kept, the client is
+// Idle again and an Error names what is missing. A Refresh success without
+// LIFETIME fails the refresh, and the allocation keeps the deadline it had;
+// the Delete's own success needs none. The relayed address is judged against
+// the family the request asked for, which is IPv4 when it named none; one a
+// RESERVATION-TOKEN asked for is not judged.
+#include <chrono>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <utility>
+
+#include "byoio/core/bytes.hpp"
+#include "byoio/core/transport_address.hpp"
+#include "byoio/stun/codec.hpp"
+#include "byoio/stun/message.hpp"
+#include "byoio/turn/attr.hpp"
+#include "byoio/turn/client.hpp"
+#include "byoio/turn/codec.hpp"
+#include "doctest.h"
+#include "turn_client_support.hpp"
+
+using namespace byoio::core;
+using namespace byoio::stun;
+using namespace byoio::turn;
+
+using namespace byoio::test;
+
+namespace {
+
+using Seconds = std::chrono::seconds;
+
+const TransportAddress kRelayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
+const TransportAddress kSrflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+// What the Allocate that fails is granted: other addresses, to tell them from
+// the ones the next Allocate is granted.
+const TransportAddress kOtherRelayed = TransportAddress::ipv4({198, 51, 100, 51}, 50001);
+const TransportAddress kOtherSrflx = TransportAddress::ipv4({192, 0, 2, 2}, 32854);
+const TransportAddress kRelayed6 =
+    TransportAddress::ipv6({0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 50000);
+constexpr std::uint64_t kToken = 0x0123456789ABCDEFULL;
+
+// The one request the client has queued; the case fails if there is none, or
+// if there is more than one.
+Bytes one_request(Harness& h) {
+    const auto out = h.drain_one();
+    CHECK(!h.tc.poll_write().has_value());
+    return out.bytes;
+}
+
+// The 401 dance for `cmd`: the request, the challenge, and the request as it
+// is re-issued under the challenge's credentials. The signed request's
+// transaction id.
+TxnId challenged(Harness& h, TurnClientCmd cmd) {
+    h.send(std::move(cmd));
+    const auto first = turn_txn_of(to_span(one_request(h)));
+    h.deliver(
+        make_error(first, kMethodAllocate, 401, "Unauthenticated", "example.org", "nonce123"));
+    CHECK(!h.poll_event().has_value());
+    return turn_txn_of(to_span(one_request(h)));
+}
+
+// A success of `method` carrying what is given and nothing else.
+Bytes success(TxnId txn, std::uint16_t method, std::optional<TransportAddress> relayed,
+              std::optional<TransportAddress> srflx, std::optional<std::uint32_t> lifetime) {
+    TurnMessage m;
+    m.method = method;
+    m.cls = MsgClass::Success;
+    m.txn_id = txn;
+    if (relayed) {
+        m.attrs.push_back({kAttrXorRelayedAddress, TurnAttrValue{XorRelayedAddress{*relayed}}});
+    }
+    if (srflx)
+        m.attrs.push_back(shared_attr(kAttrXorMappedAddress, AttrValue{XorMappedAddr{*srflx}}));
+    if (lifetime) m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{*lifetime}}});
+    return unwrap(byoio::turn::encode(m));
+}
+
+// The one event queued; the case fails if there is none, or if there is more
+// than one.
+TurnClientEvent one_event(Harness& h) {
+    const auto ev = h.poll_event();
+    REQUIRE(ev.has_value());
+    CHECK(!h.poll_event().has_value());
+    return *ev;
+}
+
+// How far in the future the client's wake-up is; the case fails if it has none.
+Seconds wake_in(Harness& h) {
+    const auto wake = h.tc.poll_timeout();
+    REQUIRE(wake.has_value());
+    return std::chrono::duration_cast<Seconds>(*wake - TurnClientTestAccess::get_now());
+}
+
+// The Allocate failed on its success: one Error names `missing`, no allocation
+// is reported or kept, and the client is Idle with nothing armed and no
+// transaction left -- so a plain Allocate goes out next and is granted like
+// any other.
+void check_allocate_failed(Harness& h, const char* missing) {
+    const auto ev = one_event(h);
+    CHECK(ev.kind == TurnClientEvent::Kind::Error);
+    CHECK(ev.error.category == ErrorCategory::Parse);
+    CHECK(ev.error.code == 0);
+    CHECK(ev.error.message ==
+          std::optional<std::string>{std::string{"Allocate success without "} + missing});
+    CHECK(!h.tc.allocated());
+    CHECK(!h.tc.closed());
+    CHECK(!h.tc.relayed_address().has_value());
+    CHECK(!h.tc.poll_timeout().has_value());
+    CHECK(!h.tc.poll_write().has_value());
+
+    // Nothing of the failed Allocate is kept. The application asks again: the
+    // request goes out signed, with the nonce the challenge gave before, is
+    // granted another address and another lifetime, and reports exactly those.
+    h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+    const auto again = turn_txn_of(to_span(one_request(h)));
+    h.deliver(sign(make_alloc_success(again, kRelayed, kSrflx, 300)));
+    const auto allocated = one_event(h);
+    CHECK(allocated.kind == TurnClientEvent::Kind::Allocated);
+    CHECK(allocated.relayed == kRelayed);
+    CHECK(allocated.srflx == kSrflx);
+    CHECK(allocated.lifetime == 300);
+    CHECK(h.tc.relayed_address() == std::optional<TransportAddress>{kRelayed});
+    // A 300 s grant is refreshed 60 s before it ends.
+    CHECK(wake_in(h) == Seconds{240});
+}
+
+}  // namespace
+
+TEST_SUITE("TurnClient sans-IO: what a success must carry (RFC 8656 §7.2, §8.3)") {
+    TEST_CASE("An Allocate success without XOR-RELAYED-ADDRESS fails the Allocate") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const auto txn = challenged(h, make_cmd(TurnClientCmd::Kind::Allocate));
+        h.deliver(sign(success(txn, kMethodAllocate, {}, kOtherSrflx, 600)));
+        check_allocate_failed(h, "XOR-RELAYED-ADDRESS");
+    }
+
+    TEST_CASE("An Allocate success without XOR-MAPPED-ADDRESS fails the Allocate") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const auto txn = challenged(h, make_cmd(TurnClientCmd::Kind::Allocate));
+        h.deliver(sign(success(txn, kMethodAllocate, kOtherRelayed, {}, 600)));
+        check_allocate_failed(h, "XOR-MAPPED-ADDRESS");
+    }
+
+    TEST_CASE("An Allocate success without LIFETIME fails the Allocate") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const auto txn = challenged(h, make_cmd(TurnClientCmd::Kind::Allocate));
+        h.deliver(sign(success(txn, kMethodAllocate, kOtherRelayed, kOtherSrflx, {})));
+        check_allocate_failed(h, "LIFETIME");
+    }
+
+    TEST_CASE("An Allocate success with LIFETIME zero fails the Allocate") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        // RFC 8656 §7.2 has the server grant its default lifetime or more: a
+        // LIFETIME of zero grants none. Applied, it reported Allocated and
+        // closed the allocation on the next tick.
+        const auto txn = challenged(h, make_cmd(TurnClientCmd::Kind::Allocate));
+        h.deliver(sign(success(txn, kMethodAllocate, kOtherRelayed, kOtherSrflx, 0)));
+        check_allocate_failed(h, "LIFETIME");
+    }
+
+    TEST_CASE(
+        "A Refresh success without LIFETIME fails the refresh, and the allocation keeps its "
+        "deadline") {
+        bool with_lifetime = false;
+        SUBCASE("without LIFETIME") {}
+        SUBCASE("with LIFETIME, for contrast: the refresh is taken") {
+            with_lifetime = true;
+        }
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const auto txn = challenged(h, make_cmd(TurnClientCmd::Kind::Allocate));
+        h.deliver(sign(make_alloc_success(txn, kRelayed, kSrflx, 600)));
+        CHECK(one_event(h).kind == TurnClientEvent::Kind::Allocated);
+
+        // A 600 s grant is refreshed 60 s before it ends: the request goes out
+        // by itself then.
+        h.advance(Seconds{540});
+        const auto request = one_request(h);
+        const auto decoded = byoio::turn::decode(to_span(request));
+        REQUIRE(decoded);
+        CHECK(decoded.value().method == kMethodRefresh);
+        h.deliver(sign(success(decoded.value().txn_id, kMethodRefresh, {}, {},
+                               with_lifetime ? std::optional<std::uint32_t>{300} : std::nullopt)));
+        const auto ev = one_event(h);
+        if (with_lifetime) {
+            CHECK(ev.kind == TurnClientEvent::Kind::AllocationRefreshed);
+            CHECK(ev.lifetime == 300);
+            CHECK(wake_in(h) == Seconds{240});
+        } else {
+            CHECK(ev.kind == TurnClientEvent::Kind::Error);
+            CHECK(ev.error.category == ErrorCategory::Parse);
+            CHECK(ev.error.message ==
+                  std::optional<std::string>{"Refresh success without LIFETIME"});
+            // The allocation is as it was: its address, and the deadline the
+            // Allocate set, 600 s from it. No refresh is armed.
+            CHECK(h.tc.allocated());
+            CHECK(h.tc.relayed_address() == std::optional<TransportAddress>{kRelayed});
+            CHECK(wake_in(h) == Seconds{60});
+            h.advance(Seconds{60});
+            CHECK(one_event(h).kind == TurnClientEvent::Kind::AllocationClosed);
+            CHECK(h.tc.closed());
+        }
+    }
+
+    TEST_CASE("The Delete's own success needs no LIFETIME") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const auto txn = challenged(h, make_cmd(TurnClientCmd::Kind::Allocate));
+        h.deliver(sign(make_alloc_success(txn, kRelayed, kSrflx, 600)));
+        CHECK(one_event(h).kind == TurnClientEvent::Kind::Allocated);
+
+        h.send(make_cmd(TurnClientCmd::Kind::Delete));
+        const auto request = one_request(h);
+        const auto decoded = byoio::turn::decode(to_span(request));
+        REQUIRE(decoded);
+        CHECK(decoded.value().method == kMethodRefresh);
+        h.deliver(sign(success(decoded.value().txn_id, kMethodRefresh, {}, {}, {})));
+        CHECK(one_event(h).kind == TurnClientEvent::Kind::AllocationClosed);
+        CHECK(h.tc.closed());
+    }
+
+    TEST_CASE("A plain Allocate granted an IPv4 relayed address: no other family is said") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const auto txn = challenged(h, make_cmd(TurnClientCmd::Kind::Allocate));
+        h.deliver(sign(make_alloc_success(txn, kRelayed, kSrflx, 600)));
+        const auto ev = one_event(h);
+        CHECK(ev.kind == TurnClientEvent::Kind::Allocated);
+        CHECK(!ev.other_address_family);
+    }
+
+    TEST_CASE("A plain Allocate granted an IPv6 relayed address: Allocated says so") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        // RFC 8656 §7.2: asked for no family, the server allocates an IPv4
+        // relayed transport address, or answers 440.
+        const auto txn = challenged(h, make_cmd(TurnClientCmd::Kind::Allocate));
+        h.deliver(sign(success(txn, kMethodAllocate, kRelayed6, kSrflx, 600)));
+        const auto ev = one_event(h);
+        CHECK(ev.kind == TurnClientEvent::Kind::Allocated);
+        CHECK(ev.other_address_family);
+        CHECK(ev.relayed == kRelayed6);
+        CHECK(h.tc.allocated());
+    }
+
+    TEST_CASE(
+        "An Allocate with a RESERVATION-TOKEN granted an address of either family: no other "
+        "family is said") {
+        // The port a token reserved decides its own family; none is asked.
+        const bool six = GENERATE(false, true);
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const auto txn =
+            challenged(h, make_cmd(TurnClientCmd::Kind::Allocate, {}, 0, {}, {}, {}, kToken));
+        h.deliver(sign(success(txn, kMethodAllocate, six ? kRelayed6 : kRelayed, kSrflx, 600)));
+        const auto ev = one_event(h);
+        CHECK(ev.kind == TurnClientEvent::Kind::Allocated);
+        CHECK(!ev.other_address_family);
+    }
+}

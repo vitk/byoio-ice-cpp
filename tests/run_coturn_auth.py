@@ -99,7 +99,9 @@ this library's clients must verify, and a client whose writing this library's
 servers must verify and whose HMAC reads this library's signatures. Its
 check() is run first, as the reader's is. Its independence is partial -- the
 code and the codec are its own, the reader of the RFC is the same one -- and
-docs/conformance.md says so.
+docs/conformance.md says so. Its Allocate success carries what RFC 8656,
+Section 7.2 has it carry; made to leave XOR-MAPPED-ADDRESS out, it is what
+holds this library's TURN client to refusing that success (P13).
 
   P1 a foreign server lists     This Binding client names SHA-256, the first
      SHA-256 first               on the list; the foreign server verifies its
@@ -143,6 +145,14 @@ docs/conformance.md says so.
                                  algorithm not on the list are each a 400; a
                                  signature of another password is a 401 with
                                  a nonce and the list, nothing signed.
+ P13 an Allocate success        The foreign server leaves XOR-MAPPED-ADDRESS
+     without XOR-MAPPED-ADDRESS  out of a success RFC 8656, Section 7.2 has
+                                 it carry. The client fails the Allocate on
+                                 that success, naming the attribute, and
+                                 writes nothing after it. Until the peer
+                                 carried the attribute this was the success
+                                 of every scenario against it, and the client
+                                 took it for an allocation.
 
 Exit 77 only when turnserver or turnutils_uclient is not on PATH. Anything
 else that goes wrong fails, with the logs of the scenario that failed.
@@ -166,10 +176,10 @@ import rfc8489_peer as peer  # noqa: E402
 
 # The reader and the peer are instruments, so their own check() is run first
 # and must find at least the claims each found when it was last added to: the
-# reader's on 2026-12-13, the peer's on 2026-12-12. One emptied of them is
+# reader's on 2026-12-13, the peer's on 2026-12-19. One emptied of them is
 # noticed.
 READER_CLAIMS_AT_LEAST = 55
-PEER_CLAIMS_AT_LEAST = 56
+PEER_CLAIMS_AT_LEAST = 58
 # A nonce coturn issues lives --stale-nonce seconds, one here; this is longer.
 STALE_AFTER = 2.5
 REALM = "example.org"
@@ -1168,6 +1178,46 @@ def scenario_peer_forged(client, server, turnserver, uclient):
     return "Binding: " + forged_success(client, "binding", "P9") + "; TURN: " + forged_success(client, "turn", "P9")
 
 
+def success_without_mapped(client, name):
+    """A foreign server made to leave XOR-MAPPED-ADDRESS out of its Allocate
+    success, which RFC 8656, Section 7.2 has the response carry. Until the
+    peer carried the attribute, this was the success of every scenario
+    against it and this library's client took it for an allocation. Now the
+    success verifies, the client fails the Allocate on it, naming the
+    attribute, and writes nothing after it."""
+    log, seen, lines = against_foreign(client, "turn", algorithms=BOTH, no_mapped=True)
+    require(len(seen) == 2, f"{name}: {len(seen)} requests reached the foreign server, the bare Allocate and the signed one wanted")
+    bare, retry = read_requests(seen, name)
+    require(
+        is_bare(bare, stun.ALLOCATE) and is_foreign_offer(seen[0].answer, BOTH)
+        and negotiated_as(retry, seen[0].answer, stun.SHA256),
+        f"{name}: the requests: {bare} {retry}",
+    )
+    served = seen[1]
+    require(
+        served.refusal is None and served.verified == stun.MESSAGE_INTEGRITY_SHA256
+        and served.answer.cls == 2 and signed_with(served.answer, stun.MESSAGE_INTEGRITY_SHA256)
+        and served.answer.has(stun.XOR_RELAYED_ADDRESS) and served.answer.has(stun.LIFETIME)
+        and not served.answer.has(stun.XOR_MAPPED_ADDRESS),
+        f"{name}: the success, as it went: {served.answer}",
+    )
+    require(
+        [message.txn for message in log.of("SEND", "client")] == [bare.txn, retry.txn],
+        f"{name}: what the client wrote: {log.of('SEND', 'client')}",
+    )
+    require(
+        log.result == "RESULT fail turn: Error for Allocate"
+        and [event.split(" ", 1)[1] for event in log.events] == ["Error code=0 detail=Allocate success without XOR-MAPPED-ADDRESS"],
+        f"{name}: the client: {log.result!r} {log.events}",
+    )
+    require(same_wire(log, "client", lines, "peer"), f"{name}: the two ends did not write the same bytes")
+    return "a signed Allocate success without XOR-MAPPED-ADDRESS: the client failed the Allocate on it, naming the attribute, and wrote nothing after it"
+
+
+def scenario_peer_success_without_mapped(client, server, turnserver, uclient):
+    return success_without_mapped(client, "P13")
+
+
 def our_offer(server, name, kind):
     """A foreign client answering this server's challenge, with a Binding or
     with an allocation: the challenge is this library's, the retry is the
@@ -1202,10 +1252,12 @@ def scenario_offer_turn(client, server, turnserver, uclient):
     require(
         [attempt.message.method_name for attempt in attempts] == ["Allocate", "CreatePermission", "Refresh"]
         and attempts[0].message.has(stun.XOR_RELAYED_ADDRESS)
+        and attempts[0].message.has(stun.LIFETIME)
+        and attempts[0].message.has(stun.XOR_MAPPED_ADDRESS)
         and attempts[2].message.value(stun.LIFETIME) == bytes(4),
-        f"P11: our answers: {[attempt.message for attempt in attempts]}",
+        f"P11: our answers: {'; '.join(str(attempt.message) for attempt in attempts)}",
     )
-    return "Allocate, CreatePermission and a Refresh that deletes, each answer verified by the foreign client's own HMAC"
+    return "Allocate, CreatePermission and a Refresh that deletes, each answer verified by the foreign client's own HMAC; the Allocate success with what RFC 8656, Section 7.2 has it carry"
 
 
 def scenario_refusals(client, server, turnserver, uclient):
@@ -1419,6 +1471,7 @@ SCENARIOS = [
     ("P10 our server's offer", scenario_offer_binding),
     ("P11 the same, an allocation", scenario_offer_turn),
     ("P12 what our server refuses", scenario_refusals),
+    ("P13 an Allocate success without XOR-MAPPED-ADDRESS", scenario_peer_success_without_mapped),
 ]
 
 

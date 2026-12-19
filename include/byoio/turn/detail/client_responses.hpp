@@ -136,21 +136,32 @@ inline void TurnClient<CP>::extract_addr(const TurnMessage& msg, TransportAddres
     }
 }
 
+// An Allocate success is applied only when it carries what RFC 8656 §7.2 has
+// an Allocate success carry: XOR-RELAYED-ADDRESS, LIFETIME and
+// XOR-MAPPED-ADDRESS, the lifetime granted being the server's default or
+// more. RFC 8489 §6.3.3: before the client processes a success it does "any
+// additional checking that the method or the specific usage requires" -- the
+// STUN client's Binding checks its mapped address on that clause
+// (stun/client.hpp). Without a relayed address there is nothing to advertise
+// and without a lifetime nothing to keep, and a default address is not one:
+// reported as Allocated, 0.0.0.0:0 was an address the application could send
+// to. The transaction fails instead, at once and by name.
 template <class CP>
 inline result<void, Error> TurnClient<CP>::handle_allocate_success(Pending& p,
                                                                    const TurnMessage& msg) {
-    alloc_.lifetime = 0;
+    std::optional<TransportAddress> relayed;
+    std::optional<TransportAddress> srflx;
+    std::optional<std::uint32_t> lifetime;
     std::optional<std::uint64_t> token;
     for (const auto& a : msg.attrs) {
         if (a.type == kAttrXorRelayedAddress) {
-            if (const auto* v = std::get_if<XorRelayedAddress>(&a.value)) alloc_.relayed = v->addr;
+            if (const auto* v = std::get_if<XorRelayedAddress>(&a.value)) relayed = v->addr;
         } else if (a.type == kAttrXorMappedAddress) {
             if (const auto* sv = std::get_if<AttrValue>(&a.value)) {
-                if (const auto* x = std::get_if<byoio::stun::XorMappedAddr>(sv))
-                    alloc_.srflx = x->addr;
+                if (const auto* x = std::get_if<byoio::stun::XorMappedAddr>(sv)) srflx = x->addr;
             }
         } else if (a.type == kAttrLifetime) {
-            if (const auto* v = std::get_if<Lifetime>(&a.value)) alloc_.lifetime = v->seconds;
+            if (const auto* v = std::get_if<Lifetime>(&a.value)) lifetime = v->seconds;
         } else if (a.type == kAttrReservationToken) {
             // RFC 8656 §18.10: "The server includes this attribute in a
             // success response to tell the client about the token", and does
@@ -160,23 +171,58 @@ inline result<void, Error> TurnClient<CP>::handle_allocate_success(Pending& p,
             if (const auto* v = std::get_if<ReservationToken>(&a.value)) token = v->token;
         }
     }
+    const char* missing = !relayed ? "XOR-RELAYED-ADDRESS"
+                          : !srflx ? "XOR-MAPPED-ADDRESS"
+                                   : nullptr;
+    if (missing || !lifetime || *lifetime == 0) {
+        // The response passed the integrity check a signed request's response
+        // must pass, so it is the server's own answer, and a retransmission
+        // would bring the same one: nothing is waited for. The client is Idle
+        // as after any Allocate that failed, for the application to ask again.
+        // The server may hold an allocation the client cannot use until its
+        // lifetime runs out; one asked for again from the same transport
+        // address is answered 437 (§7.2), and the client sends no Delete.
+        terminal_recover(kMethodAllocate, p.lifetime);
+        emit(TurnClientEvent{
+            TurnClientEvent::Kind::Error,
+            {},
+            {},
+            0,
+            {},
+            0,
+            {},
+            Error{ErrorCategory::Parse, 0,
+                  std::string{"Allocate success without "} + (missing ? missing : "LIFETIME")}});
+        return {};
+    }
+    alloc_.relayed = *relayed;
+    alloc_.srflx = *srflx;
+    alloc_.lifetime = *lifetime;
     // What the request asked and the success did not give (RFC 8656 §7.2):
     // an even port to EVEN-PORT, the R bit included; a token with the R bit;
     // the relayed address in the family REQUESTED-ADDRESS-FAMILY named. The
     // mapped address is not judged by it: the family asked for is the
     // relayed address's. The parity of an allocation made with a token is not
     // judged either, that port being the one above an even one.
+    //
+    // RFC 8656 §7.2: "If the REQUESTED-ADDRESS-FAMILY attribute is absent and
+    // the server supports the IPv4 address family, the server MUST allocate an
+    // IPv4 relayed transport address for the TURN client" -- and answers 440
+    // if it does not support it. So an ordinary request is one for IPv4. One
+    // that presents a RESERVATION-TOKEN asks for the reserved address, whose
+    // family the token decides: none is assumed of it.
     const auto granted_family =
-        alloc_.relayed.family == byoio::core::Family::IPv4 ? kFamilyIpv4 : kFamilyIpv6;
+        relayed->family == byoio::core::Family::IPv4 ? kFamilyIpv4 : kFamilyIpv6;
+    const auto asked_family = p.requested_family ? *p.requested_family : kFamilyIpv4;
     TurnClientEvent allocated{};
     allocated.kind = TurnClientEvent::Kind::Allocated;
-    allocated.relayed = alloc_.relayed;
-    allocated.srflx = alloc_.srflx;
-    allocated.lifetime = alloc_.lifetime;
+    allocated.relayed = *relayed;
+    allocated.srflx = *srflx;
+    allocated.lifetime = *lifetime;
     allocated.reservation_token = token;
-    allocated.odd_port = p.even_port && alloc_.relayed.port % 2 != 0;
+    allocated.odd_port = p.even_port && relayed->port % 2 != 0;
     allocated.no_reservation_token = p.reserve_pair && !token;
-    allocated.other_address_family = p.requested_family && granted_family != *p.requested_family;
+    allocated.other_address_family = !p.reservation_token && granted_family != asked_family;
     state_ = State::Allocated;
     arm_allocation_timers();
     emit(std::move(allocated));
@@ -186,11 +232,6 @@ inline result<void, Error> TurnClient<CP>::handle_allocate_success(Pending& p,
 template <class CP>
 inline result<void, Error> TurnClient<CP>::handle_refresh_success(Pending& p,
                                                                   const TurnMessage& msg) {
-    for (const auto& a : msg.attrs) {
-        if (a.type == kAttrLifetime) {
-            if (const auto* v = std::get_if<Lifetime>(&a.value)) alloc_.lifetime = v->seconds;
-        }
-    }
     // Transaction ownership (mirrors terminal_recover): only the Delete
     // transaction's own success (a Refresh with LIFETIME=0) closes the
     // allocation. An ordinary Refresh that was already pending when the
@@ -203,24 +244,48 @@ inline result<void, Error> TurnClient<CP>::handle_refresh_success(Pending& p,
         cancel_all();
         emit(TurnClientEvent{
             TurnClientEvent::Kind::AllocationClosed, {}, {}, 0, {}, 0, {}, Error{}});
-    } else {
-        // Expiry bookkeeping is always truthful -- the grant extends
-        // the allocation regardless of maintenance policy (skipping it
-        // left the client closing a live allocation early, or Allocated
-        // past its real deadline, after a suspended Refresh + failed
-        // Delete). Only the automatic refresh scheduling is suppressed
-        // while maintenance is suspended.
-        alloc_expiry_at_ = TurnClient::now() + std::chrono::seconds(alloc_.lifetime);
-        if (alloc_maintenance_eligible(p)) arm_allocation_timers();
-        emit(TurnClientEvent{TurnClientEvent::Kind::AllocationRefreshed,
-                             alloc_.relayed,
-                             alloc_.srflx,
-                             alloc_.lifetime,
+        return {};
+    }
+    // RFC 8656 §8.3: "If the client receives a success response to its Refresh
+    // request with a non-zero lifetime, it updates its copy of the allocation
+    // data structure with the time-to-expiry value contained in the response."
+    // A success without LIFETIME gives no value to update by: the refresh is
+    // not known to have succeeded. It fails as one answered with an error
+    // does, and the allocation keeps the deadline it had.
+    std::optional<std::uint32_t> lifetime;
+    for (const auto& a : msg.attrs) {
+        if (a.type == kAttrLifetime) {
+            if (const auto* v = std::get_if<Lifetime>(&a.value)) lifetime = v->seconds;
+        }
+    }
+    if (!lifetime) {
+        emit(TurnClientEvent{TurnClientEvent::Kind::Error,
+                             {},
                              {},
                              0,
                              {},
-                             Error{}});
+                             0,
+                             {},
+                             Error{ErrorCategory::Parse, 0, "Refresh success without LIFETIME"}});
+        return {};
     }
+    alloc_.lifetime = *lifetime;
+    // Expiry bookkeeping is always truthful -- the grant extends
+    // the allocation regardless of maintenance policy (skipping it
+    // left the client closing a live allocation early, or Allocated
+    // past its real deadline, after a suspended Refresh + failed
+    // Delete). Only the automatic refresh scheduling is suppressed
+    // while maintenance is suspended.
+    alloc_expiry_at_ = TurnClient::now() + std::chrono::seconds(alloc_.lifetime);
+    if (alloc_maintenance_eligible(p)) arm_allocation_timers();
+    emit(TurnClientEvent{TurnClientEvent::Kind::AllocationRefreshed,
+                         alloc_.relayed,
+                         alloc_.srflx,
+                         alloc_.lifetime,
+                         {},
+                         0,
+                         {},
+                         Error{}});
     return {};
 }
 

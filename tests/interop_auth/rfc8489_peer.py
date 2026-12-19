@@ -261,15 +261,19 @@ class ForeignServer:
                      section says they must.
         forge        sign every response with another password's key, so that
                      no client that knows the real one can verify it.
+        no_mapped    leave XOR-MAPPED-ADDRESS out of every Allocate success.
+                     RFC 8656, Section 7.2 has the response carry it, so this
+                     is a success no client is to take for an allocation.
 
     What it made of each request is in `exchanges`. Its socket's traffic is in
     `lines`, in the form the programs of interop_auth/ write theirs.
     """
 
     def __init__(self, *, username, realm, password, algorithms=(wire.SHA256, wire.MD5), stale=0,
-                 stale_lists=True, forge=False):
+                 stale_lists=True, forge=False, no_mapped=False):
         self.username, self.realm, self.password = username, realm, password
         self.algorithms, self.stale, self.stale_lists, self.forge = algorithms, stale, stale_lists, forge
+        self.no_mapped = no_mapped
         self.issued = {}  # each NONCE it issued: the PASSWORD-ALGORITHMS sent with it
         self._lines = []
         self._exchanges = []
@@ -431,10 +435,15 @@ class ForeignServer:
             ip, port = exchange.source[:2]
             attrs = [(wire.XOR_MAPPED_ADDRESS, xor_address((socket.inet_aton(ip), port), txn))]
         elif method == wire.ALLOCATE:
+            # RFC 8656, Section 7.2: the relayed transport address, the
+            # time-to-expiry, and the client's own address from the 5-tuple,
+            # which TURN itself does not use and a client running ICE does.
             attrs = [
                 (wire.XOR_RELAYED_ADDRESS, xor_address((socket.inet_aton(self.address[0]), self.address[1]), txn)),
                 (wire.LIFETIME, lifetime(600)),
             ]
+            if not self.no_mapped:
+                attrs.append((wire.XOR_MAPPED_ADDRESS, xor_address((socket.inet_aton(exchange.source[0]), exchange.source[1]), txn)))
         elif method == wire.REFRESH:
             wanted = request.value(wire.LIFETIME)
             attrs = [(wire.LIFETIME, lifetime(min(struct.unpack(">I", wanted)[0], 600) if wanted else 600))]
@@ -928,6 +937,17 @@ def check():
                  and served[0].message.has(wire.XOR_RELAYED_ADDRESS) and served[0].message.value(wire.LIFETIME) == lifetime(600)
                  and served[2].message.value(wire.LIFETIME) == lifetime(0),
                  "this peer's client and server agree on an allocation over a socket")
+            that(served[0].message.has(wire.XOR_MAPPED_ADDRESS),
+                 "8656 7.2: the peer's own Allocate success carries the client's address, the third attribute the section lists")
+    # Made to leave that one out: the shape the driver's P13 holds this
+    # library's client on, so the instrument is seen to make it first.
+    with ForeignServer(**alice, no_mapped=True) as lacking:
+        with ForeignClient(lacking.port, **alice) as asking:
+            served = asking.allocate(asking.local)
+            that(served[0].message.cls == 2 and served[0].message.has(wire.XOR_RELAYED_ADDRESS)
+                 and served[0].message.value(wire.LIFETIME) == lifetime(600)
+                 and not served[0].message.has(wire.XOR_MAPPED_ADDRESS),
+                 "8656 7.2: made to, the peer's Allocate success has the relayed address and the lifetime and no XOR-MAPPED-ADDRESS")
     with ForeignServer(**alice, algorithms=None) as serving:
         with ForeignClient(serving.port, **alice) as asking:
             try:

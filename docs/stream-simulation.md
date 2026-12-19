@@ -161,10 +161,12 @@ ctest --test-dir build-asio --output-on-failure
   the long-term credential mechanism (RFC 8489 §9.2) against coturn over
   loopback UDP, in both roles, and the even relayed port that coturn's own
   client is granted (RFC 8656 §7.2), in `tests/run_coturn_auth.py`; and, in
-  twelve scenarios of the same driver, against a peer scripted from the RFC for
-  the password algorithms coturn does not have. What it verifies is in
-  `docs/conformance.md`, under Interoperability with coturn and under The
-  password algorithms against a scripted peer.
+  thirteen scenarios of the same driver, against a peer scripted from the
+  RFC: twelve for the password algorithms coturn does not have, and one for
+  what an Allocate success must carry (RFC 8656 §7.2). What it verifies is
+  in `docs/conformance.md`: under Interoperability with coturn and under The
+  password algorithms against a scripted peer, and the last scenario in the
+  TURN matrix's row on what an Allocate success must carry.
 
 Coturn tests return CTest skip code 77 only if `turnserver` or `openssl` is absent
 (`turnutils_uclient` too, for `byoio_coturn_auth_interop`, and no certificate).
