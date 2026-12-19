@@ -48,7 +48,7 @@ change done.
 | `stun_auth_tests.cpp` | [`stun`](../include/byoio/stun/README.md) | Password-algorithm negotiation (RFC 8489 §9.2): the helpers in `stun/auth.hpp`, the nonce cookie, the STUN server's side and the STUN client's, and a client against a server | M13 |
 | `stun_uri_tests.cpp` | [`stun`](../include/byoio/stun/README.md) | `parse_stun_uri()`, `StunDiscovery` with a fake `DnsResolver` | M2.5 |
 | `turn_tests.cpp` | [`turn`](../include/byoio/turn/README.md) | TURN message/attribute codec, ChannelData framing | M3-prereq |
-| `turn_client_tests.cpp` (+5 files) | [`turn`](../include/byoio/turn/README.md) | `TurnClient`: Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data, timers | M3 |
+| `turn_client_tests.cpp` (+6 files) | [`turn`](../include/byoio/turn/README.md) | `TurnClient`: Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data, timers, an even relayed port asked for | M3 |
 | `turn_server_tests.cpp` (+6 files) | [`turn`](../include/byoio/turn/README.md) | `TurnServerAgent`: deferred relay bind, a relay socket on an even port, all error codes, relay/expiry | M4 |
 | `ice_candidate_tests.cpp` | [`ice`](../include/byoio/ice/README.md) | Candidate priority/foundation math, pairing/pruning | M6 |
 | `ice_check_tests.cpp` | [`ice`](../include/byoio/ice/README.md) | Connectivity-check message build/parse, role-conflict resolution | M7 |
@@ -61,7 +61,7 @@ change done.
 | `netsim_network_tests.cpp` | [`netsim`](../include/byoio/netsim/README.md) | `SimNetwork` fabric: delivery, impairment, virtual clock, routing, address allocation | M12a |
 | `netsim_nat_tests.cpp` | [`netsim`](../include/byoio/netsim/README.md) | `NatBox`: every RFC 4787 axis, presets, hairpinning, double-NAT chains | M12b |
 | `netsim_stun_tests.cpp` | [`netsim`](../include/byoio/netsim/README.md) | Real `StunClientTransaction`/`StunServerAgent` over `SimNetwork` | M12c |
-| `netsim_turn_tests.cpp` | [`netsim`](../include/byoio/netsim/README.md) | Real `TurnClient`/`TurnServerAgent` over `SimNetwork` | M12c |
+| `netsim_turn_tests.cpp` | [`netsim`](../include/byoio/netsim/README.md) | Real `TurnClient`/`TurnServerAgent` over `SimNetwork`; the client asking that server for an even relayed port | M12c |
 | `ice_nat_sim_tests.cpp` | [`ice`](../include/byoio/ice/README.md) / [`netsim`](../include/byoio/netsim/README.md) | Full `CandidateGatherer` + `IceAgent` over the simulated NAT-traversal scenario matrix | M12d |
 | `ice_relay_bridge_tests.cpp` | [`ice`](../include/byoio/ice/README.md) | `RelayBridge`: non-relay passthrough, relay-local datagrams to `SendTo` or ChannelData, `DataFromPeer` to an agent inbound datagram | — |
 | `netsim_stream_tests.cpp` | [`netsim`](../include/byoio/netsim/README.md) | `SimStreamNetwork`/`SimStreamSocket`: backpressure, half close, connect refusal; a reliable `TurnClient` over them; `turn::StreamDecoder` framing | — |
@@ -79,7 +79,7 @@ with the same cases -- and the fixtures the files share live in a
 
 | Executable | Files |
 | --- | --- |
-| `byoio_turn_client_tests` | `turn_client_tests.cpp` (Allocate; Refresh and an in-flight Delete), `turn_client_delete_tests.cpp` (suspended maintenance and resume around a Delete), `turn_client_relay_tests.cpp` (permissions, channels, data, their timers), `turn_client_auth_tests.cpp` (438, response validation, HMAC keys, password algorithms), `turn_client_lifecycle_tests.cpp` (reliable transport, expiry, reuse after failure), `turn_client_names.cpp` (no case: it includes `byoio/turn/client.hpp` alone and names what the header exports into `byoio::turn`); fixtures in `turn_client_support.hpp` |
+| `byoio_turn_client_tests` | `turn_client_tests.cpp` (Allocate; Refresh and an in-flight Delete), `turn_client_delete_tests.cpp` (suspended maintenance and resume around a Delete), `turn_client_relay_tests.cpp` (permissions, channels, data, their timers), `turn_client_auth_tests.cpp` (438, response validation, HMAC keys, password algorithms), `turn_client_lifecycle_tests.cpp` (reliable transport, expiry, reuse after failure), `turn_client_even_port_tests.cpp` (an even relayed port asked for, RFC 8656 §7.1: EVEN-PORT with either R bit, after a 401 and a 438 too; the combinations refused before the wire; the token of a success in `Allocated`; a 508 reported and the client Idle again), `turn_client_names.cpp` (no case: it includes `byoio/turn/client.hpp` alone and names what the header exports into `byoio::turn`); fixtures in `turn_client_support.hpp` |
 | `byoio_turn_server_tests` | `turn_server_tests.cpp` (Allocate, CreatePermission, ChannelBind, data both ways), `turn_server_refresh_tests.cpp` (Refresh and timers, retransmission idempotency), `turn_server_auth_tests.cpp` (authentication, SHA1/SHA256, password algorithms, request dispatch and validation), `turn_server_validation_tests.cpp` (ownership, nonces, lifetimes, request validation), `turn_server_expiry_tests.cpp` (expiry, quotas, relay callbacks, DONT-FRAGMENT), `turn_server_even_port_tests.cpp` (a relay socket on an even port, RFC 8656 §7.2: the adapter asked with `even_port`, an odd socket released and the request refused, the R bit still refused), `turn_server_names.cpp` (no case: it includes `byoio/turn/server.hpp` alone and names what the header exports into `byoio::turn`); fixtures in `turn_server_support.hpp` |
 | `byoio_ice_agent_tests` | `ice_agent_tests.cpp` (the RFC scenario suites), `ice_agent_check_tests.cpp` (checks, caps, failure), `ice_agent_nomination_tests.cpp` (nomination and the pair cap), `ice_agent_lite_tests.cpp` (ICE-lite, empty checklists, timers), `ice_agent_both_lite_tests.cpp` (both-lite with several pairs: the selection read from both ends, counting and selection before `max_candidate_pairs`, the updated candidate list, the Controlling side's conclusion on its application's report of that exchange, and the refusals of those commands); fixtures in `ice_agent_support.hpp` |
 
@@ -147,3 +147,11 @@ one: with `-c` the client asks for an even relayed port by a coin of its own
 The kernel picks the port, so those scenarios repeat the client until a few
 of its Allocates asked, and a server program that did not bind again for an
 even port is caught all but one time in 32.
+
+The same driver has this library's own client ask for an even relayed port
+(RFC 8656 §7.1, `auth_client even`). Of coturn it is granted an even port, and
+then a reserved pair whose token, sent from another socket, brings the port
+above (S8, S9); of `auth_server.cpp` it is granted an even port (S10), and
+gets the 508 that server answers the R bit and a token with, since it
+provisions no pair (S11). No port is a coin there: each answer is held to what
+the request asked for, which is read off the wire.

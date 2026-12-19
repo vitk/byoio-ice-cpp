@@ -128,10 +128,21 @@ TEST_SUITE("TurnClient sans-IO: 438 Stale Nonce and lifecycle edges") {
     }
 
     TEST_CASE("Allocate with optional attrs emits family/lifetime/reservation-token") {
+        // A requested address family and a reservation token are never in one
+        // request: RFC 8656 §7.1 has the client leave REQUESTED-ADDRESS-FAMILY
+        // out of an Allocate that carries a RESERVATION-TOKEN, and the client
+        // refuses the two together (turn_client_even_port_tests.cpp). So the
+        // family is asked for with a lifetime here, and the token with one.
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;
-        h.send(make_cmd(TurnClientCmd::Kind::Allocate, {}, 0, {}, 300, kFamilyIpv4,
-                        0x0123456789ABCDEFULL));
+        bool with_family = false;
+        SUBCASE("a requested address family, with a lifetime") {
+            with_family = true;
+        }
+        SUBCASE("a reservation token, with a lifetime") {}
+        h.send(with_family ? make_cmd(TurnClientCmd::Kind::Allocate, {}, 0, {}, 300, kFamilyIpv4)
+                           : make_cmd(TurnClientCmd::Kind::Allocate, {}, 0, {}, 300, {},
+                                      0x0123456789ABCDEFULL));
         const auto out = h.drain_one();
         auto r = byoio::turn::decode(to_span(out.bytes));
         REQUIRE(r);
@@ -141,9 +152,9 @@ TEST_SUITE("TurnClient sans-IO: 438 Stale Nonce and lifecycle edges") {
             if (a.type == kAttrLifetime) has_lifetime = true;
             if (a.type == kAttrReservationToken) has_token = true;
         }
-        CHECK(has_family);
+        CHECK(has_family == with_family);
         CHECK(has_lifetime);
-        CHECK(has_token);
+        CHECK(has_token == !with_family);
     }
 
     TEST_CASE("Short lifetime (<=60s) arms the refresh at half the lifetime") {

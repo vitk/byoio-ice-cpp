@@ -54,7 +54,30 @@ RESULT line is one observation among its datagrams, never the proof.
   S7 the same, the nonce expired
                                 As S6, once past a 438: the retry with the
                                 new nonce completes the allocation.
-
+  S8 coturn, our client asks
+     for an even port            This library's client asks for an even
+                                 relayed port (RFC 8656, Section 7.1): its
+                                 Allocate carries EVEN-PORT with R = 0
+                                 before and after the challenge, and
+                                 coturn's success is signed with
+                                 MESSAGE-INTEGRITY and on an even port, with
+                                 no token; the client reports that address.
+  S9 coturn, our client asks
+     for a reserved pair, then
+     for the port it reserved    With the R bit: an even port and a
+                                 RESERVATION-TOKEN of eight bytes; an
+                                 Allocate from another socket carrying that
+                                 token, and no EVEN-PORT or
+                                 REQUESTED-ADDRESS-FAMILY, gets the port one
+                                 above (Section 7.2).
+  S10 our server, our client
+     asks for an even port       The same request to this server: answered
+                                 under MESSAGE-INTEGRITY-SHA256, on an even
+                                 port; both ends wrote the same bytes.
+  S11 the same, the R bit and
+     a token: 508                This server provisions no reserved pair:
+                                 the R bit and a RESERVATION-TOKEN are each
+                                 answered 508, and the client reports it.
 coturn's client chooses its channel numbers from 0x4000 through 0x7FFF, the
 range of RFC 5766. RFC 8656, Section 12.2 allows 0x4000 through 0x4FFF and
 asks for a 400 outside it, which is this server's answer, so most runs of the
@@ -1218,6 +1241,159 @@ def scenario_refusals(client, server, turnserver, uclient):
     return "; ".join(seen)
 
 
+# ---- this library's client asks for an even relayed port (RFC 8656, Section 7.1) ----
+
+
+def even_run(pairs, name, asked, challenge_test, retry_test):
+    """One `auth_client even` run as a socket saw it, as (request, response)
+    pairs: a bare Allocate and the retry that answers its challenge, each
+    asking of the relayed port what `asked` says (port_asked). The challenge
+    is as `challenge_test` reads it, the retry as `retry_test` does. Returns
+    the bare request, the retry and the retry's answer."""
+    require(len(pairs) == 2, f"{name}: {len(pairs)} requests, an Allocate and its retry wanted")
+    (bare, challenge), (retry, answer) = pairs
+    require(
+        bare.cls == 0 and bare.method == stun.ALLOCATE and not bare.has(stun.USERNAME) and port_asked(bare) == asked,
+        f"{name}: the first request: {bare}",
+    )
+    require(challenge_test(challenge), f"{name}: the challenge: {challenge}")
+    require(retry_test(retry, challenge) and port_asked(retry) == asked, f"{name}: the retry: {retry}")
+    return bare, retry, answer
+
+
+def is_refused_508(response, attribute):
+    """A 508 (RFC 8656, Section 7.2: step 8, a reserved pair the server cannot
+    give; step 5, a token it does not know), signed with `attribute` and with
+    no other."""
+    return response.cls == 3 and response.error_code() == 508 and signed_with(response, attribute)
+
+
+def client_events(log, name):
+    """The one event of a client run that allocated: Allocated, and no other."""
+    require(log.result.startswith("RESULT "), f"{name}: the client: {log.result!r}")
+    require(log.kinds() == ["Allocated"], f"{name}: the client's events: {log.kinds()}")
+
+
+def reported_even(log, name, relayed, token=None):
+    """The RESULT line of a client run names the relayed address its success
+    carried, and the token when there was one: what the client reports is
+    what the wire says."""
+    wanted = f"RESULT ok even {relayed[0]}:{relayed[1]}" + ("" if token is None else f" token {token.hex()}")
+    require(log.result == wanted, f"{name}: the client wrote {log.result!r}, the wire says {wanted!r}")
+
+
+def scenario_client_even(client, server, turnserver, uclient):
+    """S8: this library's client asks coturn for an even relayed port and is
+    given one: the request carries EVEN-PORT with R = 0 before and after the
+    challenge, the success is signed with MESSAGE-INTEGRITY, its
+    XOR-RELAYED-ADDRESS is on an even port, and it carries no token."""
+    with Coturn(turnserver) as coturn:
+        log = run_client(client, ["even", str(coturn.port)])
+        client_events(log, "S8")
+        _, retry, answer = even_run(exchanges(log, "client", "SEND"), "S8", "even", is_coturn_challenge, is_legacy_retry)
+        require(is_granted(retry, answer), f"S8: coturn's answer: {answer}")
+        reported_even(log, "S8", answer.address(stun.XOR_RELAYED_ADDRESS))
+        return f"relayed {answer.address(stun.XOR_RELAYED_ADDRESS)[1]}"
+
+
+def scenario_client_reserved(client, server, turnserver, uclient):
+    """S9: the same with the R bit, then with the token the success brought.
+    coturn answers the reserved pair with an even port and a RESERVATION-TOKEN
+    of eight bytes, and an Allocate from another socket carrying that token,
+    and no EVEN-PORT or REQUESTED-ADDRESS-FAMILY (Section 7.1), with the port
+    one above it (Section 7.2)."""
+    with Coturn(turnserver) as coturn:
+        first = run_client(client, ["even", str(coturn.port), "--reserve-pair"])
+        client_events(first, "S9")
+        _, retry, answer = even_run(
+            exchanges(first, "client", "SEND"), "S9", "reserved", is_coturn_challenge, is_legacy_retry
+        )
+        token = answer.value(stun.RESERVATION_TOKEN)
+        relayed = answer.address(stun.XOR_RELAYED_ADDRESS)
+        require(
+            answer.cls == 2
+            and signed_with(answer, stun.MESSAGE_INTEGRITY)
+            and relayed is not None
+            and relayed[1] % 2 == 0
+            and token is not None
+            and len(token) == 8,
+            f"S9: coturn's answer to a reserved pair: {answer}",
+        )
+        reported_even(first, "S9", relayed, token)
+        second = run_client(client, ["even", str(coturn.port), "--token", token.hex()])
+        client_events(second, "S9, by the token")
+        bare, retry, answer = even_run(
+            exchanges(second, "client", "SEND"), "S9, by the token", "any", is_coturn_challenge, is_legacy_retry
+        )
+        for request in (bare, retry):
+            require(
+                request.value(stun.RESERVATION_TOKEN) == token and not request.has(stun.REQUESTED_ADDRESS_FAMILY),
+                f"S9, by the token: the request: {request}",
+            )
+        require(
+            answer.cls == 2
+            and signed_with(answer, stun.MESSAGE_INTEGRITY)
+            and answer.address(stun.XOR_RELAYED_ADDRESS) == (relayed[0], relayed[1] + 1)
+            and not answer.has(stun.RESERVATION_TOKEN),
+            f"S9, by the token: coturn's answer: {answer}",
+        )
+        reported_even(second, "S9, by the token", (relayed[0], relayed[1] + 1))
+        return f"relayed {relayed[1]} with a token, then {relayed[1] + 1} by it"
+
+
+def our_challenge(message):
+    return is_our_challenge(message, 401)
+
+
+def scenario_client_even_ours(client, server, turnserver, uclient):
+    """S10: the same client asks this server for an even port: the retry is
+    negotiated and signed with MESSAGE-INTEGRITY-SHA256, the answer likewise,
+    on an even port and with no token; both ends wrote the same bytes."""
+    with OurServer(server) as ours:
+        log = run_client(client, ["even", str(ours.turn)])
+        client_events(log, "S10")
+        _, _, answer = even_run(exchanges(ours.log, "turn", "RECV"), "S10", "even", our_challenge, is_negotiated_retry)
+        relayed = answer.address(stun.XOR_RELAYED_ADDRESS)
+        require(
+            answer.cls == 2
+            and signed_with(answer, stun.MESSAGE_INTEGRITY_SHA256)
+            and relayed is not None
+            and relayed[1] % 2 == 0
+            and not answer.has(stun.RESERVATION_TOKEN),
+            f"S10: our answer: {answer}",
+        )
+        reported_even(log, "S10", relayed)
+        require(same_wire(log, "client", ours.log, "turn"), "S10: the two ends did not write the same bytes")
+        return f"relayed {relayed[1]}"
+
+
+def scenario_client_refused(client, server, turnserver, uclient):
+    """S11: this server provisions no reserved pair (docs/conformance.md): the
+    R bit and a RESERVATION-TOKEN are each answered 508 under
+    MESSAGE-INTEGRITY-SHA256, and the client reports the error and ends."""
+    with OurServer(server) as ours:
+        reserved = run_client(client, ["even", str(ours.turn), "--reserve-pair"])
+        require(reserved.result.startswith("RESULT fail even: Error"), f"S11: the client: {reserved.result!r}")
+        require(any(event.startswith("turn Error code=508") for event in reserved.events), f"S11: its events: {reserved.events}")
+        _, retry, answer = even_run(
+            exchanges(ours.log, "turn", "RECV"), "S11", "reserved", our_challenge, is_negotiated_retry
+        )
+        require(is_refused_508(answer, stun.MESSAGE_INTEGRITY_SHA256), f"S11: our answer to the R bit: {answer}")
+        token = bytes(range(8))
+        by_token = run_client(client, ["even", str(ours.turn), "--token", token.hex()])
+        require(by_token.result.startswith("RESULT fail even: Error"), f"S11, by the token: the client: {by_token.result!r}")
+        pairs = exchanges(ours.log, "turn", "RECV")
+        require(len(pairs) == 4, f"S11, by the token: {len(pairs)} requests reached the server, four wanted")
+        bare, retry, answer = even_run(pairs[2:], "S11, by the token", "any", our_challenge, is_negotiated_retry)
+        for request in (bare, retry):
+            require(
+                request.value(stun.RESERVATION_TOKEN) == token and not request.has(stun.REQUESTED_ADDRESS_FAMILY),
+                f"S11, by the token: the request: {request}",
+            )
+        require(is_refused_508(answer, stun.MESSAGE_INTEGRITY_SHA256), f"S11, by the token: our answer: {answer}")
+        return "the R bit and a token each 508"
+
+
 SCENARIOS = [
     ("0 this client and this server", scenario_ours),
     ("S1 coturn as a STUN server", scenario_stun),
@@ -1227,6 +1403,10 @@ SCENARIOS = [
     ("S5 the same, the nonce expired", scenario_uclient_expired),
     ("S6 the same with -c, an even port", scenario_uclient_even_plain),
     ("S7 the same, the nonce expired", scenario_uclient_even_expired),
+    ("S8 coturn, our client asks for an even port", scenario_client_even),
+    ("S9 coturn, our client asks for a reserved pair then for the port it reserved", scenario_client_reserved),
+    ("S10 our server, our client asks for an even port", scenario_client_even_ours),
+    ("S11 the same, a reserved pair and a token: 508", scenario_client_refused),
     ("P1 a foreign server lists SHA-256 first", scenario_peer_sha256),
     ("P2 the same, our TURN client", scenario_peer_turn),
     ("P3 a foreign server lists MD5 first", scenario_peer_md5_first),

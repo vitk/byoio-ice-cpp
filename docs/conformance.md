@@ -65,9 +65,9 @@ unit/integration tests; gaps are noted explicitly.
 | Peer→client relay: permission-gated first (§11.3), then ChannelData when bound, else Data indication | §11/§12 | covered | M4 |
 | ICMP error relay (Data indication + ICMP attr) | §11/§18.13 | covered | M4 |
 | Allocation/permission/channel expiry → FreeRelaySocket | §6/§9/§12 | covered | M4 |
-| EVEN-PORT (an even relayed port; with the R bit, a reserved pair) | §7.2/§18.7 | partial: an Allocate with EVEN-PORT and R = 0 is answered a success whose XOR-RELAYED-ADDRESS is on an even port. The `AllocateRelaySocket` action carries `even_port`; the adapter binds again while the system hands it an odd port, and a socket it reports on an odd port is released and the request refused with 508. The R bit, which asks for a reserved pair and a token back, is refused with 508, and this library's client sends no EVEN-PORT. Against coturn 4.6.1's own client: with `-c` it asks for an even port by a coin of its own, and each such Allocate is granted on one; without `-c` it asks for the R bit, and is refused ([interoperability](#interoperability-with-coturn)) | — |
+| EVEN-PORT (an even relayed port; with the R bit, a reserved pair) | §7.1/§7.2/§18.7 | partial: an Allocate with EVEN-PORT and R = 0 is answered a success whose XOR-RELAYED-ADDRESS is on an even port. The `AllocateRelaySocket` action carries `even_port`; the adapter binds again while the system hands it an odd port, and a socket it reports on an odd port is released and the request refused with 508. The R bit, which asks for a reserved pair and a token back, is refused with 508. This library's client sends EVEN-PORT when its command asks (`even_port`, the R bit by `reserve_pair`), reports the RESERVATION-TOKEN of a success, and refuses before the wire the combinations §7.1 rules out; against this server an even port is granted, and against coturn 4.6.1 an even port is granted and a reserved pair brings the port above by its token ([interoperability](#interoperability-with-coturn)). Against coturn's own client: with `-c` it asks for an even port by a coin of its own, and each such Allocate is granted on one; without `-c` it asks for the R bit, and is refused | — |
 | DONT-FRAGMENT (DF bit on relayed Send) | §7.2/§11.1/§11.2 | covered: a non-DF-capable server (default; opt-in via `set_df_supported`) treats DONT-FRAGMENT as unknown comprehension-required on Allocate -- 420, with DONT-FRAGMENT in the response's UNKNOWN-ATTRIBUTES list -- and discards DF Send indications; when enabled, `ServerAction::SendToPeer` carries `df` | — |
-| RESERVATION-TOKEN (even-port pair reservation) | §18.10 | partial: codec parses; client stores the field; server rejects unsupported reservation requests with 508 | — |
+| RESERVATION-TOKEN (even-port pair reservation) | §7.1/§7.2/§18.10 | partial: codec parses; the client sends a token in an Allocate, with no EVEN-PORT or REQUESTED-ADDRESS-FAMILY beside it, and reports the one a success brings (against coturn 4.6.1 the port one above is granted by it); the server honours no token and rejects one with 508 | — |
 | 403 Forbidden (access control / allocation rejection) | §19 | partial: client surfaces a received 403 (with REASON-PHRASE) as an Error event; server has no policy mechanism to generate it | — |
 | Source-bound nonce validation / one-hour expiry (438 generation and renewal) | RFC 8489 §9.2.4 / RFC 8656 §5 | covered: the nonce starts with the RFC 8489 §9.2 cookie and remembers the password algorithms it was issued with; a token an earlier release issued is stale. A coturn server's 438 to a stale Refresh, and a coturn client's retry of this server's 438, are in the [interoperability](#interoperability-with-coturn) table | M13 |
 | IPv4↔IPv6 packet translation | §13 | not covered | — |
@@ -108,6 +108,9 @@ broken copies of it are each noticed by that check.
 | The same after a 438: the retry with the new nonce completes the allocation | the same client with `-c`, after the server program moved its TURN agent's clock two hours past the first challenge | §7.2, §9.2.4 |
 | A ChannelBind is bound, or refused 400, by its channel number alone: the client picks numbers from 0x4000 through 0x7FFF, the range of RFC 5766, and RFC 8656 binds 0x4000 through 0x4FFF alone | every ChannelBind of those runs, each held to its own number; most runs of the client end at their first one, with its exit status 255 | §12.2 |
 | The reader against this library itself: a challenge that lists SHA-256 first is answered under MESSAGE-INTEGRITY-SHA256 and so answered, and both ends wrote the same bytes | this library's client against its server | §9.2.4, §9.2.5 |
+| This library's client asks for an even relayed port and is granted one: EVEN-PORT with R = 0 in the bare Allocate and in the retry, a success whose XOR-RELAYED-ADDRESS is on an even port and which carries no RESERVATION-TOKEN, and a client report that names that address | coturn as the TURN server (S8); this library's own server too, both ends writing the same bytes (S10) | §7.1, §7.2, §18.7 |
+| The same with the R bit: a success with a token of eight bytes, and an Allocate from another socket carrying it -- and no EVEN-PORT or REQUESTED-ADDRESS-FAMILY -- granted the port one above | this library's client against coturn (S9) | §7.1, §7.2, §18.10 |
+| This server, which provisions no reserved pair: the R bit and a RESERVATION-TOKEN are each answered 508 under MESSAGE-INTEGRITY-SHA256, and the client reports the error | this library's client against its server (S11) | §7.2, §7.4 |
 
 Each scenario was seen to fail under the change it guards: both clients made
 to sign with MESSAGE-INTEGRITY-SHA256 where the challenge listed nothing,
@@ -120,7 +123,11 @@ accept the R bit, it fails S4 and S5. An odd port granted is seen by a case
 alone, since the adapter binds an even one whatever the server would say of
 it; and an adapter made not to bind again fails S6 and S7 through the parity
 the system hands out, eight times of eight in each when it was measured, and
-never for certain.
+never for certain. Of this library's client asking for an even port: made to
+send no EVEN-PORT, or to send the R bit inverted, it fails S8, S9, S10 and
+S11 -- S11 because it is then granted the port it should have been refused;
+made to leave the token out of the Allocate, it fails S9 and S11; made not to
+report the token, it fails S9, its report and the wire differing.
 
 **What this does not verify:**
 
@@ -135,14 +142,17 @@ never for certain.
   success, but under MESSAGE-INTEGRITY (above): coturn 4.6.1 has no password
   algorithms and names neither. In the next section a scripted peer's own HMAC
   reads the SHA-256 signatures; a third party's is still wanted.
-- **That the relayed port is even, as a client sees it.** coturn's client does
-  not look at the port it was relayed to (read in its 4.6.1 source,
-  `src/apps/uclient/startuclient.c`): the parity of the XOR-RELAYED-ADDRESS
-  is read here by this library's own driver, with a reader checked against RFC
-  5769 Section 2.2 and a captured datagram.
-- **A client of this library asking for an even port.** `TurnClient` sends no
-  EVEN-PORT, so nothing here has this library's client ask for one or handle
-  a granted one.
+- **That the relayed port is even, as coturn's client sees it.** coturn's
+  client does not look at the port it was relayed to (read in its 4.6.1
+  source, `src/apps/uclient/startuclient.c`): the parity of the
+  XOR-RELAYED-ADDRESS is read here by this library's own driver, with a reader
+  checked against RFC 5769 Section 2.2 and a captured datagram. This library's
+  own client reports the address it was relayed to (S8 to S10).
+- **A 508 out of coturn, and a reserved pair out of this server.** coturn had
+  an even port to give every time here, so this library's client meeting
+  coturn's 508 was not seen; its own server's 508 it meets in S11. And this
+  server provisions no reserved pair and honours no token, so in S9 this
+  library's client is on one side of the exchange only.
 
 ## The password algorithms against a scripted peer
 

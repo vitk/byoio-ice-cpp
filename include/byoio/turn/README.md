@@ -129,12 +129,13 @@ real sockets anywhere in the test.
 | Test file | Covers |
 | --- | --- |
 | `tests/turn_tests.cpp` | Message/attribute codec round-trips, ChannelData framing |
-| `tests/turn_client_tests.cpp` (and five more files of the same executable, one of which holds no case) | `TurnClient`: Allocate success/401-reauth/300-alternate/403-forbidden/timeout, Refresh+Delete, CreatePermission, ChannelBind, Send/Data, ChannelData, refresh/expiry timers |
+| `tests/turn_client_tests.cpp` (and six more files of the same executable, one of which holds no case) | `TurnClient`: Allocate success/401-reauth/300-alternate/403-forbidden/timeout, Refresh+Delete, CreatePermission, ChannelBind, Send/Data, ChannelData, refresh/expiry timers |
 | `tests/turn_server_tests.cpp` (and six more files of the same executable) | `TurnServerAgent`: Allocate + deferred relay bind, a relay socket on an even port, all error codes (437/440/441/442/443/486/508), CreatePermission/ChannelBind, Send->SendToPeer, peer Data/ChannelData relay, retransmission idempotency, expiry |
-| `tests/netsim_turn_tests.cpp` | The real client+server pair driven over `byoio::netsim`, proving a relay candidate bypasses a Symmetric-NAT'd client's own mapping/filtering end to end |
+| `tests/netsim_turn_tests.cpp` | The real client+server pair driven over `byoio::netsim`, proving a relay candidate bypasses a Symmetric-NAT'd client's own mapping/filtering end to end; the same client asking that server for an even relayed port, and for the reserved pair and the token it does not provision |
 
-The client executable is built from six `.cpp` files and the server from
-seven -- `turn_client_delete_tests.cpp`, `turn_client_relay_tests.cpp`, ... --
+The client executable is built from seven `.cpp` files and the server from
+seven -- `turn_client_delete_tests.cpp`, `turn_client_relay_tests.cpp`,
+`turn_client_even_port_tests.cpp`, ... --
 with their fixtures in `tests/turn_client_support.hpp` and
 `tests/turn_server_support.hpp`. One of the client's files holds no case:
 `turn_client_names.cpp` includes `byoio/turn/client.hpp` alone and names what
@@ -198,14 +199,29 @@ A socket the adapter reports on an odd port is released with `FreeRelaySocket`
 and the request is answered 508, as a failed bind is.
 
 Reservation tokens, EVEN-PORT with the R bit (a reserved pair of ports) and
-dual-family allocation remain unsupported by the relay-action interface.
+dual-family allocation remain unsupported by the relay-action interface: the
+server provisions no reserved pair and honours no token.
 Invalid attribute combinations return 400; otherwise requests for these
 resources return 508 instead of silently ignoring their requirements -- after
 the address family's own answer, so a family the server has not is 440
 whatever else is asked for (RFC 8656 §7.2, steps 7 and 8). Other
 malformed attribute decoding remains subject to the existing discard behavior;
 the explicit malformed-transport 400 path requires valid framing and decodable
-remaining attributes. `TurnClient` sends no EVEN-PORT.
+remaining attributes.
+
+`TurnClient` asks for an even port when its application does (RFC 8656 §7.1,
+§18.7). An Allocate command with `even_port` set carries EVEN-PORT, with the R
+bit when `reserve_pair` is set too, and carries it still after a 401 or a 438
+re-issues the request. Three combinations are refused before anything is
+built, as §7.1 rules them out: EVEN-PORT with a RESERVATION-TOKEN, a
+`requested_family` with one, and `reserve_pair` without `even_port`. The
+`Allocated` event carries the RESERVATION-TOKEN of the success when the server
+reserved the next-higher port -- for a later Allocate's `reservation_token`,
+from another transport address -- and its `relayed` address says whether the
+port is even. A 508 is reported as an `Error` and leaves the client Idle, for
+the application to ask once more without the attribute (§7.4). Against this
+server an even port is granted, and the R bit and a token are the 508 above;
+coturn grants all three, which `tests/run_coturn_auth.py` reads on the wire.
 
 A response the server must sign or fingerprint but has no room for (a
 challenge whose realm puts it within a few bytes of the message limit) is

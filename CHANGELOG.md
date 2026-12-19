@@ -34,6 +34,17 @@ people reading the history -- not a compatibility promise.
 
 ### Added
 
+- **The TURN client asks for an even relayed port (RFC 8656 §7.1, §18.7).**
+  An Allocate command with `even_port` set carries EVEN-PORT, with the R bit
+  when `reserve_pair` is set too -- the server asked to hold the next-higher
+  port for a later allocation -- and still carries it after a 401 or a 438
+  re-issues the request. The `Allocated` event has a `reservation_token`: the
+  RESERVATION-TOKEN of the success when the server reserved the port, for a
+  later Allocate's `reservation_token` from another transport address. A 508
+  is reported as an `Error` and leaves the client Idle, to ask once more
+  without the attribute (§7.4). This library's server grants an even port and
+  answers the R bit and a token with 508, as before; coturn 4.6.1 grants all
+  three, which `tests/run_coturn_auth.py` reads on the wire.
 - **The Controlling side of a both-lite session concludes on its
   application's report of the updated candidate exchange (RFC 8445 §8.2).**
   With several pairs in a component that side selects at `Start()`, and its
@@ -58,10 +69,10 @@ people reading the history -- not a compatibility promise.
   enumerator and has no `default` is warned of by `-Wswitch` and does not
   build with `-Werror`: the two are to be added. Nothing public was removed:
   by the declaration delta since 0.21.0 (`tools/api_delta.py v0.21.0`),
-  twelve declarations are new -- the two enumerators, the two commands'
-  functions and eight private ones -- and of the two that changed one is a
-  private method and the other `PairKey::operator==`, whose header did not
-  change.
+  fifteen declarations are new -- the two enumerators, the two commands'
+  functions, three fields of the TURN client and eight private ones -- and of
+  the two that changed one is a private method and the other
+  `PairKey::operator==`, whose header did not change.
 
 ### Changed
 
@@ -75,6 +86,13 @@ people reading the history -- not a compatibility promise.
   `Start()` for the end of the exchange now reports it. A restart drops a
   pending exchange, and the session before a restart stays in service until
   the report.
+- **`TurnClient` refuses an Allocate that carries a RESERVATION-TOKEN with a
+  `requested_family` (a behaviour change).** RFC 8656 §7.1 asks the client to
+  leave REQUESTED-ADDRESS-FAMILY out of an Allocate that carries a
+  RESERVATION-TOKEN, the port being the one the token reserved; the request
+  was sent until now, and this library's server answered it 400. It is
+  refused before anything is built, as EVEN-PORT with a token and
+  `reserve_pair` without `even_port` are.
 
 ### Fixed
 

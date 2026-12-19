@@ -48,7 +48,9 @@ TurnClientCmd make_cmd(TurnClientCmd::Kind kind, TransportAddress peer = {},
             .data = std::move(data),
             .lifetime = {},
             .requested_family = {},
-            .reservation_token = {}};
+            .reservation_token = {},
+            .even_port = false,
+            .reserve_pair = false};
 }
 
 // Drives the client, the TurnServerAgent, and its relay adapter together
@@ -197,5 +199,119 @@ TEST_SUITE("SimNetwork + TURN: relay candidate bypasses the client's NAT (M12c)"
         REQUIRE(ev.has_value());
         REQUIRE(ev->kind == TurnClientEvent::Kind::AllocationClosed);
         CHECK(client.closed());
+    }
+}
+
+// This library's client asking its own server for an even relayed port (RFC
+// 8656 §7.1, §7.2), end to end. The EVEN-PORT reaches the server's relay
+// action, the adapter binds an even port, and the client's Allocated event
+// names it. The R bit, and a RESERVATION-TOKEN -- a reserved pair, which this
+// server does not provision (turn_server_even_port_tests.cpp) -- are each
+// answered 508 and reported, and the client is Idle for an Allocate that asks
+// for no port in particular.
+namespace {
+
+// The server on the public segment with its relay adapter, and a client of it:
+// what the even-port cases below all begin with. A retransmission schedule that
+// gives up in the pump's deadline.
+RetxPolicy even_port_policy() {
+    RetxPolicy rp;
+    rp.max_total_time = std::chrono::seconds(10);
+    return rp;
+}
+
+struct EvenPortRig {
+    SimNetwork net;
+    SegmentId pub = make_public(net);
+    LoopbackCreds server_creds{"alice", "example.org", "secret"};
+    TurnServerAgent<> server{&server_creds};
+    SimSocket server_sock{net, pub};
+    TransportAddress server_addr = server_sock.bind();
+    SimRelayAdapter relay{net, pub};
+    SimSocket echo_peer{net, pub};
+    SimSocket client_sock{net, pub};
+    RetxPolicy rp = even_port_policy();
+    TurnClient<>::Credentials creds{"alice", "example.org", "secret", ""};
+    TurnClient<> client{server_addr, creds, rp};
+
+    EvenPortRig() {
+        echo_peer.bind();
+        client_sock.bind();
+    }
+
+    // The network hands its ports out one after another. Sockets are bound
+    // until one has an even port and that one is kept, so that the next port
+    // -- the one a relay socket is first bound to -- is odd: without EVEN-PORT,
+    // or with an adapter that does not read it, the allocation would land on
+    // an odd port, or fail.
+    void bind_until_the_next_port_is_odd() {
+        for (;;) {
+            SimSocket probe{net, pub};
+            if (probe.bind().port % 2 == 0) {
+                held_.emplace(std::move(probe));
+                return;
+            }
+        }
+    }
+    std::optional<SimSocket> held_;
+
+    TimePoint deadline() const { return net.now() + std::chrono::seconds(10); }
+
+    // One Allocate through the pump, and the event it ended on.
+    std::optional<TurnClientEvent> allocate(TurnClientCmd cmd) {
+        client.set_now(net.now());  // arm from the virtual clock, not the seed
+        REQUIRE(client.handle_write(std::move(cmd)));
+        return pump(net, client, client_sock, server_addr, server, server_sock, relay, echo_peer,
+                    {}, TurnClientEvent::Kind::Allocated, deadline());
+    }
+};
+
+// An Allocate command for the rig, its even_port and reserve_pair as given.
+TurnClientCmd even_allocate(bool even_port, bool reserve_pair = false) {
+    auto cmd = make_cmd(TurnClientCmd::Kind::Allocate);
+    cmd.even_port = even_port;
+    cmd.reserve_pair = reserve_pair;
+    return cmd;
+}
+
+}  // namespace
+
+TEST_SUITE("SimNetwork + TURN: an even relayed port asked for by this client (RFC 8656 §7.1)") {
+    TEST_CASE("even_port: the allocation lands on an even port and reports no token") {
+        EvenPortRig rig;
+        rig.bind_until_the_next_port_is_odd();
+        const auto ev = rig.allocate(even_allocate(true));
+        REQUIRE(ev.has_value());
+        REQUIRE(ev->kind == TurnClientEvent::Kind::Allocated);
+        CHECK(ev->relayed.port % 2 == 0);
+        CHECK(rig.relay.segment_of(ev->relayed) == rig.pub);
+        CHECK(rig.client.relayed_address() == ev->relayed);
+        CHECK(!ev->reservation_token.has_value());
+    }
+
+    TEST_CASE("the R bit is answered 508 and the client asks again without EVEN-PORT") {
+        EvenPortRig rig;
+        const auto ev = rig.allocate(even_allocate(true, true));
+        REQUIRE(ev.has_value());
+        REQUIRE(ev->kind == TurnClientEvent::Kind::Error);
+        CHECK(ev->error.code == 508);
+        CHECK(!rig.client.allocated());
+
+        // RFC 8656 §7.4: at once, without the attribute.
+        const auto again = rig.allocate(even_allocate(false));
+        REQUIRE(again.has_value());
+        REQUIRE(again->kind == TurnClientEvent::Kind::Allocated);
+        CHECK(rig.client.allocated());
+    }
+
+    TEST_CASE("a RESERVATION-TOKEN is answered 508 by a server that reserves nothing") {
+        EvenPortRig rig;
+        auto cmd = make_cmd(TurnClientCmd::Kind::Allocate);
+        cmd.reservation_token = 0x0123456789ABCDEFULL;
+        const auto ev = rig.allocate(std::move(cmd));
+        REQUIRE(ev.has_value());
+        REQUIRE(ev->kind == TurnClientEvent::Kind::Error);
+        CHECK(ev->error.code == 508);
+        CHECK(!rig.client.allocated());
     }
 }

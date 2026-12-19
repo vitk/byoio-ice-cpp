@@ -53,7 +53,9 @@ private:
 // Mirrors turn_echo.cpp's RelayAdapter, substituting SimSocket for UdpSocket:
 // owns one SimSocket per allocation's relay, all created on `relay_segment`
 // (normally the public segment -- a real TURN deployment's relay sockets are
-// just as publicly reachable as the server's own listening socket).
+// just as publicly reachable as the server's own listening socket). An
+// AllocateRelaySocket that asks for an even port (RFC 8656 §7.2) is answered
+// with one: the socket is bound again while the network hands out an odd port.
 class SimRelayAdapter {
 public:
     explicit SimRelayAdapter(byoio::netsim::SimNetwork& net, byoio::netsim::SegmentId relay_segment)
@@ -64,13 +66,29 @@ public:
         using byoio::turn::TurnServerEvent;
         switch (a.kind) {
             case ServerAction::Kind::AllocateRelaySocket: {
+                // turn_echo.cpp binds up to 64 times for an even port, a real
+                // system's being even half the time; this network's ports
+                // follow one another, so the second bind is even whenever the
+                // first was odd, and the bound is here only for a network
+                // that handed out something else. None even is a failed bind,
+                // which the agent answers 508.
                 byoio::netsim::SimSocket sock{net_, relay_segment_};
-                const byoio::core::TransportAddress relayed = sock.bind();
-                relays_.emplace(relayed, std::move(sock));
+                byoio::core::TransportAddress relayed = sock.bind();
+                for (unsigned attempt = 1;
+                     a.even_port && relayed.port % 2 != 0 && attempt < kEvenPortAttempts;
+                     ++attempt) {
+                    sock = byoio::netsim::SimSocket{net_, relay_segment_};
+                    relayed = sock.bind();
+                }
                 TurnServerEvent ev{};
-                ev.kind = TurnServerEvent::Kind::RelaySocketBound;
+                if (a.even_port && relayed.port % 2 != 0) {
+                    ev.kind = TurnServerEvent::Kind::RelaySocketError;
+                } else {
+                    relays_.emplace(relayed, std::move(sock));
+                    ev.kind = TurnServerEvent::Kind::RelaySocketBound;
+                    ev.relayed = relayed;
+                }
                 ev.client = a.client;
-                ev.relayed = relayed;
                 ev.operation = a.operation;
                 (void)agent.handle_event(ev);
                 break;
@@ -115,6 +133,8 @@ public:
     }
 
 private:
+    // How many times an even port is bound for before the bind is reported failed.
+    static constexpr unsigned kEvenPortAttempts = 8;
     byoio::netsim::SimNetwork& net_;
     byoio::netsim::SegmentId relay_segment_;
     std::map<byoio::core::TransportAddress, byoio::netsim::SimSocket> relays_;

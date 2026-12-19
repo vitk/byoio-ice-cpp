@@ -140,6 +140,7 @@ template <class CP>
 inline result<void, Error> TurnClient<CP>::handle_allocate_success(Pending& /*p*/,
                                                                    const TurnMessage& msg) {
     alloc_.lifetime = 0;
+    std::optional<std::uint64_t> token;
     for (const auto& a : msg.attrs) {
         if (a.type == kAttrXorRelayedAddress) {
             if (const auto* v = std::get_if<XorRelayedAddress>(&a.value)) alloc_.relayed = v->addr;
@@ -150,6 +151,13 @@ inline result<void, Error> TurnClient<CP>::handle_allocate_success(Pending& /*p*
             }
         } else if (a.type == kAttrLifetime) {
             if (const auto* v = std::get_if<Lifetime>(&a.value)) alloc_.lifetime = v->seconds;
+        } else if (a.type == kAttrReservationToken) {
+            // RFC 8656 §18.10: "The server includes this attribute in a
+            // success response to tell the client about the token", and does
+            // so for an Allocate that asked to reserve the next-higher port
+            // (§7.2). Whether the relayed port is even is the application's to
+            // see, in the event's address.
+            if (const auto* v = std::get_if<ReservationToken>(&a.value)) token = v->token;
         }
     }
     state_ = State::Allocated;
@@ -161,7 +169,8 @@ inline result<void, Error> TurnClient<CP>::handle_allocate_success(Pending& /*p*
                          {},
                          0,
                          {},
-                         Error{}});
+                         Error{},
+                         token});
     return {};
 }
 

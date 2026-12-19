@@ -213,7 +213,7 @@ void stun_client_command() {
 }
 
 void turn_client_command() {
-    // include/byoio/turn/client.hpp: 7 fields
+    // include/byoio/turn/client.hpp: 9 fields
     byoio::turn::TurnClientCmd config{};
     config.kind = byoio::turn::TurnClientCmd::Kind::CreatePermission;
     config.peer = kPeer;
@@ -222,6 +222,8 @@ void turn_client_command() {
     config.lifetime = 600;
     config.requested_family = 6;
     config.reservation_token = 42;
+    config.even_port = true;
+    config.reserve_pair = true;
     keep(&config);
 
     // `kind` has no default: it says what the command is. The rest have one,
@@ -234,6 +236,9 @@ void turn_client_command() {
     alone(byoio::turn::TurnClientCmd{.kind = Kind::Refresh, .lifetime = 600});
     alone(byoio::turn::TurnClientCmd{.kind = Kind::Allocate, .requested_family = 6});
     alone(byoio::turn::TurnClientCmd{.kind = Kind::Allocate, .reservation_token = 42});
+    alone(byoio::turn::TurnClientCmd{.kind = Kind::Allocate, .even_port = true});
+    alone(byoio::turn::TurnClientCmd{
+        .kind = Kind::Allocate, .even_port = true, .reserve_pair = true});
 }
 
 void turn_client_credentials() {

@@ -239,7 +239,9 @@ TurnClientCmd make_cmd(TurnClientCmd::Kind kind, TransportAddress peer = {},
             .data = std::move(data),
             .lifetime = {},
             .requested_family = {},
-            .reservation_token = {}};
+            .reservation_token = {},
+            .even_port = false,
+            .reserve_pair = false};
 }
 
 // ---- client-side pump (mirrors turn_coturn_test) ----

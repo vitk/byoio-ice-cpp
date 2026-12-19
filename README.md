@@ -83,6 +83,9 @@ How the pieces fit, and every protocol state machine in use, is in
 - **TURN client (RFC 8656)**: `TurnClient` owns one allocation's client state —
   Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data, long-term auth
   retry, and permission/channel/allocation refresh + expiry timers.
+  - Asks for an even relayed port (EVEN-PORT, with the R bit for a reserved
+    pair), reports the RESERVATION-TOKEN of a success, and refuses the
+    attribute combinations RFC 8656 §7.1 rules out before anything is sent
 - **TURN server (RFC 8656)**: `TurnServerAgent` processes TURN requests for many
   5-tuples and emits relay `ServerAction`s for the adapter to execute:
   - Relay actions: open/free relay sockets, install/remove permissions, bind channels,
@@ -250,7 +253,7 @@ the sans-IO design principle this library follows). The namespaces mirror the de
 | RFC | Title | Coverage |
 | --- | --- | --- |
 | 8489 | Session Traversal Utilities for NAT (STUN) | full codec (short- and long-term credentials, MESSAGE-INTEGRITY/SHA256, USERHASH, PASSWORD-ALGORITHMS, FINGERPRINT — sent and verified where the RFC requires); client + server state machines, with password-algorithm negotiation (§9.2) in both. Username anonymity (`USERHASH` in requests) is not negotiated — see conformance |
-| 8656 | Traversal Using Relays around NAT (TURN) | codec + `TurnClient` + `TurnServer` (Allocate/Refresh/Permissions/Channels/Send/Data; 401/437/440/441/442/443/486/508; allocation/permission/channel expiry; an even relayed port on request, §7.2). No reserved pairs (the EVEN-PORT R bit, RESERVATION-TOKEN) — see conformance |
+| 8656 | Traversal Using Relays around NAT (TURN) | codec + `TurnClient` + `TurnServer` (Allocate/Refresh/Permissions/Channels/Send/Data; 401/437/440/441/442/443/486/508; allocation/permission/channel expiry; an even relayed port on request, asked for by `TurnClient` (§7.1) and granted by `TurnServer` (§7.2)). The server provisions no reserved pair and honours no RESERVATION-TOKEN; the client asks for a pair and sends a token — see conformance |
 | 7983 | Multiplexing Scheme Updates for SRTP/DTLS | demux `classify(first byte)` — STUN vs ChannelData vs DTLS/SRTP/ZRTP |
 | 7064 | STUN URI | `stun:`/`stuns:` parsing (default ports 3478/5349, IPv4/bracketed IPv6) + sans-IO `StunDiscovery`/`DnsResolver` |
 | 5769 | STUN Test Vectors | conformance (RFC 5769 vectors decoded + verified byte-exact) |
@@ -667,6 +670,9 @@ with no sockets under a fake clock:
   - Refresh+Delete, CreatePermission success+440, ChannelBind, Send/Data, ChannelData send+receive
   - The permission/channel/allocation refresh/expiry timers
   - Generic errors carry the server's REASON-PHRASE (e.g. a 403 "Forbidden IP") into `Error::message`
+  - An even relayed port asked for: EVEN-PORT with either R bit, after a 401
+    and a 438 too; the combinations refused; the token of a success in
+    `Allocated`; a 508 reported and the client Idle again
 - **TURN server integration**: `TurnServerAgent` driven with canned client messages, a
   fake relay adapter (records `ServerAction`s, replays `TurnServerEvent`s), and a fake clock:
   - Allocate success with XOR-RELAYED-ADDRESS + deferred relay bind, on an even port

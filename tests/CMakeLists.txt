@@ -30,12 +30,13 @@ byoio_coverage_track(byoio_turn_tests)
 
 # Several translation units, one executable, with the fixtures they share in
 # turn_client_support.hpp. The units are listed in the order their cases had in
-# the single file they were split from. Doctest itself takes no notice: it runs
-# the cases file by file in alphabetical order (--order-by=file, its default).
+# the single file they were split from; turn_client_even_port_tests.cpp was
+# never in it and comes last. Doctest itself takes no notice: it runs the
+# cases file by file in alphabetical order (--order-by=file, its default).
 add_executable(byoio_turn_client_tests
     turn_client_tests.cpp turn_client_delete_tests.cpp turn_client_relay_tests.cpp
     turn_client_auth_tests.cpp turn_client_lifecycle_tests.cpp
-    turn_client_names.cpp)
+    turn_client_names.cpp turn_client_even_port_tests.cpp)
 target_link_libraries(byoio_turn_client_tests PRIVATE byoio::turn byoio::crypto::openssl byoio_doctest)
 target_compile_features(byoio_turn_client_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_turn_client_tests COMMAND byoio_turn_client_tests)

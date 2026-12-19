@@ -103,7 +103,9 @@ inline TurnClientCmd make_cmd(TurnClientCmd::Kind kind, TransportAddress peer = 
             .data = std::move(data),
             .lifetime = lifetime,
             .requested_family = family,
-            .reservation_token = token};
+            .reservation_token = token,
+            .even_port = false,
+            .reserve_pair = false};
 }
 
 inline bool same_bytes(ByteSpan a, ByteSpan b) {

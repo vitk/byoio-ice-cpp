@@ -18,6 +18,22 @@ inline result<void, Error> TurnClient<CP>::start_allocate(const TurnClientCmd& c
     if (state_ != State::Idle) {
         return Error{ErrorCategory::Invalid, 0, "Allocate while not idle"};
     }
+    // RFC 8656 §7.1: "If the RESERVATION-TOKEN attribute is included, then the
+    // client MUST omit the EVEN-PORT attribute", and "Clients MUST NOT include
+    // a REQUESTED-ADDRESS-FAMILY attribute in an Allocate request that
+    // contains a RESERVATION-TOKEN attribute": the port is the one the token
+    // reserved, so neither may choose another. A reserve_pair without even_port
+    // would put an R bit nowhere. Each is refused here, before anything is
+    // built or armed, so that none is sent for the server to answer 400.
+    if (cmd.reservation_token && (cmd.even_port || cmd.requested_family)) {
+        return Error{ErrorCategory::Invalid, 0,
+                     "an Allocate with a reservation token carries neither EVEN-PORT nor a "
+                     "requested address family (RFC 8656 §7.1)"};
+    }
+    if (cmd.reserve_pair && !cmd.even_port) {
+        return Error{ErrorCategory::Invalid, 0,
+                     "reserve_pair is the R bit of EVEN-PORT: set even_port"};
+    }
     TurnMessage m;
     m.method = kMethodAllocate;
     m.txn_id = byoio::stun::random_txn_id(crypto_provider_);
@@ -28,6 +44,12 @@ inline result<void, Error> TurnClient<CP>::start_allocate(const TurnClientCmd& c
     }
     if (cmd.lifetime) {
         m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{*cmd.lifetime}}});
+    }
+    // RFC 8656 §7.1: "If the client requires the port number of the relayed
+    // transport address to be even, the client includes the EVEN-PORT
+    // attribute", its R bit the reserve_pair (§18.7).
+    if (cmd.even_port) {
+        m.attrs.push_back({kAttrEvenPort, TurnAttrValue{EvenPort{cmd.reserve_pair}}});
     }
     if (cmd.reservation_token) {
         m.attrs.push_back(

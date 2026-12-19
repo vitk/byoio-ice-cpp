@@ -121,6 +121,17 @@ struct TurnClientCmd {
     std::optional<std::uint32_t> lifetime{};  // Allocate/Refresh requested lifetime
     std::optional<std::uint8_t> requested_family{};    // Allocate
     std::optional<std::uint64_t> reservation_token{};  // Allocate
+    // Allocate (RFC 8656 §7.1). `even_port` puts EVEN-PORT in the request: the
+    // port of the relayed transport address is to be even. `reserve_pair` sets
+    // the attribute's R bit, asking the server to hold the next-higher port
+    // for a later Allocate, which then carries the RESERVATION-TOKEN of this
+    // one's Allocated event. It means nothing without `even_port`, and a
+    // command that sets it there is refused, as one that sets `even_port`
+    // together with a `reservation_token` is. A server with no even port to
+    // give answers 508 (§7.4): the client reports it and is Idle again, for
+    // the application to ask once more without the attribute.
+    bool even_port = false;     // Allocate
+    bool reserve_pair = false;  // Allocate, with even_port
 };
 
 // Lifecycle signal from the application.
@@ -156,6 +167,12 @@ struct TurnClientEvent {
     std::uint16_t channel = 0;  // ChannelBound/DataFromPeer
     Bytes data;                 // DataFromPeer
     Error error;                // Error/PermissionError
+    // Allocated: the RESERVATION-TOKEN of the success (RFC 8656 §18.10) when
+    // the server reserved the next-higher port, as an Allocate with EVEN-PORT
+    // and the R bit asks it to; empty when it reserved none. It is for a
+    // later Allocate's `reservation_token`, from another transport address:
+    // the one holding the allocation is answered 437.
+    std::optional<std::uint64_t> reservation_token{};
 };
 
 // Outbound bytes to send to the TURN server.

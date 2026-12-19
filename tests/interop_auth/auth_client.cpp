@@ -7,6 +7,7 @@
 //
 //   auth_client binding <port> [--retransmit-quickly] [--realm <realm> --nonce <nonce>]
 //   auth_client turn <port> [--retransmit-quickly] [--wait-before-refresh <ms>]
+//   auth_client even <port> [--reserve-pair | --token <hex>] [--retransmit-quickly]
 //
 // A binding with no realm and nonce starts as an anonymous request, as a
 // client that knows nothing of the server does. With both it starts from the
@@ -16,6 +17,11 @@
 //
 // A turn allocates, permits one peer, refreshes and deletes, and waits the
 // given time before the refresh.
+//
+// An even allocates once and ends there (RFC 8656, Section 7.1): with
+// EVEN-PORT and R = 0, with the R bit (--reserve-pair), or with the
+// RESERVATION-TOKEN named by the sixteen hex digits after --token. Its RESULT
+// line names the relayed address, and the token when the success carried one.
 //
 // A request is retransmitted on the schedule of RFC 8489 §6.2.1, which takes
 // 39.5 seconds to give up. A response whose signature does not verify is
@@ -72,7 +78,8 @@ constexpr byoio::stun::RetxPolicy kQuickRetx{std::chrono::milliseconds(100), 3, 
     interop::say(
         std::string{"RESULT fail usage: "} + std::string{why} +
         ": auth_client binding <port> [--retransmit-quickly] [--realm <realm> --nonce <nonce>] | "
-        "auth_client turn <port> [--retransmit-quickly] [--wait-before-refresh <ms>]");
+        "auth_client turn <port> [--retransmit-quickly] [--wait-before-refresh <ms>] | "
+        "auth_client even <port> [--reserve-pair | --token <hex>] [--retransmit-quickly]");
     std::exit(2);
 }
 
@@ -268,7 +275,9 @@ TurnClientCmd command(TurnClientCmd::Kind kind, TransportAddress peer = {}) {
             .data = {},
             .lifetime = {},
             .requested_family = {},
-            .reservation_token = {}};
+            .reservation_token = {},
+            .even_port = false,
+            .reserve_pair = false};
 }
 
 // One command, then its event. Whether the event was the one expected.
@@ -326,6 +335,62 @@ int run_turn(std::uint16_t port, std::optional<std::chrono::milliseconds> wait_b
     return 0;
 }
 
+// A token of sixteen hex digits; nothing for what is not one.
+std::optional<std::uint64_t> token_of(std::string_view hex) {
+    std::uint64_t value = 0;
+    const auto parsed = std::from_chars(hex.begin(), hex.end(), value, 16);
+    if (hex.size() != 16 || parsed.ec != std::errc{} || parsed.ptr != hex.end())
+        return std::nullopt;
+    return value;
+}
+
+std::string hex_of(std::uint64_t token) {
+    char digits[16];
+    const auto [end, error] = std::to_chars(digits, digits + sizeof(digits), token, 16);
+    (void)error;
+    return std::string{digits, end};
+}
+
+// One Allocate, asking for an even relayed port, for a reserved pair, or for
+// the port a token reserved (RFC 8656, Section 7.1). The run ends on its
+// event, which the wire says more of than the RESULT line does.
+int run_even(std::uint16_t port, bool reserve_pair, std::optional<std::uint64_t> token,
+             bool quick) {
+    if (reserve_pair && token) usage("--reserve-pair and --token name two Allocates, not one");
+    auto socket = bound_socket<interop::LoggedSocket>();
+    socket.name = "client";
+    const auto server = local(port);
+    TurnClient<>::Credentials creds;
+    creds.username = std::string{kUser};
+    creds.realm = std::string{kRealm};
+    creds.password = std::string{kPassword};
+    TurnClient<> client{server, std::move(creds),
+                        quick ? kQuickRetx : byoio::stun::kDefaultRetxPolicy};
+    auto cmd = command(TurnClientCmd::Kind::Allocate);
+    cmd.even_port = !token.has_value();
+    cmd.reserve_pair = reserve_pair;
+    cmd.reservation_token = token;
+    client.set_now(Clock::now());
+    const auto accepted = client.handle_write(std::move(cmd));
+    if (!accepted) {
+        interop::say(std::string{"RESULT fail even: refused: "} +
+                     accepted.error().message.value_or(""));
+        return 1;
+    }
+    const auto event = wait_for(client, socket, server, TurnClientEvent::Kind::Allocated);
+    if (!event) {
+        interop::say("RESULT fail even: no event before the step's time");
+        return 1;
+    }
+    if (event->kind != TurnClientEvent::Kind::Allocated) {
+        interop::say(std::string{"RESULT fail even: "} + name(event->kind));
+        return 1;
+    }
+    interop::say(std::string{"RESULT ok even "} + interop::address(event->relayed) +
+                 (event->reservation_token ? " token " + hex_of(*event->reservation_token) : ""));
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) try {
@@ -361,6 +426,23 @@ int main(int argc, char** argv) try {
             }
         }
         return run_turn(port, wait, quick);
+    }
+    if (kind == "even") {
+        bool reserve_pair = false;
+        std::optional<std::uint64_t> token;
+        for (int i = 3; i < argc; ++i) {
+            if (std::string_view{argv[i]} == "--reserve-pair") {
+                reserve_pair = true;
+            } else if (std::string_view{argv[i]} == "--token" && i + 1 < argc) {
+                token = token_of(argv[++i]);
+                if (!token) usage("not sixteen hex digits: " + std::string{argv[i]});
+            } else if (std::string_view{argv[i]} == "--retransmit-quickly") {
+                quick = true;
+            } else {
+                usage(argv[i]);
+            }
+        }
+        return run_even(port, reserve_pair, token, quick);
     }
     usage(argv[1]);
 } catch (const std::exception& error) {
