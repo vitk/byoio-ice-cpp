@@ -346,7 +346,7 @@ inline void IceAgent<CP>::maybe_conclude() {
     // application reports how the exchange went, nothing here is final:
     // neither Completed nor Failed, and the previous session stays in
     // service as it does while a restart runs.
-    if (awaiting_updated_exchange_) return;
+    if (updated_exchange_) return;
     // A nomination check in flight doesn't change the pair's
     // CandidatePairState (it's already Succeeded), so Checklist::state()
     // can't tell "waiting on a nomination response" apart from "nothing

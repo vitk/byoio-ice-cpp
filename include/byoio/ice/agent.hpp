@@ -21,6 +21,8 @@
 #include <deque>
 #include <map>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -152,7 +154,10 @@ struct IceAgentConfig {
 // the Controlling side's updated candidate list (RFC 8445 §8.2); see
 // peer_updated_candidates(). The Controlling side concludes on the
 // application's report of that exchange; see updated_candidates_completed()
-// and updated_candidates_failed().
+// and updated_candidates_failed(). The list and the report each name the
+// session they are for -- the list by the peer's ufrag it was signalled
+// under, the report by the exchange's id -- so that one of a session before
+// a restart is refused.
 struct IceAgentCmd {
     enum class Kind {
         AddLocalCandidate,
@@ -169,6 +174,8 @@ struct IceAgentCmd {
     IceCredentials new_local{};           // Restart only
     IceCredentials new_remote{};          // Restart only
     std::vector<Candidate> candidates{};  // PeerUpdatedCandidates only
+    std::uint64_t exchange{};             // UpdatedCandidatesCompleted/Failed only
+    std::string remote_ufrag{};           // PeerUpdatedCandidates only
 };
 [[nodiscard]] inline IceAgentCmd add_local_candidate(Candidate c) {
     return {IceAgentCmd::Kind::AddLocalCandidate, std::move(c)};
@@ -218,9 +225,18 @@ struct IceAgentCmd {
 // application sends the list), on an agent that is not both-lite or that has
 // trickle set, after ICE has concluded (a second list is that), and once an
 // incoming check has nominated a pair, which no lite agent sends.
-[[nodiscard]] inline IceAgentCmd peer_updated_candidates(std::vector<Candidate> candidates) {
+//
+// The list is the peer's for the session whose ufrag it was signalled under,
+// `remote_ufrag`: the one this agent holds for the peer, IceAgentConfig::remote
+// or the new_remote of restart_ice(). A restart changes the peer's ufrag (RFC
+// 8445 §9), and a list of the session before, arriving late, would otherwise
+// be applied to the new one. A list that names another ufrag is refused, and
+// nothing changes.
+[[nodiscard]] inline IceAgentCmd peer_updated_candidates(std::string_view remote_ufrag,
+                                                         std::vector<Candidate> candidates) {
     IceAgentCmd cmd;
     cmd.kind = IceAgentCmd::Kind::PeerUpdatedCandidates;
+    cmd.remote_ufrag = remote_ufrag;
     cmd.candidates = std::move(candidates);
     return cmd;
 }
@@ -236,17 +252,30 @@ struct IceAgentCmd {
 // keeps no timer on the exchange; a timeout on the signaling is the
 // application's own, and its expiry is reported with the second command.
 //
+// A report names its exchange by the id pending_updated_exchange() gave
+// while it was pending; the application holds it with the list it sent. A
+// restart ends the exchange with no report, and a report that arrives after
+// one is refused: it names the exchange of a session before, or one the
+// agent never issued. Nothing changes, and an exchange the new session has
+// pending stays pending.
+//
 // Refused, and nothing changed, while no exchange is pending: before
 // Start(), on a Controlled agent (it concludes on the list), on an agent
 // that is not both-lite or that has trickle set, and after ICE has concluded
 // (a second report is that). A selection that left a component without a
 // pair ends the session at Start(), and an empty checklist is none to
 // select from: neither leaves an exchange pending.
-[[nodiscard]] inline IceAgentCmd updated_candidates_completed() {
-    return {IceAgentCmd::Kind::UpdatedCandidatesCompleted, {}};
+[[nodiscard]] inline IceAgentCmd updated_candidates_completed(std::uint64_t exchange) {
+    IceAgentCmd cmd;
+    cmd.kind = IceAgentCmd::Kind::UpdatedCandidatesCompleted;
+    cmd.exchange = exchange;
+    return cmd;
 }
-[[nodiscard]] inline IceAgentCmd updated_candidates_failed() {
-    return {IceAgentCmd::Kind::UpdatedCandidatesFailed, {}};
+[[nodiscard]] inline IceAgentCmd updated_candidates_failed(std::uint64_t exchange) {
+    IceAgentCmd cmd;
+    cmd.kind = IceAgentCmd::Kind::UpdatedCandidatesFailed;
+    cmd.exchange = exchange;
+    return cmd;
 }
 
 // An inbound datagram, tagged with which local candidate/socket received it
@@ -406,11 +435,11 @@ public:
             case IceAgentCmd::Kind::Restart:
                 return restart(std::move(cmd.new_local), std::move(cmd.new_remote));
             case IceAgentCmd::Kind::PeerUpdatedCandidates:
-                return peer_updated_candidates(std::move(cmd.candidates));
+                return peer_updated_candidates(cmd.remote_ufrag, std::move(cmd.candidates));
             case IceAgentCmd::Kind::UpdatedCandidatesCompleted:
-                return updated_candidates_completed();
+                return updated_candidates_completed(cmd.exchange);
             case IceAgentCmd::Kind::UpdatedCandidatesFailed:
-                return updated_candidates_failed();
+                return updated_candidates_failed(cmd.exchange);
         }
         return {};
     }
@@ -632,8 +661,15 @@ public:
     // §8.2), whatever its checklist holds: every pair is selected there, and
     // the session is not complete until the exchange is.
     [[nodiscard]] ChecklistState state() const {
-        return awaiting_updated_exchange_ ? ChecklistState::Running
-                                          : checklist_.state(cfg_.components);
+        return updated_exchange_ ? ChecklistState::Running : checklist_.state(cfg_.components);
+    }
+    // RFC 8445 §8.2: the updated candidate exchange the Controlling side of a
+    // both-lite session waits on, and the id its report names (see
+    // updated_candidates_completed()); empty when none is pending. The id is
+    // this agent's own: no two of its exchanges share one, a restart does not
+    // start the count again, and a report naming another exchange is refused.
+    [[nodiscard]] std::optional<std::uint64_t> pending_updated_exchange() const noexcept {
+        return updated_exchange_;
     }
     [[nodiscard]] IceRole role() const noexcept { return role_; }
     [[nodiscard]] const Checklist& checklist() const noexcept { return checklist_; }
@@ -777,15 +813,17 @@ private:
 
     // The Controlled side's half of RFC 8445 §8.2's updated candidate
     // exchange; see peer_updated_candidates().
-    result<void, Error> peer_updated_candidates(std::vector<Candidate> updated);
+    result<void, Error> peer_updated_candidates(std::string_view remote_ufrag,
+                                                std::vector<Candidate> updated);
 
     // The Controlling side's half, ended by its application: what the two
-    // reports on the exchange share before either applies.
-    [[nodiscard]] std::optional<Error> exchange_report_refused() const;
+    // reports on the exchange share before either applies. A pending exchange
+    // is asked for by the id first, whatever else is true of the session.
+    [[nodiscard]] std::optional<Error> exchange_report_refused(std::uint64_t exchange) const;
 
     // See updated_candidates_completed() and updated_candidates_failed().
-    result<void, Error> updated_candidates_completed();
-    result<void, Error> updated_candidates_failed();
+    result<void, Error> updated_candidates_completed(std::uint64_t exchange);
+    result<void, Error> updated_candidates_failed(std::uint64_t exchange);
 
     // ---- Consent freshness (RFC 7675) ----
 
@@ -926,8 +964,13 @@ private:
     // every component and several were to choose from in one: RFC 8445 §8.2
     // has it update the peer, and the session is complete only once that
     // exchange is, which its application reports. Until then state() is
-    // Running and nothing concludes; no timer is kept.
-    bool awaiting_updated_exchange_ = false;
+    // Running and nothing concludes; no timer is kept. The value is the
+    // exchange's id, which its report names: one from an earlier session is
+    // refused, and the exchange pending stays so. Ids are counted from one
+    // and a restart does not start the count again, so no two exchanges of
+    // one agent share an id.
+    std::optional<std::uint64_t> updated_exchange_{};
+    std::uint64_t updated_exchange_count_ = 0;
     bool local_done_ = false;   // RFC 8838 §13: no more local candidates will ever be added
     bool remote_done_ = false;  // RFC 8838 §14: peer signaled no more remote candidates
     TimePoint next_pace_{};

@@ -32,7 +32,35 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **A report on a both-lite updated candidate exchange, or a list, that
+  belongs to a session before a restart is refused (RFC 8445 §8.2, §9; a
+  behaviour change).** "An ICE restart causes all previous states of the data
+  streams, excluding the roles of the agents, to be flushed." Both commands
+  were taken on the state of the session alone, so with a restart between an
+  exchange and the application's report on it -- the report's callback
+  arriving after the new session's `Start()` -- a report on the exchange of
+  the session before completed or failed the new session, and a list of the
+  session before, arriving late, was applied to the new one and completed it
+  on a pair of addresses the peer held before. A report now names its
+  exchange by the id `pending_updated_exchange()` gave
+  (`updated_candidates_completed(exchange)`,
+  `updated_candidates_failed(exchange)`), and a list names the peer's ufrag
+  of the session it was signalled under
+  (`peer_updated_candidates(remote_ufrag, candidates)`). One that names
+  another exchange, or another ufrag, is refused and nothing changes: the
+  exchange the new session has pending stays pending, and its own list is
+  still taken.
+
+### Changed (breaking while 0.x)
+
+- **`peer_updated_candidates()` takes the peer's ufrag before the list, and
+  `updated_candidates_completed()` and `updated_candidates_failed()` take the
+  exchange's id; `IceAgentCmd` has the fields `remote_ufrag` and
+  `exchange`.** The three functions were added in 0.21.0 and 0.22.0.
+  `IceAgent::pending_updated_exchange()` is new: the id of the exchange the
+  Controlling side waits on, empty when none is.
 
 ## [0.22.0] — 2026-12-19
 

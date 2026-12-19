@@ -207,7 +207,14 @@ the exchange went. With `updated_candidates_completed()` -- the peer took
 the list -- a `Completed` event follows; with
 `updated_candidates_failed()` the session ends with `Failed`, and a restart
 is what begins another. The agent keeps no timer on the exchange: a timeout
-on the signaling is the application's own. The Controlled
+on the signaling is the application's own. Each half of the exchange names
+the session it is for. A report carries the id `pending_updated_exchange()`
+gave while the exchange was pending: a restart ends an exchange with no
+report, and one that arrives after that -- naming the exchange of a session
+before, or one the agent never issued -- is refused and leaves the new
+session's exchange pending. A list carries the peer's ufrag of the session
+it was signalled under, and one of a session before a restart is refused
+the same way. The Controlled
 side selects nothing at `Start()` and stays `Running`, with no event and no
 wake-up, until the list arrives in `peer_updated_candidates()`: the remote
 candidates are replaced by it, the pairs are formed again, each component
@@ -215,8 +222,9 @@ selects the mirror of the Controlling side's pair, and ICE completes. A
 component the list leaves without a pair ends the session with `Failed`.
 The list is refused, and nothing changes, outside such a session:
 before `Start()`, on a Controlling agent, on an agent that is not
-both-lite, after ICE has concluded (a second list is that), and once an
-incoming check has nominated a pair, which no lite agent sends. A report on
+both-lite, after ICE has concluded (a second list is that), once an
+incoming check has nominated a pair, which no lite agent sends, and when it
+names another ufrag than the peer's in this session. A report on
 the exchange is refused while none is pending: before `Start()`, on a
 Controlled agent, on an agent that is not both-lite, and after ICE has
 concluded. A session with one pair for every component never had an
@@ -228,13 +236,15 @@ exchange to report.
 // component. Those are its updated candidate list, for the application to
 // send; the agent stays Running until it hears how the exchange went. Once
 // the peer has taken the list -- or, if the exchange failed instead:
-alice.handle_write(updated_candidates_completed());
-alice.handle_write(updated_candidates_failed());
+alice.handle_write(updated_candidates_completed(exchange));
+alice.handle_write(updated_candidates_failed(exchange));
 // A Completed event follows the first; the second ends the session with
-// Failed. One of the two is sent.
+// Failed. One of the two is sent. `exchange` is the id the agent's
+// pending_updated_exchange() gave while the exchange was pending: a report
+// that names another exchange is refused.
 // The Controlled side, which Start() left Running, completes on the list:
-// here it names one candidate.
-bob.handle_write(peer_updated_candidates({selected_of_the_peer}));
+// here it names one candidate, and the ufrag of the session it comes under.
+bob.handle_write(peer_updated_candidates(peer_ufrag, {selected_of_the_peer}));
 // A Nominated event names the mirrored pair for each component, then
 // Completed.
 ```
@@ -311,6 +321,12 @@ naming the pair, for each component whose pair still had consent. A
 component whose consent was already reported lost is not reported again.
 That `ConsentLost` is the signal to stop sending on the pair: an
 application that keeps sending after it has no consent to do so.
+
+In a both-lite session, a restart ends an updated candidate exchange that
+is pending: no report is asked for it. A report that arrives after the
+restart is refused by the exchange it names, and an exchange the new session
+has pending stays pending; a list of the session before is refused by the
+ufrag it came under (under both-lite, above).
 
 ### Scope deliberately deferred
 

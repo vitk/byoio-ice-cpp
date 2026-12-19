@@ -346,7 +346,8 @@ inline typename IceAgent<CP>::LiteSelection IceAgent<CP>::lite_selection() const
 // check, so the peer is not what peer_is_lite says, and from there the
 // session is a lite one against a full peer.
 template <class CP>
-inline result<void, Error> IceAgent<CP>::peer_updated_candidates(std::vector<Candidate> updated) {
+inline result<void, Error> IceAgent<CP>::peer_updated_candidates(std::string_view remote_ufrag,
+                                                                 std::vector<Candidate> updated) {
     if (!cfg_.lite || !cfg_.peer_is_lite) {
         return Error{ErrorCategory::Invalid, 0,
                      "peer_updated_candidates() is for a session where both agents are lite "
@@ -360,6 +361,16 @@ inline result<void, Error> IceAgent<CP>::peer_updated_candidates(std::vector<Can
         return Error{ErrorCategory::Invalid, 0,
                      "peer_updated_candidates() is for the Controlled agent: the Controlling one "
                      "selects at Start(), and its application sends the list"};
+    }
+    // The list is the peer's for the session whose ufrag it was signalled
+    // under. A restart changes the peer's ufrag, and a list of the session
+    // before that reaches this agent after the Start() of the new one would
+    // select a pair of addresses the peer held before.
+    if (remote_ufrag != cfg_.remote.ufrag) {
+        return Error{ErrorCategory::Invalid, 0,
+                     "the updated candidate list came under the ufrag '" +
+                         std::string{remote_ufrag} + "', not this session's '" + cfg_.remote.ufrag +
+                         "'"};
     }
     if (!started_) {
         return Error{ErrorCategory::Invalid, 0,
@@ -391,17 +402,17 @@ inline result<void, Error> IceAgent<CP>::peer_updated_candidates(std::vector<Can
 }
 
 // The other half of the exchange, on the Controlling side: its application
-// reports how sending the list went. A report applies exactly while an
-// exchange is pending, and each refusal names why none is. While one is
-// pending the rest is known -- both agents lite, no trickle, started, not
-// concluded -- except the role: a role conflict during the exchange may have
-// made this agent Controlled (RFC 8445 §7.3.1.1), and the exchange is still
-// its application's to report, so the role is asked of no pending exchange.
-// An incoming check changes nothing here either: it names a pair the
+// reports how sending the list went. A report applies exactly while the
+// exchange it names is pending, and each refusal names why it does not. While
+// one is pending the rest is known -- both agents lite, no trickle, started,
+// not concluded -- except the role: a role conflict during the exchange may
+// have made this agent Controlled (RFC 8445 §7.3.1.1), and the exchange is
+// still its application's to report, so the role is asked of no pending
+// exchange. An incoming check changes nothing here either: it names a pair the
 // nomination of which stands, and whether the list reached the peer is still
 // the application's to say.
 template <class CP>
-inline std::optional<Error> IceAgent<CP>::exchange_report_refused() const {
+inline std::optional<Error> IceAgent<CP>::exchange_report_refused(std::uint64_t exchange) const {
     if (!cfg_.lite || !cfg_.peer_is_lite) {
         return Error{ErrorCategory::Invalid, 0,
                      "a report on the updated candidate exchange is for a session where both "
@@ -411,7 +422,16 @@ inline std::optional<Error> IceAgent<CP>::exchange_report_refused() const {
         return Error{ErrorCategory::Invalid, 0,
                      "both-lite (lite + peer_is_lite) does not support trickle"};
     }
-    if (awaiting_updated_exchange_) return std::nullopt;
+    if (updated_exchange_) {
+        // The report is for the pending exchange or for another: one reported
+        // late, of a session a restart has flushed (RFC 8445 §9), or an id
+        // this agent never gave. Another's is refused here, before anything is
+        // asked of the session, and the pending exchange is left as it is.
+        if (*updated_exchange_ == exchange) return std::nullopt;
+        return Error{ErrorCategory::Invalid, 0,
+                     "the report names updated candidate exchange " + std::to_string(exchange) +
+                         "; the pending one is " + std::to_string(*updated_exchange_)};
+    }
     if (role_ != IceRole::Controlling) {
         return Error{ErrorCategory::Invalid, 0,
                      "a report on the updated candidate exchange is for the Controlling agent: the "
@@ -435,9 +455,9 @@ inline std::optional<Error> IceAgent<CP>::exchange_report_refused() const {
 // exchange is complete." What the selection nominated is final now, and
 // maybe_conclude() says so.
 template <class CP>
-inline result<void, Error> IceAgent<CP>::updated_candidates_completed() {
-    if (auto refused = exchange_report_refused()) return *refused;
-    awaiting_updated_exchange_ = false;
+inline result<void, Error> IceAgent<CP>::updated_candidates_completed(std::uint64_t exchange) {
+    if (auto refused = exchange_report_refused(exchange)) return *refused;
+    updated_exchange_.reset();
     maybe_conclude();
     return {};
 }
@@ -447,9 +467,9 @@ inline result<void, Error> IceAgent<CP>::updated_candidates_completed() {
 // (the one path that ends a session with Failed, previous session retired),
 // and a restart is what begins another.
 template <class CP>
-inline result<void, Error> IceAgent<CP>::updated_candidates_failed() {
-    if (auto refused = exchange_report_refused()) return *refused;
-    awaiting_updated_exchange_ = false;
+inline result<void, Error> IceAgent<CP>::updated_candidates_failed(std::uint64_t exchange) {
+    if (auto refused = exchange_report_refused(exchange)) return *refused;
+    updated_exchange_.reset();
     checklist_.fail();
     maybe_conclude();
     return {};
@@ -619,7 +639,7 @@ inline result<void, Error> IceAgent<CP>::start() {
             select_lite_pairs(lite_sel->keys);
             if (!lite_sel->single_pair &&
                 checklist_.state(cfg_.components) == ChecklistState::Completed) {
-                awaiting_updated_exchange_ = true;
+                updated_exchange_ = ++updated_exchange_count_;
             }
             // Conclusion deliberately does NOT run here: the flags are
             // not final yet and the unified tail conclusion (below)
@@ -719,8 +739,9 @@ inline result<void, Error> IceAgent<CP>::restart(IceCredentials new_local,
     paced_ = false;
     concluded_ = false;
     agent_failed_ = false;
-    // The exchange the session before was waiting on is not the new one's.
-    awaiting_updated_exchange_ = false;
+    // The exchange the session before was waiting on is not the new one's:
+    // its report is refused from here on, by the id it names.
+    updated_exchange_.reset();
     local_done_ = false;
     remote_done_ = false;
     return {};

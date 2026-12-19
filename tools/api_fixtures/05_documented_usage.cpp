@@ -283,7 +283,8 @@ void stun_readme_command(const byoio::core::TransportAddress& server_address) {
 // updated candidate exchange, the Controlled side the Controlling peer's
 // updated candidate list.
 void ice_readme_updated_list(byoio::ice::IceAgent<>& alice, byoio::ice::IceAgent<>& bob,
-                             const byoio::ice::Candidate& selected_of_the_peer) {
+                             const byoio::ice::Candidate& selected_of_the_peer,
+                             std::uint64_t exchange, const std::string& peer_ufrag) {
     using byoio::ice::peer_updated_candidates;
     using byoio::ice::updated_candidates_completed;
     using byoio::ice::updated_candidates_failed;
@@ -294,13 +295,15 @@ void ice_readme_updated_list(byoio::ice::IceAgent<>& alice, byoio::ice::IceAgent
     // component. Those are its updated candidate list, for the application to
     // send; the agent stays Running until it hears how the exchange went. Once
     // the peer has taken the list -- or, if the exchange failed instead:
-    alice.handle_write(updated_candidates_completed());
-    alice.handle_write(updated_candidates_failed());
+    alice.handle_write(updated_candidates_completed(exchange));
+    alice.handle_write(updated_candidates_failed(exchange));
     // A Completed event follows the first; the second ends the session with
-    // Failed. One of the two is sent.
+    // Failed. One of the two is sent. `exchange` is the id the agent's
+    // pending_updated_exchange() gave while the exchange was pending: a report
+    // that names another exchange is refused.
     // The Controlled side, which Start() left Running, completes on the list:
-    // here it names one candidate.
-    bob.handle_write(peer_updated_candidates({selected_of_the_peer}));
+    // here it names one candidate, and the ufrag of the session it comes under.
+    bob.handle_write(peer_updated_candidates(peer_ufrag, {selected_of_the_peer}));
     // A Nominated event names the mirrored pair for each component, then
     // Completed.
     // end doc

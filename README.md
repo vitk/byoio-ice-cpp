@@ -701,7 +701,8 @@ with no sockets under a fake clock:
     against a full peer; both-lite with several pairs: the selection by the longest shared
     prefix from both ends, the Controlled side completing on the Controlling side's
     updated candidate list (§8.2), and the Controlling side on its application's report
-    of that exchange
+    of that exchange; each list names the ufrag of its session and each report the id
+    of its exchange, so that one of a session before a restart is refused
   - Consent freshness: healthy periodic checks vs. `ConsentLost` once the peer goes
     silent past the timeout
   - ICE restart: state reset under fresh credentials followed by a second convergence,
@@ -1012,7 +1013,10 @@ is the committed, curated list of RFCs this project cares about.
   application relays over its signaling, and completes on it; the
   Controlling side concludes only once its application reports how that
   exchange went (`updated_candidates_completed()` or
-  `updated_candidates_failed()`).
+  `updated_candidates_failed()`). A list names the peer's ufrag of the
+  session it was signalled under, and a report the id that
+  `pending_updated_exchange()` gave the exchange, so that a list or a report
+  of a session before a restart is refused.
 
 Next: any further transport.
 Each gap stays in [`docs/conformance.md`](docs/conformance.md) until it is

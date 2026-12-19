@@ -2,13 +2,16 @@
 // the rule both sides select by, the Controlled side waiting for the
 // Controlling side's updated candidate list, the Controlling side waiting for
 // its application's report on that exchange, and what those commands refuse.
-// The cases with one pair per component are in ice_agent_lite_tests.cpp.
+// A list names the ufrag of the session it was signalled under and a report
+// the exchange it reports, so that one of a session before a restart is
+// refused. The cases with one pair per component are in ice_agent_lite_tests.cpp.
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -90,12 +93,15 @@ void check_quiet(Agent& agent) {
 // The list is refused with a message holding `words`, and the agent is as it
 // was: its remote candidates, its state, its wake-up, and nothing new out.
 // What was queued before the list is not the list's doing, and is dropped.
-void check_refused(Agent& agent, const std::vector<Candidate>& list, const char* words) {
+// The list is signalled under `remote_ufrag`, the peer's in the session unless
+// said.
+void check_refused(Agent& agent, const std::vector<Candidate>& list, const char* words,
+                   std::string_view remote_ufrag = "peer") {
     const auto remotes = agent.remote_candidate_count();
     const auto state = agent.state();
     const auto wake = agent.poll_timeout();
     drain_events(agent);
-    const auto res = agent.handle_write(peer_updated_candidates(list));
+    const auto res = agent.handle_write(peer_updated_candidates(remote_ufrag, list));
     REQUIRE(!res);
     const auto message = res.error().message.value_or("");
     CHECK(message.find(words) != std::string::npos);
@@ -106,12 +112,24 @@ void check_refused(Agent& agent, const std::vector<Candidate>& list, const char*
     CHECK(!agent.poll_write().has_value());
 }
 
+// The id of the exchange the Controlling side waits on; the case fails if
+// none is pending.
+std::uint64_t pending_exchange(Agent& agent) {
+    const auto exchange = agent.pending_updated_exchange();
+    REQUIRE(exchange.has_value());
+    return *exchange;
+}
+
+// An id for a report made where no exchange is pending: the refusal is the
+// same whatever the report names.
+constexpr std::uint64_t kAnyExchange = 1;
+
 // The Controlling side's part after Start(), with several pairs in a
 // component: its Nominated events are the updated candidate list, which the
 // application has sent, and its signaling says the peer took it. The events
 // the report let out.
 std::vector<IceAgentEvent> report_exchange_completed(Agent& agent) {
-    REQUIRE(agent.handle_write(updated_candidates_completed()));
+    REQUIRE(agent.handle_write(updated_candidates_completed(pending_exchange(agent))));
     return drain_events(agent);
 }
 
@@ -280,7 +298,7 @@ TEST_CASE(
     REQUIRE(bob.remote_candidate_count() == 2);
 
     // The application's part: the Controlling side's selected candidate.
-    REQUIRE(bob.handle_write(peer_updated_candidates({on(10, 2, 0, 3, 1001)})));
+    REQUIRE(bob.handle_write(peer_updated_candidates("peer", {on(10, 2, 0, 3, 1001)})));
     const auto events = drain_events(bob);
     REQUIRE(events.size() == 2);
     CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
@@ -437,7 +455,7 @@ TEST_CASE("both-lite: both ends select the same pair whatever order the candidat
                 std::find_if(alice_locals.begin(), alice_locals.end(),
                              [&](const Candidate& c) { return c.address == from_alice[0].local; });
             REQUIRE(selected != alice_locals.end());
-            REQUIRE(bob.handle_write(peer_updated_candidates({*selected})));
+            REQUIRE(bob.handle_write(peer_updated_candidates("peer", {*selected})));
             const auto from_bob = drain_events(bob);
             REQUIRE(from_bob.size() == 2);
             CHECK(from_bob[0].kind == IceAgentEvent::Kind::Nominated);
@@ -584,7 +602,7 @@ TEST_CASE("both-lite: an updated candidate list with no candidate for a componen
     REQUIRE(bob.state() == ChecklistState::Running);
     REQUIRE(drain_events(bob).empty());
 
-    REQUIRE(bob.handle_write(peer_updated_candidates({on(10, 2, 0, 3, 1001, 1)})));
+    REQUIRE(bob.handle_write(peer_updated_candidates("peer", {on(10, 2, 0, 3, 1001, 1)})));
     const auto events = drain_events(bob);
     REQUIRE(events.size() == 2);
     CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
@@ -614,7 +632,7 @@ TEST_CASE(
     REQUIRE(drain_events(bob).empty());
 
     REQUIRE(bob.handle_write(
-        peer_updated_candidates({on(10, 2, 0, 3, 1001, 1), on(10, 2, 0, 3, 1004, 2)})));
+        peer_updated_candidates("peer", {on(10, 2, 0, 3, 1001, 1), on(10, 2, 0, 3, 1004, 2)})));
     const auto events = drain_events(bob);
     REQUIRE(events.size() == 3);
     CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
@@ -639,7 +657,7 @@ TEST_CASE(
     add_locals(bob, {on(10, 1, 0, 2, 2000), on(10, 2, 0, 2, 2001)});
     add_remotes(bob, {on(10, 0, 0, 3, 1000), on(10, 2, 0, 3, 1001)});
     REQUIRE(bob.handle_write(start_ice_checks()));
-    REQUIRE(bob.handle_write(peer_updated_candidates({on(10, 2, 0, 3, 1001)})));
+    REQUIRE(bob.handle_write(peer_updated_candidates("peer", {on(10, 2, 0, 3, 1001)})));
     REQUIRE(bob.state() == ChecklistState::Completed);
     REQUIRE(drain_events(bob).size() == 2);
 
@@ -653,7 +671,7 @@ TEST_CASE(
     CHECK(bob.remote_candidate_count() == 0);
     CHECK(bob.checklist().pairs().empty());
     check_quiet(bob);
-    check_refused(bob, {on(10, 2, 0, 3, 1001)}, "Start()");
+    check_refused(bob, {on(10, 2, 0, 3, 1001)}, "Start()", "alice2");
 
     // The new session: one pair, selected at Start() as a both-lite session with
     // one pair for a component is.
@@ -770,7 +788,7 @@ Exchange exchange(std::size_t alice_cap, std::size_t bob_cap) {
         if (c.address == out.from_alice[0].local) list.push_back(c);
     }
     REQUIRE(list.size() == 1);
-    REQUIRE(bob.handle_write(peer_updated_candidates(std::move(list))));
+    REQUIRE(bob.handle_write(peer_updated_candidates("peer", std::move(list))));
     out.from_bob = drain_events(bob);
     REQUIRE(bob.checklist().pairs().size() <= bound(bob_cap));
     // The Controlled side has taken the list, and the Controlling side's
@@ -862,7 +880,7 @@ TEST_CASE(
     CHECK(bob.state() == ChecklistState::Running);
     check_quiet(bob);
 
-    REQUIRE(bob.handle_write(peer_updated_candidates({on(10, 2, 0, 3, 1001)})));
+    REQUIRE(bob.handle_write(peer_updated_candidates("peer", {on(10, 2, 0, 3, 1001)})));
     const auto events = drain_events(bob);
     REQUIRE(events.size() == 2);
     CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
@@ -926,7 +944,7 @@ TEST_CASE(
     CHECK(bob.state() == ChecklistState::Running);
     REQUIRE(bob.checklist().pairs().size() == 2);
 
-    REQUIRE(bob.handle_write(peer_updated_candidates({on(10, 2, 0, 3, 1001)})));
+    REQUIRE(bob.handle_write(peer_updated_candidates("peer", {on(10, 2, 0, 3, 1001)})));
     const auto events = drain_events(bob);
     REQUIRE(events.size() == 2);
     CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
@@ -962,7 +980,7 @@ TEST_CASE(
     check_quiet(bob);
 
     // The Controlling side's list: its IPv4 candidate.
-    REQUIRE(bob.handle_write(peer_updated_candidates({on(10, 1, 1, 2, 2000)})));
+    REQUIRE(bob.handle_write(peer_updated_candidates("peer", {on(10, 1, 1, 2, 2000)})));
     const auto events = drain_events(bob);
     REQUIRE(events.size() == 2);
     CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
@@ -1108,7 +1126,7 @@ TEST_CASE("both-lite, an unconfigured component does not affect the single-pair 
         REQUIRE(bob.handle_write(start_ice_checks()));
         CHECK(bob.state() == ChecklistState::Running);
         check_quiet(bob);
-        REQUIRE(bob.handle_write(peer_updated_candidates({on(10, 2, 0, 3, 1001, 1)})));
+        REQUIRE(bob.handle_write(peer_updated_candidates("peer", {on(10, 2, 0, 3, 1001, 1)})));
         const auto events = drain_events(bob);
         REQUIRE(events.size() == 2);
         CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
@@ -1187,7 +1205,7 @@ TEST_CASE(
             REQUIRE(bob.handle_write(start_ice_checks()));
             REQUIRE(bob.state() == ChecklistState::Running);
             REQUIRE(drain_events(bob).empty());
-            REQUIRE(bob.handle_write(peer_updated_candidates({alice_v6})));
+            REQUIRE(bob.handle_write(peer_updated_candidates("peer", {alice_v6})));
             REQUIRE(bob.checklist().pairs().size() <= cap);
             const auto from_bob = drain_events(bob);
             REQUIRE(from_bob.size() == 2);
@@ -1310,6 +1328,7 @@ TEST_CASE(
     CHECK(alice.state() == ChecklistState::Running);
     check_selected_pair(alice, kComponentRtp, at(10, 2, 0, 3, 1001), at(10, 2, 0, 2, 2001));
     check_quiet(alice);
+    const auto exchange = pending_exchange(alice);
 
     // Forty ticks of the clock, and still nothing: no wake-up is ever armed.
     for (int tick = 1; tick <= 40; ++tick) {
@@ -1318,6 +1337,7 @@ TEST_CASE(
         CHECK(alice.state() == ChecklistState::Running);
         check_quiet(alice);
     }
+    CHECK(alice.pending_updated_exchange() == exchange);
 
     // The application reports the exchange complete.
     const auto events = report_exchange_completed(alice);
@@ -1326,10 +1346,11 @@ TEST_CASE(
     CHECK(alice.state() == ChecklistState::Completed);
     check_selected_pair(alice, kComponentRtp, at(10, 2, 0, 3, 1001), at(10, 2, 0, 2, 2001));
     check_quiet(alice);
+    CHECK(!alice.pending_updated_exchange().has_value());
 
     // The session is over: neither report is taken again.
-    check_report_refused(alice, updated_candidates_completed(), "ICE has concluded");
-    check_report_refused(alice, updated_candidates_failed(), "ICE has concluded");
+    check_report_refused(alice, updated_candidates_completed(exchange), "ICE has concluded");
+    check_report_refused(alice, updated_candidates_failed(exchange), "ICE has concluded");
 }
 
 // The application's signaling could not carry the list, or the peer would
@@ -1346,7 +1367,8 @@ TEST_CASE(
     REQUIRE(drain_events(alice).size() == 1);
     REQUIRE(alice.state() == ChecklistState::Running);
 
-    REQUIRE(alice.handle_write(updated_candidates_failed()));
+    const auto exchange = pending_exchange(alice);
+    REQUIRE(alice.handle_write(updated_candidates_failed(exchange)));
     const auto events = drain_events(alice);
     REQUIRE(events.size() == 1);
     CHECK(events[0].kind == IceAgentEvent::Kind::Failed);
@@ -1354,8 +1376,8 @@ TEST_CASE(
     check_quiet(alice);  // terminal: no wake-up either
 
     // Over: a report now changes nothing, either way.
-    check_report_refused(alice, updated_candidates_completed(), "ICE has concluded");
-    check_report_refused(alice, updated_candidates_failed(), "ICE has concluded");
+    check_report_refused(alice, updated_candidates_completed(exchange), "ICE has concluded");
+    check_report_refused(alice, updated_candidates_failed(exchange), "ICE has concluded");
 
     // A restart begins a session with nothing of the first: no exchange is
     // pending before its Start(), and one pair concludes at Start().
@@ -1363,7 +1385,7 @@ TEST_CASE(
         restart_ice({"alice2", "alice2-password"}, {"peer2", "peer2-password"})));
     CHECK(alice.state() == ChecklistState::Running);
     CHECK(alice.checklist().pairs().empty());
-    check_report_refused(alice, updated_candidates_completed(), "Start() comes before");
+    check_report_refused(alice, updated_candidates_completed(exchange), "Start() comes before");
     add_locals(alice, {on(10, 2, 0, 3, 1001)});
     add_remotes(alice, {on(10, 2, 0, 2, 2001)});
     REQUIRE(alice.handle_write(start_ice_checks()));
@@ -1410,7 +1432,7 @@ TEST_CASE(
         check_selected_pair(alice, 2, at(10, 2, 0, 2, 2003), at(10, 2, 0, 3, 1004));
     }
     SUBCASE("the exchange fails: Failed for both") {
-        REQUIRE(alice.handle_write(updated_candidates_failed()));
+        REQUIRE(alice.handle_write(updated_candidates_failed(pending_exchange(alice))));
         const auto events = drain_events(alice);
         REQUIRE(events.size() == 1);
         CHECK(events[0].kind == IceAgentEvent::Kind::Failed);
@@ -1447,8 +1469,8 @@ TEST_CASE(
     CHECK(events[1].kind == IceAgentEvent::Kind::Failed);
     CHECK(alice.state() == ChecklistState::Failed);
     check_quiet(alice);
-    check_report_refused(alice, updated_candidates_completed(), "ICE has concluded");
-    check_report_refused(alice, updated_candidates_failed(), "ICE has concluded");
+    check_report_refused(alice, updated_candidates_completed(kAnyExchange), "ICE has concluded");
+    check_report_refused(alice, updated_candidates_failed(kAnyExchange), "ICE has concluded");
 }
 
 // Two agents, and the signaling delivers a list the Controlled side cannot
@@ -1478,14 +1500,14 @@ TEST_CASE("both-lite, a list the Controlled side cannot take: both sessions end 
     REQUIRE(drain_events(bob).empty());
     CHECK(bob.state() == ChecklistState::Running);
 
-    REQUIRE(bob.handle_write(peer_updated_candidates({on(10, 2, 0, 3, 1001, 1)})));
+    REQUIRE(bob.handle_write(peer_updated_candidates("peer", {on(10, 2, 0, 3, 1001, 1)})));
     const auto from_bob = drain_events(bob);
     REQUIRE(from_bob.size() == 2);
     CHECK(from_bob[0].kind == IceAgentEvent::Kind::Nominated);
     CHECK(from_bob[1].kind == IceAgentEvent::Kind::Failed);
     CHECK(bob.state() == ChecklistState::Failed);
 
-    REQUIRE(alice.handle_write(updated_candidates_failed()));
+    REQUIRE(alice.handle_write(updated_candidates_failed(pending_exchange(alice))));
     const auto from_alice = drain_events(alice);
     REQUIRE(from_alice.size() == 1);
     CHECK(from_alice[0].kind == IceAgentEvent::Kind::Failed);
@@ -1495,9 +1517,10 @@ TEST_CASE("both-lite, a list the Controlled side cannot take: both sessions end 
 }
 
 // A restart while the exchange is pending (RFC 8445 §9): the new session
-// has nothing of the first, the pending exchange with it. A report before
-// its Start() is refused, and one pair for the component concludes at that
-// Start(), as it does in any both-lite session.
+// has nothing of the first, the pending exchange with it. A report on that
+// exchange, by the id it had, before the new Start() is refused, and one
+// pair for the component concludes at that Start(), as it does in any
+// both-lite session.
 TEST_CASE("both-lite, a restart while the exchange is pending leaves none pending") {
     Agent alice{both_lite(IceRole::Controlling, "alice")};
     add_locals(alice, {on(10, 0, 0, 3, 1000), on(10, 2, 0, 3, 1001)});
@@ -1505,12 +1528,14 @@ TEST_CASE("both-lite, a restart while the exchange is pending leaves none pendin
     REQUIRE(alice.handle_write(start_ice_checks()));
     REQUIRE(drain_events(alice).size() == 1);
     REQUIRE(alice.state() == ChecklistState::Running);
+    const auto first = pending_exchange(alice);
 
     REQUIRE(alice.handle_write(
         restart_ice({"alice2", "alice2-password"}, {"peer2", "peer2-password"})));
     CHECK(alice.checklist().pairs().empty());
-    check_report_refused(alice, updated_candidates_completed(), "Start() comes before");
-    check_report_refused(alice, updated_candidates_failed(), "Start() comes before");
+    CHECK(!alice.pending_updated_exchange().has_value());
+    check_report_refused(alice, updated_candidates_completed(first), "Start() comes before");
+    check_report_refused(alice, updated_candidates_failed(first), "Start() comes before");
 
     add_locals(alice, {on(10, 2, 0, 3, 1001)});
     add_remotes(alice, {on(10, 2, 0, 2, 2001)});
@@ -1578,7 +1603,7 @@ TEST_CASE(
         CHECK(events[0].kind == IceAgentEvent::Kind::Completed);
         CHECK(alice.state() == ChecklistState::Completed);
     } else {
-        REQUIRE(alice.handle_write(updated_candidates_failed()));
+        REQUIRE(alice.handle_write(updated_candidates_failed(pending_exchange(alice))));
         const auto events = drain_events(alice);
         REQUIRE(events.size() == 1);
         CHECK(events[0].kind == IceAgentEvent::Kind::Failed);
@@ -1587,6 +1612,115 @@ TEST_CASE(
     REQUIRE(alice.handle_read(datagram));
     CHECK(!alice.poll_write().has_value());
     check_quiet(alice);
+}
+
+// Two sessions in a row, each with several pairs and so an exchange pending
+// (RFC 8445 §8.2, §9). The first exchange's report arrives while the second
+// is pending: a restart flushes the states of the session before, so the
+// report is refused, by the id it names, and the second exchange is still
+// pending for its own.
+TEST_CASE("both-lite, two successive exchanges: a report on the first leaves the second pending") {
+    bool completes = true;
+    SUBCASE("the second exchange completes") {}
+    SUBCASE("the second exchange fails") {
+        completes = false;
+    }
+
+    Agent alice{both_lite(IceRole::Controlling, "alice")};
+    const std::vector<Candidate> locals{on(10, 0, 0, 3, 1000), on(10, 2, 0, 3, 1001)};
+    const std::vector<Candidate> remotes{on(10, 1, 0, 2, 2000), on(10, 2, 0, 2, 2001)};
+    add_locals(alice, locals);
+    add_remotes(alice, remotes);
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    REQUIRE(drain_events(alice).size() == 1);
+    const auto first = pending_exchange(alice);
+
+    REQUIRE(alice.handle_write(
+        restart_ice({"alice2", "alice2-password"}, {"peer2", "peer2-password"})));
+    CHECK(!alice.pending_updated_exchange().has_value());
+    add_locals(alice, locals);
+    add_remotes(alice, remotes);
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    REQUIRE(drain_events(alice).size() == 1);
+    const auto second = pending_exchange(alice);
+    REQUIRE(second != first);
+    REQUIRE(alice.state() == ChecklistState::Running);
+
+    // The first exchange's report, late, and one naming an exchange the agent
+    // never issued: each is refused, and the second exchange stays pending.
+    check_report_refused(alice, updated_candidates_completed(first), "the pending one is");
+    CHECK(alice.pending_updated_exchange() == second);
+    check_report_refused(alice, updated_candidates_failed(first), "the pending one is");
+    CHECK(alice.pending_updated_exchange() == second);
+    check_report_refused(alice, updated_candidates_failed(second + 100), "the pending one is");
+    CHECK(alice.pending_updated_exchange() == second);
+    CHECK(alice.state() == ChecklistState::Running);
+
+    // What the refusal says: the exchange the report named and the one pending.
+    const auto refused = alice.handle_write(updated_candidates_completed(first));
+    REQUIRE(!refused);
+    const auto message = refused.error().message.value_or("");
+    CHECK(message.find("exchange " + std::to_string(first)) != std::string::npos);
+    CHECK(message.find("the pending one is " + std::to_string(second)) != std::string::npos);
+    check_quiet(alice);
+
+    // The second exchange's own report is taken.
+    if (completes) {
+        const auto events = report_exchange_completed(alice);
+        REQUIRE(events.size() == 1);
+        CHECK(events[0].kind == IceAgentEvent::Kind::Completed);
+        CHECK(alice.state() == ChecklistState::Completed);
+    } else {
+        REQUIRE(alice.handle_write(updated_candidates_failed(second)));
+        const auto events = drain_events(alice);
+        REQUIRE(events.size() == 1);
+        CHECK(events[0].kind == IceAgentEvent::Kind::Failed);
+        CHECK(alice.state() == ChecklistState::Failed);
+    }
+    CHECK(!alice.pending_updated_exchange().has_value());
+    check_quiet(alice);
+}
+
+// The Controlled side, the same two sessions. The Controlling side's list of
+// the session before arrives under the ufrag of the session before, before
+// the new Start() and again while the new session waits for its own list: it
+// is refused, the new session's remote candidates are as they were, and it
+// still waits. Its own list, under its own ufrag, it takes.
+TEST_CASE("both-lite, two successive sessions: the first session's list is refused") {
+    Agent bob{both_lite(IceRole::Controlled, "bob")};
+    const std::vector<Candidate> locals{on(10, 1, 0, 2, 2000), on(10, 2, 0, 2, 2001)};
+    add_locals(bob, locals);
+    add_remotes(bob, {on(10, 0, 0, 3, 1000), on(10, 2, 0, 3, 1001)});
+    REQUIRE(bob.handle_write(start_ice_checks()));
+    REQUIRE(bob.state() == ChecklistState::Running);
+
+    // The restart: the peer's ufrag is another one now.
+    REQUIRE(
+        bob.handle_write(restart_ice({"bob2", "bob2-password"}, {"alice2", "alice2-password"})));
+    // The list of the session before, before the new Start().
+    check_refused(bob, {on(10, 2, 0, 3, 1001)}, "not this session's");
+
+    add_locals(bob, locals);
+    add_remotes(bob, {on(10, 0, 0, 3, 3000), on(10, 2, 0, 3, 3001)});
+    REQUIRE(bob.handle_write(start_ice_checks()));
+    REQUIRE(bob.state() == ChecklistState::Running);
+    REQUIRE(drain_events(bob).empty());
+    REQUIRE(bob.remote_candidate_count() == 2);
+
+    // The same list, late, while the new session waits for its own.
+    check_refused(bob, {on(10, 2, 0, 3, 1001)}, "not this session's");
+    check_quiet(bob);
+
+    // The new session's list, under its ufrag.
+    REQUIRE(bob.handle_write(peer_updated_candidates("alice2", {on(10, 2, 0, 3, 3001)})));
+    const auto events = drain_events(bob);
+    REQUIRE(events.size() == 2);
+    CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(events[0].local == at(10, 2, 0, 2, 2001));
+    CHECK(events[0].remote == at(10, 2, 0, 3, 3001));
+    CHECK(events[1].kind == IceAgentEvent::Kind::Completed);
+    CHECK(bob.state() == ChecklistState::Completed);
+    check_selected_pair(bob, kComponentRtp, at(10, 2, 0, 2, 2001), at(10, 2, 0, 3, 3001));
 }
 
 // No lite agent sends a check, so one that arrives while the exchange is
@@ -1643,8 +1777,8 @@ TEST_CASE("both-lite, a role conflict during the exchange: the report is still t
 TEST_CASE("both-lite: a report on the exchange is refused outside a pending one") {
     // Both reports, refused alike where no exchange is pending.
     const auto both_refused = [](Agent& agent, const char* words) {
-        check_report_refused(agent, updated_candidates_completed(), words);
-        check_report_refused(agent, updated_candidates_failed(), words);
+        check_report_refused(agent, updated_candidates_completed(kAnyExchange), words);
+        check_report_refused(agent, updated_candidates_failed(kAnyExchange), words);
     };
 
     SUBCASE("a full agent, though Controlling and started") {
