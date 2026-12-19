@@ -97,6 +97,15 @@ people reading the history -- not a compatibility promise.
   of kind `Delete` through `handle_write()` now, and the guide shows the
   command in a code block that the consumer fixtures compile
   (`tools/api_fixtures/05_documented_usage.cpp`).
+- **Two rare flakes of the interoperability programs under
+  `tests/interop_auth/` are fixed.** `auth_client` printed a reservation token
+  as a number in hex, without its leading zeros, so the coturn driver's S9
+  failed when coturn's token started with a zero nibble -- 4 of 120 runs when
+  measured; it prints sixteen digits now. `auth_server`'s two listening
+  sockets, each bound to a free port with SO_REUSEADDR, could draw the same one
+  (seen once: `READY turn=49691 stun=49691`), and every datagram to the TURN
+  port then reached the STUN socket; the STUN socket is bound again until the
+  two ports differ, and the same port asked for by name twice is refused.
 
 ### Changed (breaking while 0.x)
 

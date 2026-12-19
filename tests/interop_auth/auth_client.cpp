@@ -21,7 +21,8 @@
 // An even allocates once and ends there (RFC 8656, Section 7.1): with
 // EVEN-PORT and R = 0, with the R bit (--reserve-pair), or with the
 // RESERVATION-TOKEN named by the sixteen hex digits after --token. Its RESULT
-// line names the relayed address, and the token when the success carried one.
+// line names the relayed address, and the token when the success carried one,
+// as sixteen hex digits.
 //
 // A request is retransmitted on the schedule of RFC 8489 §6.2.1, which takes
 // 39.5 seconds to give up. A response whose signature does not verify is
@@ -344,11 +345,18 @@ std::optional<std::uint64_t> token_of(std::string_view hex) {
     return value;
 }
 
+// A token as sixteen hex digits, the leading zeros among them: a
+// RESERVATION-TOKEN is eight bytes on the wire (RFC 8656, Section 18.10),
+// and token_of() reads sixteen. std::to_chars writes a number's digits
+// alone, so a token that starts with a zero nibble came out in fifteen, and
+// the driver's S9, which holds this line to the wire, failed 4 times in 120
+// runs when measured.
 std::string hex_of(std::uint64_t token) {
     char digits[16];
     const auto [end, error] = std::to_chars(digits, digits + sizeof(digits), token, 16);
     (void)error;
-    return std::string{digits, end};
+    return std::string(static_cast<std::size_t>(digits + sizeof(digits) - end), '0') +
+           std::string{digits, end};
 }
 
 // One Allocate, asking for an even relayed port, for a reserved pair, or for

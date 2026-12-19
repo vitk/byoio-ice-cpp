@@ -9,8 +9,10 @@
 //   auth_server <turn-port> <stun-port> <seconds> [--nonce-expires-after-first-challenge]
 //
 // Either port may be 0, for a free one; the READY line says what was bound.
-// The program ends with RESULT ok when <seconds> have passed or when its
-// stdin closes.
+// The two free ports are made to differ, since each socket sets SO_REUSEADDR
+// and a datagram to a port two of them hold reaches one of them alone. The
+// same port asked for by name twice is refused. The program ends with
+// RESULT ok when <seconds> have passed or when its stdin closes.
 //
 // A nonce lives an hour here, by construction (byoio/stun/nonce.hpp), and
 // nothing can shorten that. With --nonce-expires-after-first-challenge the
@@ -81,6 +83,11 @@ constexpr std::size_t kFirstRelaySocket = 2;
 // the time, and the longest run of odd ports seen in 20,000 binds on one host
 // was 12.
 constexpr unsigned kEvenPortAttempts = 64;
+// How many times the STUN socket is bound for a free port other than the TURN
+// socket's before the program gives up. Two free ports are the same about
+// once in the size of the local port range, 28,232 on this host, so eight
+// draws in a row are not to be seen outside a proof that forces them.
+constexpr unsigned kFreePortDraws = 8;
 
 // A policy that keeps the two derived keys of the one user it knows, and has
 // no password to give: every key a request is authenticated with is one of
@@ -227,8 +234,28 @@ int serve(std::uint16_t turn_port, std::uint16_t stun_port, int seconds, bool ex
     turn_socket.bind(TransportAddress::ipv4({127, 0, 0, 1}, turn_port));
     interop::LoggedSocket stun_socket;
     stun_socket.name = "stun";
-    stun_socket.open(Family::IPv4);
-    stun_socket.bind(TransportAddress::ipv4({127, 0, 0, 1}, stun_port));
+    // Each socket is opened with SO_REUSEADDR, so a second one asked for a
+    // free port can be bound to the first one's: the bind succeeds, and every
+    // datagram to that port then reaches one socket, whichever was bound last.
+    // Seen once (READY turn=49691 stun=49691): coturn's client's Allocates
+    // to the TURN port were answered by the STUN agent. The STUN socket is
+    // bound again until the two ports differ; a port asked for by name is
+    // kept, and two names that are the same are refused.
+    for (unsigned draw = 1;; ++draw) {
+        stun_socket.open(Family::IPv4);
+        stun_socket.bind(TransportAddress::ipv4({127, 0, 0, 1}, stun_port));
+        if (stun_socket.local_addr().port != turn_socket.local_addr().port) break;
+        if (stun_port != 0) {
+            throw std::runtime_error(
+                "ports: the TURN port and the STUN port are the same, and each socket would answer "
+                "the other's requests");
+        }
+        if (draw == kFreePortDraws) {
+            throw std::runtime_error(
+                "ports: the STUN socket drew the same port as the TURN socket " +
+                std::to_string(draw) + " times in a row");
+        }
+    }
     interop::say(std::string{"READY turn="} + std::to_string(turn_socket.local_addr().port) +
                  " stun=" + std::to_string(stun_socket.local_addr().port));
 
