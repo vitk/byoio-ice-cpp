@@ -173,6 +173,16 @@ struct TurnClientEvent {
     // later Allocate's `reservation_token`, from another transport address:
     // the one holding the allocation is answered 437.
     std::optional<std::uint64_t> reservation_token{};
+    // Allocated: what the request asked of the relayed port and the success
+    // did not give. RFC 8656 §7.2 has the server grant an even port to
+    // EVEN-PORT, a RESERVATION-TOKEN with the R bit and the family that
+    // REQUESTED-ADDRESS-FAMILY named, or answer 508 (§7.4); a success without
+    // one of them is a server that did not honour the request. The
+    // allocation stands, on the address `relayed` names, and the application
+    // decides: one that cannot use it deletes it (start_delete()).
+    bool odd_port = false;              // EVEN-PORT was in the request; the relayed port is odd
+    bool no_reservation_token = false;  // the R bit was in it; the success brought no token
+    bool other_address_family = false;  // a family was asked; `relayed` is of another one
 };
 
 // Outbound bytes to send to the TURN server.
@@ -492,6 +502,10 @@ private:
         std::optional<std::uint32_t> lifetime;
         std::optional<std::uint8_t> requested_family;
         std::optional<std::uint64_t> reservation_token;
+        // For Allocate, what the request asked of the relayed port: to say in
+        // the Allocated event what a success did not give (RFC 8656 §7.2).
+        bool even_port = false;
+        bool reserve_pair = false;
     };
 
     TransportAddress server_;
@@ -571,6 +585,8 @@ private:
         p.lifetime = cmd.lifetime;
         p.requested_family = cmd.requested_family;
         p.reservation_token = cmd.reservation_token;
+        p.even_port = cmd.even_port;
+        p.reserve_pair = cmd.reserve_pair;
         p.retx = byoio::stun::RetxState{retx_};
         pending_[id] = std::move(p);
         return pending_[id];

@@ -217,11 +217,22 @@ built, as §7.1 rules them out: EVEN-PORT with a RESERVATION-TOKEN, a
 `requested_family` with one, and `reserve_pair` without `even_port`. The
 `Allocated` event carries the RESERVATION-TOKEN of the success when the server
 reserved the next-higher port -- for a later Allocate's `reservation_token`,
-from another transport address -- and its `relayed` address says whether the
-port is even. A 508 is reported as an `Error` and leaves the client Idle, for
+from another transport address -- and its `relayed` address is the one
+granted. A 508 is reported as an `Error` and leaves the client Idle, for
 the application to ask once more without the attribute (§7.4). Against this
 server an even port is granted, and the R bit and a token are the 508 above;
 coturn grants all three, which `tests/run_coturn_auth.py` reads on the wire.
+
+The event also says what a success did not give of what the request asked
+(§7.2), as a server that did not honour it gives: `odd_port`, when EVEN-PORT
+was in the request and the relayed port is odd; `no_reservation_token`, when
+the R bit was and the success brought no token; `other_address_family`, when
+a family was requested and the relayed address is in another. The allocation
+stands, on the address it was given: an application that cannot use it
+deletes it (`start_delete()`), and whether it can handle the families of
+`relayed` and `srflx` is its own to judge, as §7.3 asks of the client. The
+parity of an allocation made with a `reservation_token` is not judged: the
+port a token reserved is the one above an even one, odd by design.
 
 A response the server must sign or fingerprint but has no room for (a
 challenge whose realm puts it within a few bytes of the message limit) is

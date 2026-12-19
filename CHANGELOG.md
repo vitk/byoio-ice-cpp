@@ -52,6 +52,20 @@ people reading the history -- not a compatibility promise.
   another exchange, or another ufrag, is refused and nothing changes: the
   exchange the new session has pending stays pending, and its own list is
   still taken.
+- **The TURN client's `Allocated` event says where a success fell short of
+  the request (RFC 8656 §7.2, §7.3).** The handler of an Allocate success
+  read the success alone: an Allocate that asked for an even port and was
+  granted an odd one, one that asked for a reserved pair and was granted no
+  RESERVATION-TOKEN, and one that asked for an address family and was
+  granted another, were each reported `Allocated` with nothing to tell them
+  from a success that gave what was asked. The event has three fields for
+  it: `odd_port`, `no_reservation_token` and `other_address_family`. The
+  allocation stands on the address `relayed` names: an application that
+  cannot use it deletes it (`start_delete()`), and whether it can handle the
+  address families of `relayed` and `srflx` is its own to judge, as RFC 8656
+  §7.3 asks. The parity of an allocation made with a `reservation_token` is
+  not judged: the port a token reserved is the one above an even one, odd by
+  design.
 
 ### Changed (breaking while 0.x)
 

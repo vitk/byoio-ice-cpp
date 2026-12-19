@@ -137,7 +137,7 @@ inline void TurnClient<CP>::extract_addr(const TurnMessage& msg, TransportAddres
 }
 
 template <class CP>
-inline result<void, Error> TurnClient<CP>::handle_allocate_success(Pending& /*p*/,
+inline result<void, Error> TurnClient<CP>::handle_allocate_success(Pending& p,
                                                                    const TurnMessage& msg) {
     alloc_.lifetime = 0;
     std::optional<std::uint64_t> token;
@@ -155,22 +155,31 @@ inline result<void, Error> TurnClient<CP>::handle_allocate_success(Pending& /*p*
             // RFC 8656 §18.10: "The server includes this attribute in a
             // success response to tell the client about the token", and does
             // so for an Allocate that asked to reserve the next-higher port
-            // (§7.2). Whether the relayed port is even is the application's to
-            // see, in the event's address.
+            // (§7.2). A request that asked and a success without one are
+            // said in the event, below.
             if (const auto* v = std::get_if<ReservationToken>(&a.value)) token = v->token;
         }
     }
+    // What the request asked and the success did not give (RFC 8656 §7.2):
+    // an even port to EVEN-PORT, the R bit included; a token with the R bit;
+    // the relayed address in the family REQUESTED-ADDRESS-FAMILY named. The
+    // mapped address is not judged by it: the family asked for is the
+    // relayed address's. The parity of an allocation made with a token is not
+    // judged either, that port being the one above an even one.
+    const auto granted_family =
+        alloc_.relayed.family == byoio::core::Family::IPv4 ? kFamilyIpv4 : kFamilyIpv6;
+    TurnClientEvent allocated{};
+    allocated.kind = TurnClientEvent::Kind::Allocated;
+    allocated.relayed = alloc_.relayed;
+    allocated.srflx = alloc_.srflx;
+    allocated.lifetime = alloc_.lifetime;
+    allocated.reservation_token = token;
+    allocated.odd_port = p.even_port && alloc_.relayed.port % 2 != 0;
+    allocated.no_reservation_token = p.reserve_pair && !token;
+    allocated.other_address_family = p.requested_family && granted_family != *p.requested_family;
     state_ = State::Allocated;
     arm_allocation_timers();
-    emit(TurnClientEvent{TurnClientEvent::Kind::Allocated,
-                         alloc_.relayed,
-                         alloc_.srflx,
-                         alloc_.lifetime,
-                         {},
-                         0,
-                         {},
-                         Error{},
-                         token});
+    emit(std::move(allocated));
     return {};
 }
 

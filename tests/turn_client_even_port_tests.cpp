@@ -7,7 +7,10 @@
 // no EVEN-PORT to ride in. A success that carries a RESERVATION-TOKEN reports
 // it in the Allocated event, for a later Allocate from another transport
 // address; a 508 is reported and leaves the client Idle (§7.4), for the
-// application to ask once more without the attribute. The server's side of
+// application to ask once more without the attribute. The Allocated event
+// says what a success did not give of what the request asked (§7.2): an odd
+// port for EVEN-PORT, no token for the R bit, another family than the one
+// requested; the allocation stands all the same. The server's side of
 // the same attribute is turn_server_even_port_tests.cpp; the two together are
 // in netsim_turn_tests.cpp, and against coturn in tests/run_coturn_auth.py.
 #include <algorithm>
@@ -41,6 +44,12 @@ namespace {
 const TransportAddress kRelayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
 const TransportAddress kSrflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
 constexpr std::uint64_t kToken = 0x0123456789ABCDEFULL;
+// An odd relayed port, and relayed and mapped addresses on IPv6.
+const TransportAddress kOdd = TransportAddress::ipv4({198, 51, 100, 50}, 50001);
+const TransportAddress kRelayed6 =
+    TransportAddress::ipv6({0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 50000);
+const TransportAddress kSrflx6 =
+    TransportAddress::ipv6({0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2}, 32853);
 
 // EVEN-PORT on the wire (§18.7): type, length one, the value, three of padding.
 const Bytes kEvenR0 = from_hex("0018000100000000");
@@ -146,6 +155,24 @@ void check_refused(Harness& h, TurnClientCmd cmd, const char* words) {
     h.send(make_cmd(TurnClientCmd::Kind::Allocate));
     const auto next = one_request(h);
     CHECK(even_port_asked(next.message) == std::nullopt);
+}
+
+// What an Allocated event says of what the request asked and the success did
+// not give (RFC 8656 §7.2): its three flags.
+struct Said {
+    bool odd_port;
+    bool no_reservation_token;
+    bool other_address_family;
+    bool operator==(const Said&) const = default;
+};
+constexpr Said kNothingSaid{false, false, false};
+
+// What the one event after an Allocate success says; the case fails if there
+// is none, if it is not Allocated, or if another follows it.
+Said said_of(const std::optional<TurnClientEvent>& ev) {
+    REQUIRE(ev.has_value());
+    REQUIRE(ev->kind == TurnClientEvent::Kind::Allocated);
+    return Said{ev->odd_port, ev->no_reservation_token, ev->other_address_family};
 }
 
 }  // namespace
@@ -342,5 +369,123 @@ TEST_SUITE("TurnClient sans-IO: an even relayed port (RFC 8656 §7.1)") {
         const auto allocated = h.poll_event();
         REQUIRE(allocated.has_value());
         CHECK(allocated->kind == TurnClientEvent::Kind::Allocated);
+    }
+
+    TEST_CASE(
+        "An even port asked and an odd one granted: Allocated says so, and the allocation stands") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        // With the R bit the odd port comes with its token; without it, alone.
+        const bool reserve = GENERATE(false, true);
+        const auto request = challenged(h, allocate(true, reserve));
+        if (reserve) {
+            h.deliver(sign(make_alloc_success_with_token(request.txn, kOdd, kSrflx, 600, kToken)));
+        } else {
+            h.deliver(sign(make_alloc_success(request.txn, kOdd, kSrflx, 600)));
+        }
+        const auto ev = h.poll_event();
+        CHECK(said_of(ev) == Said{true, false, false});
+        REQUIRE(ev.has_value());
+        CHECK(ev->relayed == kOdd);
+        CHECK(ev->reservation_token ==
+              (reserve ? std::optional<std::uint64_t>{kToken} : std::nullopt));
+        // The allocation is the server's, on the port it chose: the client
+        // holds it, and the application can delete it as it would any other.
+        CHECK(h.tc.allocated());
+        CHECK(h.tc.relayed_address() == std::optional<TransportAddress>{kOdd});
+        h.send(make_cmd(TurnClientCmd::Kind::Refresh, {}, 0, {}, 0));
+        const auto del = one_request(h);
+        CHECK(del.message.method == kMethodRefresh);
+        CHECK(count_attr(del.message, kAttrLifetime) == 1);
+        for (const auto& a : del.message.attrs) {
+            if (a.type != kAttrLifetime) continue;
+            const auto* lifetime = std::get_if<Lifetime>(&a.value);
+            REQUIRE(lifetime != nullptr);
+            CHECK(lifetime->seconds == 0);
+        }
+    }
+
+    TEST_CASE("The R bit asked and no token granted: Allocated says so") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        // An odd port beside it is said too.
+        const bool odd = GENERATE(false, true);
+        const auto request = challenged(h, allocate(true, true));
+        h.deliver(sign(make_alloc_success(request.txn, odd ? kOdd : kRelayed, kSrflx, 600)));
+        CHECK(said_of(h.poll_event()) ==
+              (odd ? Said{true, true, false} : Said{false, true, false}));
+        CHECK(h.tc.allocated());
+    }
+
+    TEST_CASE("A family asked and another granted: Allocated says so") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        // IPv6 asked and IPv4 granted, or the other way round.
+        const bool six = GENERATE(false, true);
+        Harness h;
+        const auto request = challenged(h, make_cmd(TurnClientCmd::Kind::Allocate, {}, 0, {}, {},
+                                                    six ? kFamilyIpv6 : kFamilyIpv4, {}));
+        h.deliver(sign(make_alloc_success(request.txn, six ? kRelayed : kRelayed6, kSrflx, 600)));
+        const auto ev = h.poll_event();
+        CHECK(said_of(ev) == Said{false, false, true});
+        REQUIRE(ev.has_value());
+        CHECK(ev->relayed == (six ? kRelayed : kRelayed6));
+        CHECK(h.tc.allocated());
+    }
+
+    TEST_CASE("A family asked and granted, the mapped address of another: nothing is said") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        // REQUESTED-ADDRESS-FAMILY asks for the relayed address's family. The
+        // mapped address is the 5-tuple's, and is not judged by what was asked.
+        const auto request =
+            challenged(h, make_cmd(TurnClientCmd::Kind::Allocate, {}, 0, {}, {}, kFamilyIpv6, {}));
+        h.deliver(sign(make_alloc_success(request.txn, kRelayed6, kSrflx, 600)));
+        CHECK(said_of(h.poll_event()) == kNothingSaid);
+    }
+
+    TEST_CASE("A token asked and an odd port granted: nothing is said") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        // RFC 8656 §7.2: the port a token reserved is the one above an even
+        // one, odd by design, and the request carries no EVEN-PORT to be
+        // judged by.
+        const auto request =
+            challenged(h, make_cmd(TurnClientCmd::Kind::Allocate, {}, 0, {}, 300, {}, kToken));
+        h.deliver(sign(make_alloc_success(request.txn, kOdd, kSrflx, 600)));
+        CHECK(said_of(h.poll_event()) == kNothingSaid);
+        CHECK(h.tc.relayed_address() == std::optional<TransportAddress>{kOdd});
+    }
+
+    TEST_CASE("What the request asked was granted, or nothing was asked: nothing is said") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        bool even = true;
+        bool reserve = false;
+        std::optional<std::uint8_t> family;
+        TransportAddress relayed = kRelayed;
+        std::optional<std::uint64_t> token;
+        SUBCASE("the R bit: an even port and a token") {
+            reserve = true;
+            token = kToken;
+        }
+        SUBCASE("an even port, alone") {}
+        SUBCASE("the family asked, and granted") {
+            even = false;
+            family = kFamilyIpv4;
+        }
+        SUBCASE("nothing asked, an odd port and a token granted") {
+            even = false;
+            relayed = kOdd;
+            token = kToken;
+        }
+        Harness h;
+        auto cmd = make_cmd(TurnClientCmd::Kind::Allocate, {}, 0, {}, {}, family, {});
+        cmd.even_port = even;
+        cmd.reserve_pair = reserve;
+        const auto request = challenged(h, std::move(cmd));
+        h.deliver(
+            sign(token ? make_alloc_success_with_token(request.txn, relayed, kSrflx, 600, *token)
+                       : make_alloc_success(request.txn, relayed, kSrflx, 600)));
+        CHECK(said_of(h.poll_event()) == kNothingSaid);
+        CHECK(h.tc.allocated());
     }
 }
