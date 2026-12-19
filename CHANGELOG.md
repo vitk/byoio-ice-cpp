@@ -32,6 +32,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.23.0] — 2026-12-20
+
 ### Fixed
 
 - **A report on a both-lite updated candidate exchange, or a list, that

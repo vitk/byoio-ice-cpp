@@ -257,7 +257,7 @@ access.
 | `test_api_delta.py` | The tool's tests. A fixture tree of three headers holds every shape the reader has a rule for, and every kind it counts, and its reading is compared line for line with a list of known rows. Then each rule is replaced by a wrong one in-process, and a named row is required to move. The command is run as a program for each way it has of proving nothing, and each must be exit 2. Last, the acceptance: the delta of v0.19.2 against v0.20.0 as the 0.20.0 release recorded it, 72 declarations by status, access and name, and the three lines of it that carry a default, read from the two releases' headers. |
 
 ```sh
-uv run tools/api_delta.py --min 50 v0.22.0   # the last tag against the working tree
+uv run tools/api_delta.py --min 50 v0.23.0   # the last tag against the working tree
 uv run tools/api_delta.py --list v0.20.0
 uv run tools/test_api_delta.py
 ```
@@ -336,7 +336,7 @@ error.
 python3 tools/check_api_use.py check
 python3 tools/check_api_use.py check --cxx clang++
 python3 tools/check_api_use.py coverage
-python3 tools/check_api_use.py since v0.22.0
+python3 tools/check_api_use.py since v0.23.0
 python3 tools/check_api_use.py control
 python3 tools/check_api_use.py selftest
 python3 tools/mutation_test_check_api_use.py --selftest
