@@ -78,6 +78,13 @@ people reading the history -- not a compatibility promise.
 
 ### Fixed
 
+- **The tree builds with MSVC again (`/bigobj`).** After the Controlling lite
+  side began to wait for the exchange (the entry above),
+  `tests/ice_nat_sim_tests.cpp` no longer compiled there (MSVC 19.52, a Debug
+  build): `C1128`, more sections in the object file than the format holds by
+  default. The CMake scripts now compile everything built from the tree with
+  `/bigobj` on MSVC; a consumer's translation unit that instantiates the
+  headers as heavily needs it too.
 - **ICE both-lite selection and single-pair check now run before
   `max_candidate_pairs` is applied** (`include/byoio/ice/agent.hpp`,
   `include/byoio/ice/detail/agent_lifecycle.hpp`; RFC 8445 §8.2; regression

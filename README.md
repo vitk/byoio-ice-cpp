@@ -400,7 +400,10 @@ with MSVC 2022 17.6 and later (CI builds and tests the suites with the
 blocking-UDP adapter (and the examples
 that use it, gated behind `BYOIO_BUILD_EXAMPLES`) use POSIX-only headers
 (`arpa/inet.h`, `sys/socket.h`, `poll.h`, `unistd.h`) and have not been verified on
-MSVC/Windows.
+MSVC/Windows. On MSVC a translation unit that instantiates these headers as
+heavily as the tests do needs `/bigobj` (the compiler's remedy for its
+`C1128`, more sections than an object file holds by default); the tree's CMake
+scripts set it for everything they build.
 
 Where that is checked: CI builds with the compilers `ubuntu-latest` ships (GCC
 15.2 and Clang 21.1 in December 2026) and with MSVC. The two lower bounds are not

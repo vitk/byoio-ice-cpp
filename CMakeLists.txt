@@ -53,8 +53,15 @@ endif()
 # compiling the headers on Windows need NOMINMAX defined on their side too.
 # OPENSSL_SUPPRESS_DEPRECATED: the minimum supported OpenSSL is 3.0, but 4.x
 # (e.g. chocolatey on CI) deprecates still-supported APIs like SSL_set1_host.
+# /bigobj: a translation unit that instantiates these headers as heavily as
+# the tests do, doctest included, holds more sections than an object file may
+# by default. MSVC 19.52 stopped with C1128 on tests/ice_nat_sim_tests.cpp
+# once the ICE agent learned to wait for the updated candidate exchange. A
+# consumer's translation unit that instantiates as much needs /bigobj on its
+# side too.
 if(MSVC)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN OPENSSL_SUPPRESS_DEPRECATED)
+    add_compile_options(/bigobj)
 endif()
 
 # ---- Warning flags ----
