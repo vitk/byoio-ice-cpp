@@ -390,6 +390,71 @@ inline result<void, Error> IceAgent<CP>::peer_updated_candidates(std::vector<Can
     return {};
 }
 
+// The other half of the exchange, on the Controlling side: its application
+// reports how sending the list went. A report applies exactly while an
+// exchange is pending, and each refusal names why none is. While one is
+// pending the rest is known -- both agents lite, no trickle, started, not
+// concluded -- except the role: a role conflict during the exchange may have
+// made this agent Controlled (RFC 8445 §7.3.1.1), and the exchange is still
+// its application's to report, so the role is asked of no pending exchange.
+// An incoming check changes nothing here either: it names a pair the
+// nomination of which stands, and whether the list reached the peer is still
+// the application's to say.
+template <class CP>
+inline std::optional<Error> IceAgent<CP>::exchange_report_refused() const {
+    if (!cfg_.lite || !cfg_.peer_is_lite) {
+        return Error{ErrorCategory::Invalid, 0,
+                     "a report on the updated candidate exchange is for a session where both "
+                     "agents are lite (lite and peer_is_lite)"};
+    }
+    if (cfg_.trickle) {
+        return Error{ErrorCategory::Invalid, 0,
+                     "both-lite (lite + peer_is_lite) does not support trickle"};
+    }
+    if (awaiting_updated_exchange_) return std::nullopt;
+    if (role_ != IceRole::Controlling) {
+        return Error{ErrorCategory::Invalid, 0,
+                     "a report on the updated candidate exchange is for the Controlling agent: the "
+                     "Controlled side completes on the Controlling side's list"};
+    }
+    if (!started_) {
+        return Error{ErrorCategory::Invalid, 0,
+                     "ICE checks have not started: Start() comes before a report on the updated "
+                     "candidate exchange"};
+    }
+    if (concluded_) {
+        return Error{
+            ErrorCategory::Invalid, 0,
+            "ICE has concluded; an updated candidate exchange needs a restart (RFC 8445 §9)"};
+    }
+    return Error{ErrorCategory::Invalid, 0, "no updated candidate exchange is pending"};
+}
+
+// RFC 8445 §8.2: the peer took the list, so the exchange is complete and
+// "ICE processing is complete after and only after the updated candidate
+// exchange is complete." What the selection nominated is final now, and
+// maybe_conclude() says so.
+template <class CP>
+inline result<void, Error> IceAgent<CP>::updated_candidates_completed() {
+    if (auto refused = exchange_report_refused()) return *refused;
+    awaiting_updated_exchange_ = false;
+    maybe_conclude();
+    return {};
+}
+
+// The list did not reach the peer, or the peer would not take it: the two
+// have not agreed on a pair, so the session is over the way a failed one is
+// (the one path that ends a session with Failed, previous session retired),
+// and a restart is what begins another.
+template <class CP>
+inline result<void, Error> IceAgent<CP>::updated_candidates_failed() {
+    if (auto refused = exchange_report_refused()) return *refused;
+    awaiting_updated_exchange_ = false;
+    checklist_.fail();
+    maybe_conclude();
+    return {};
+}
+
 // ---- Start and restart (RFC 8445 §6, §9); trickle (RFC 8838) ----
 
 template <class CP>
@@ -541,8 +606,21 @@ inline result<void, Error> IceAgent<CP>::start() {
         // list; the Controlled side selects nothing at Start() and stays
         // Running, with no event and no wake-up, until the application
         // relays the list in peer_updated_candidates().
+        //
+        // The Controlling side with a list to send has selected, and not
+        // concluded: "ICE processing is complete after and only after the
+        // updated candidate exchange is complete" (§8.2), and that exchange
+        // is its application's. So the session waits here, Running, with no
+        // wake-up, for one of that application's two reports (see
+        // updated_candidates_completed()). A selection that left a component
+        // without a pair is no such case: nothing is exchanged for it, and
+        // the tail below ends the session as it does for one pair.
         if (lite_sel->single_pair || role_ == IceRole::Controlling) {
             select_lite_pairs(lite_sel->keys);
+            if (!lite_sel->single_pair &&
+                checklist_.state(cfg_.components) == ChecklistState::Completed) {
+                awaiting_updated_exchange_ = true;
+            }
             // Conclusion deliberately does NOT run here: the flags are
             // not final yet and the unified tail conclusion (below)
             // covers this path, including its failure outcomes (a
@@ -641,6 +719,8 @@ inline result<void, Error> IceAgent<CP>::restart(IceCredentials new_local,
     paced_ = false;
     concluded_ = false;
     agent_failed_ = false;
+    // The exchange the session before was waiting on is not the new one's.
+    awaiting_updated_exchange_ = false;
     local_done_ = false;
     remote_done_ = false;
     return {};

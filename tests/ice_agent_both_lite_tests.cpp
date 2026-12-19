@@ -1,6 +1,7 @@
 // Both agents lite with several pairs in a component (RFC 8445 §6.2, §8.2):
 // the rule both sides select by, the Controlled side waiting for the
-// Controlling side's updated candidate list, and what that command refuses.
+// Controlling side's updated candidate list, the Controlling side waiting for
+// its application's report on that exchange, and what those commands refuse.
 // The cases with one pair per component are in ice_agent_lite_tests.cpp.
 #include <algorithm>
 #include <array>
@@ -105,6 +106,39 @@ void check_refused(Agent& agent, const std::vector<Candidate>& list, const char*
     CHECK(!agent.poll_write().has_value());
 }
 
+// The Controlling side's part after Start(), with several pairs in a
+// component: its Nominated events are the updated candidate list, which the
+// application has sent, and its signaling says the peer took it. The events
+// the report let out.
+std::vector<IceAgentEvent> report_exchange_completed(Agent& agent) {
+    REQUIRE(agent.handle_write(updated_candidates_completed()));
+    return drain_events(agent);
+}
+
+// Everything queued to go out, dropped.
+void drop_outbound(Agent& agent) {
+    while (agent.poll_write()) {
+    }
+}
+
+// A report on the exchange is refused with a message holding `words`, and
+// the agent is as it was: its state, its wake-up, and nothing new out. What
+// was queued before the report is not its doing, and is dropped.
+void check_report_refused(Agent& agent, IceAgentCmd report, const char* words) {
+    const auto state = agent.state();
+    const auto wake = agent.poll_timeout();
+    drain_events(agent);
+    drop_outbound(agent);
+    const auto res = agent.handle_write(std::move(report));
+    REQUIRE(!res);
+    const auto message = res.error().message.value_or("");
+    CHECK(message.find(words) != std::string::npos);
+    CHECK(agent.state() == state);
+    CHECK(agent.poll_timeout() == wake);
+    CHECK(drain_events(agent).empty());
+    CHECK(!agent.poll_write().has_value());
+}
+
 // An IPv6 host candidate on 2001:db8:`group`::`last` for a lite agent, and
 // the one on the first subnet, 2001:db8:1::`last`.
 Candidate on6_in(std::uint16_t group, std::uint8_t last, std::uint16_t port) {
@@ -142,13 +176,19 @@ TEST_CASE(
     add_remotes(alice, {on_the_other_subnet, on(10, 2, 0, 2, 2001)});
 
     REQUIRE(alice.handle_write(start_ice_checks()));
-    const auto events = drain_events(alice);
-    REQUIRE(events.size() == 2);
-    CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
-    CHECK(events[0].component == kComponentRtp);
-    CHECK(events[0].local == at(10, 2, 0, 3, 1001));
-    CHECK(events[0].remote == at(10, 2, 0, 2, 2001));
-    CHECK(events[1].kind == IceAgentEvent::Kind::Completed);
+    // The selection is the list. With several pairs to choose from the
+    // session waits for the exchange before it concludes (RFC 8445 §8.2).
+    const auto selected = drain_events(alice);
+    REQUIRE(selected.size() == 1);
+    CHECK(selected[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(selected[0].component == kComponentRtp);
+    CHECK(selected[0].local == at(10, 2, 0, 3, 1001));
+    CHECK(selected[0].remote == at(10, 2, 0, 2, 2001));
+    CHECK(alice.state() == ChecklistState::Running);
+    check_quiet(alice);
+    const auto events = report_exchange_completed(alice);
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].kind == IceAgentEvent::Kind::Completed);
     CHECK(alice.state() == ChecklistState::Completed);
     check_selected_pair(alice, kComponentRtp, at(10, 2, 0, 3, 1001), at(10, 2, 0, 2, 2001));
     check_quiet(alice);
@@ -163,12 +203,14 @@ TEST_CASE("both-lite, several pairs: the shared prefix is counted in bits") {
     add_remotes(alice, {on(10, 2, 0, 1, 2000), on(10, 2, 0, 3, 2001)});
 
     REQUIRE(alice.handle_write(start_ice_checks()));
-    const auto events = drain_events(alice);
-    REQUIRE(events.size() == 2);
-    CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
-    CHECK(events[0].local == at(10, 2, 0, 2, 1001));
-    CHECK(events[0].remote == at(10, 2, 0, 3, 2001));
-    CHECK(events[1].kind == IceAgentEvent::Kind::Completed);
+    const auto selected = drain_events(alice);
+    REQUIRE(selected.size() == 1);
+    CHECK(selected[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(selected[0].local == at(10, 2, 0, 2, 1001));
+    CHECK(selected[0].remote == at(10, 2, 0, 3, 2001));
+    const auto events = report_exchange_completed(alice);
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].kind == IceAgentEvent::Kind::Completed);
     CHECK(alice.state() == ChecklistState::Completed);
 }
 
@@ -186,12 +228,14 @@ TEST_CASE("both-lite, several pairs on IPv6: the shared prefix is counted over s
     add_remotes(alice, {on6_in(2, 2, 2001), on_the_other_subnet});
 
     REQUIRE(alice.handle_write(start_ice_checks()));
-    const auto events = drain_events(alice);
-    REQUIRE(events.size() == 2);
-    CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
-    CHECK(events[0].local == on6_in(2, 3, 1001).address);
-    CHECK(events[0].remote == on6_in(2, 2, 2001).address);
-    CHECK(events[1].kind == IceAgentEvent::Kind::Completed);
+    const auto selected = drain_events(alice);
+    REQUIRE(selected.size() == 1);
+    CHECK(selected[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(selected[0].local == on6_in(2, 3, 1001).address);
+    CHECK(selected[0].remote == on6_in(2, 2, 2001).address);
+    const auto events = report_exchange_completed(alice);
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].kind == IceAgentEvent::Kind::Completed);
     CHECK(alice.state() == ChecklistState::Completed);
     check_selected_pair(alice, kComponentRtp, on6_in(2, 3, 1001).address,
                         on6_in(2, 2, 2001).address);
@@ -271,12 +315,14 @@ TEST_CASE(
     REQUIRE(alice.checklist().pairs().empty());  // formed at Start()
     REQUIRE(alice.handle_write(start_ice_checks()));
     REQUIRE(alice.checklist().pairs().size() == 4);
-    const auto events = drain_events(alice);
-    REQUIRE(events.size() == 2);
-    CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
-    CHECK(events[0].local == local);
-    CHECK(events[0].remote == remote);
-    CHECK(events[1].kind == IceAgentEvent::Kind::Completed);
+    const auto selected = drain_events(alice);
+    REQUIRE(selected.size() == 1);
+    CHECK(selected[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(selected[0].local == local);
+    CHECK(selected[0].remote == remote);
+    const auto events = report_exchange_completed(alice);
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].kind == IceAgentEvent::Kind::Completed);
     CHECK(alice.state() == ChecklistState::Completed);
     check_selected_pair(alice, kComponentRtp, local, remote);
     check_quiet(alice);
@@ -318,12 +364,14 @@ TEST_CASE("both-lite, twenty pairs of one priority: the selection leans on no ch
     add_remotes(alice, remotes);
     REQUIRE(alice.handle_write(start_ice_checks()));
     REQUIRE(alice.checklist().pairs().size() == 20);
-    const auto events = drain_events(alice);
-    REQUIRE(events.size() == 2);
-    CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
-    CHECK(events[0].local == at(10, 0, ours, 1, 1001));
-    CHECK(events[0].remote == at(10, 0, theirs, 1, 2001));
-    CHECK(events[1].kind == IceAgentEvent::Kind::Completed);
+    const auto selected = drain_events(alice);
+    REQUIRE(selected.size() == 1);
+    CHECK(selected[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(selected[0].local == at(10, 0, ours, 1, 1001));
+    CHECK(selected[0].remote == at(10, 0, theirs, 1, 2001));
+    const auto events = report_exchange_completed(alice);
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].kind == IceAgentEvent::Kind::Completed);
     CHECK(alice.state() == ChecklistState::Completed);
     check_selected_pair(alice, kComponentRtp, at(10, 0, ours, 1, 1001), at(10, 0, theirs, 1, 2001));
 }
@@ -370,11 +418,11 @@ TEST_CASE("both-lite: both ends select the same pair whatever order the candidat
             add_remotes(alice, alice_remotes);
             REQUIRE(alice.handle_write(start_ice_checks()));
             const auto from_alice = drain_events(alice);
-            REQUIRE(from_alice.size() == 2);
+            REQUIRE(from_alice.size() == 1);
             REQUIRE(from_alice[0].kind == IceAgentEvent::Kind::Nominated);
-            CHECK(from_alice[1].kind == IceAgentEvent::Kind::Completed);
             CHECK(from_alice[0].local == set.selected_local);
             CHECK(from_alice[0].remote == set.selected_remote);
+            CHECK(alice.state() == ChecklistState::Running);
 
             Agent bob{both_lite(IceRole::Controlled, "bob")};
             add_locals(bob, bob_locals);
@@ -398,6 +446,13 @@ TEST_CASE("both-lite: both ends select the same pair whatever order the candidat
             // The mirror of the Controlling side's pair.
             CHECK(from_bob[0].local == from_alice[0].remote);
             CHECK(from_bob[0].remote == from_alice[0].local);
+
+            // The Controlled side has taken the list, and the Controlling side
+            // hears of it: the exchange is over for both.
+            const auto concluded = report_exchange_completed(alice);
+            REQUIRE(concluded.size() == 1);
+            CHECK(concluded[0].kind == IceAgentEvent::Kind::Completed);
+            CHECK(alice.state() == ChecklistState::Completed);
         }
     }
 }
@@ -421,12 +476,14 @@ TEST_CASE(
         add_locals(alice, {l6, l4});
         add_remotes(alice, {r6, r4});
         REQUIRE(alice.handle_write(start_ice_checks()));
-        const auto events = drain_events(alice);
-        REQUIRE(events.size() == 2);
-        CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
-        CHECK(events[0].local == l4.address);
-        CHECK(events[0].remote == r4.address);
-        CHECK(events[1].kind == IceAgentEvent::Kind::Completed);
+        const auto selected = drain_events(alice);
+        REQUIRE(selected.size() == 1);
+        CHECK(selected[0].kind == IceAgentEvent::Kind::Nominated);
+        CHECK(selected[0].local == l4.address);
+        CHECK(selected[0].remote == r4.address);
+        const auto events = report_exchange_completed(alice);
+        REQUIRE(events.size() == 1);
+        CHECK(events[0].kind == IceAgentEvent::Kind::Completed);
         check_selected_pair(alice, kComponentRtp, l4.address, r4.address);
     }
     SUBCASE("the IPv6 candidates prioritized higher: the IPv6 pair") {
@@ -439,12 +496,14 @@ TEST_CASE(
         add_locals(alice, {l4_low, l6});
         add_remotes(alice, {r4_low, r6});
         REQUIRE(alice.handle_write(start_ice_checks()));
-        const auto events = drain_events(alice);
-        REQUIRE(events.size() == 2);
-        CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
-        CHECK(events[0].local == l6.address);
-        CHECK(events[0].remote == r6.address);
-        CHECK(events[1].kind == IceAgentEvent::Kind::Completed);
+        const auto selected = drain_events(alice);
+        REQUIRE(selected.size() == 1);
+        CHECK(selected[0].kind == IceAgentEvent::Kind::Nominated);
+        CHECK(selected[0].local == l6.address);
+        CHECK(selected[0].remote == r6.address);
+        const auto events = report_exchange_completed(alice);
+        REQUIRE(events.size() == 1);
+        CHECK(events[0].kind == IceAgentEvent::Kind::Completed);
         check_selected_pair(alice, kComponentRtp, l6.address, r6.address);
     }
 }
@@ -671,8 +730,9 @@ namespace {
 // the pairs of the highest priority are not the ones the rule selects. The
 // pair on the 10.2.0 subnet is, its two addresses sharing 31 bits.
 struct Exchange {
-    std::vector<IceAgentEvent> from_alice;  // at Start()
-    std::vector<IceAgentEvent> from_bob;    // after the list
+    std::vector<IceAgentEvent> from_alice;   // at Start(): the list
+    std::vector<IceAgentEvent> from_bob;     // after the list
+    std::vector<IceAgentEvent> alice_after;  // once the exchange is reported
 };
 
 Exchange exchange(std::size_t alice_cap, std::size_t bob_cap) {
@@ -701,8 +761,9 @@ Exchange exchange(std::size_t alice_cap, std::size_t bob_cap) {
     // The caps hold.
     REQUIRE(alice.checklist().pairs().size() <= bound(alice_cap));
     REQUIRE(bob.checklist().pairs().size() <= bound(bob_cap));
-    REQUIRE(out.from_alice.size() == 2);
+    REQUIRE(out.from_alice.size() == 1);
     REQUIRE(out.from_alice[0].kind == IceAgentEvent::Kind::Nominated);
+    REQUIRE(alice.state() == ChecklistState::Running);
 
     std::vector<Candidate> list;
     for (const auto& c : alice_locals) {
@@ -712,20 +773,26 @@ Exchange exchange(std::size_t alice_cap, std::size_t bob_cap) {
     REQUIRE(bob.handle_write(peer_updated_candidates(std::move(list))));
     out.from_bob = drain_events(bob);
     REQUIRE(bob.checklist().pairs().size() <= bound(bob_cap));
+    // The Controlled side has taken the list, and the Controlling side's
+    // application says so.
+    out.alice_after = report_exchange_completed(alice);
+    REQUIRE(alice.state() == ChecklistState::Completed);
     return out;
 }
 
-// The Controlling side selected 10.2.0.3 with 10.2.0.2 at Start() and
-// reported Completed; the Controlled side took the list, selected the mirror
-// of that pair and reported Completed. The two ends are on one pair.
+// The Controlling side selected 10.2.0.3 with 10.2.0.2 at Start(), the list;
+// the Controlled side took it, selected the mirror of that pair and reported
+// Completed; the Controlling side reported Completed on hearing of it. The
+// two ends are on one pair.
 void check_agreed(const Exchange& x) {
     const auto local = at(10, 2, 0, 3, 1001);
     const auto remote = at(10, 2, 0, 2, 2001);
-    REQUIRE(x.from_alice.size() == 2);
+    REQUIRE(x.from_alice.size() == 1);
     CHECK(x.from_alice[0].kind == IceAgentEvent::Kind::Nominated);
     CHECK(x.from_alice[0].local == local);
     CHECK(x.from_alice[0].remote == remote);
-    CHECK(x.from_alice[1].kind == IceAgentEvent::Kind::Completed);
+    REQUIRE(x.alice_after.size() == 1);
+    CHECK(x.alice_after[0].kind == IceAgentEvent::Kind::Completed);
     REQUIRE(x.from_bob.size() == 2);
     CHECK(x.from_bob[0].kind == IceAgentEvent::Kind::Nominated);
     CHECK(x.from_bob[0].local == remote);
@@ -823,13 +890,15 @@ TEST_CASE("both-lite, the Controlling side capped at one pair: the rule's pair, 
     add_remotes(alice, {on_the_other_subnet, on(10, 2, 0, 2, 2001)});
 
     REQUIRE(alice.handle_write(start_ice_checks()));
-    const auto events = drain_events(alice);
-    REQUIRE(events.size() == 2);
-    CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
-    CHECK(events[0].component == kComponentRtp);
-    CHECK(events[0].local == at(10, 2, 0, 3, 1001));
-    CHECK(events[0].remote == at(10, 2, 0, 2, 2001));
-    CHECK(events[1].kind == IceAgentEvent::Kind::Completed);
+    const auto selected = drain_events(alice);
+    REQUIRE(selected.size() == 1);
+    CHECK(selected[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(selected[0].component == kComponentRtp);
+    CHECK(selected[0].local == at(10, 2, 0, 3, 1001));
+    CHECK(selected[0].remote == at(10, 2, 0, 2, 2001));
+    const auto events = report_exchange_completed(alice);
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].kind == IceAgentEvent::Kind::Completed);
     CHECK(alice.state() == ChecklistState::Completed);
     check_only_pair(alice, at(10, 2, 0, 3, 1001), at(10, 2, 0, 2, 2001));
     check_quiet(alice);
@@ -922,12 +991,14 @@ TEST_CASE(
     add_locals(alice, {on(10, 0, 0, 3, 1000), on(10, 2, 0, 3, 1001), on_ipv6});
     add_remotes(alice, {on_the_other_subnet, on(10, 2, 0, 2, 2001), peer_on_ipv6});
     REQUIRE(alice.handle_write(start_ice_checks()));
-    const auto events = drain_events(alice);
-    REQUIRE(events.size() == 2);
-    CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
-    CHECK(events[0].local == at(10, 2, 0, 3, 1001));
-    CHECK(events[0].remote == at(10, 2, 0, 2, 2001));
-    CHECK(events[1].kind == IceAgentEvent::Kind::Completed);
+    const auto selected = drain_events(alice);
+    REQUIRE(selected.size() == 1);
+    CHECK(selected[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(selected[0].local == at(10, 2, 0, 3, 1001));
+    CHECK(selected[0].remote == at(10, 2, 0, 2, 2001));
+    const auto events = report_exchange_completed(alice);
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].kind == IceAgentEvent::Kind::Completed);
     CHECK(alice.state() == ChecklistState::Completed);
     check_only_pair(alice, at(10, 2, 0, 3, 1001), at(10, 2, 0, 2, 2001));
     check_quiet(alice);
@@ -1102,16 +1173,11 @@ TEST_CASE(
             REQUIRE(alice.handle_write(start_ice_checks()));
             REQUIRE(alice.checklist().pairs().size() <= cap);
             const auto from_alice = drain_events(alice);
-            REQUIRE(from_alice.size() == 2);
+            REQUIRE(from_alice.size() == 1);
             CHECK(from_alice[0].kind == IceAgentEvent::Kind::Nominated);
             CHECK(from_alice[0].local == alice_v6.address);
             CHECK(from_alice[0].remote == bob_v6.address);
-            CHECK(from_alice[1].kind == IceAgentEvent::Kind::Completed);
-            if (cap == 1) {
-                check_only_pair(alice, alice_v6.address, bob_v6.address);
-            } else {
-                check_selected_pair(alice, kComponentRtp, alice_v6.address, bob_v6.address);
-            }
+            REQUIRE(alice.state() == ChecklistState::Running);
 
             IceAgentConfig bc = both_lite(IceRole::Controlled, "bob");
             bc.max_candidate_pairs = cap;
@@ -1130,6 +1196,16 @@ TEST_CASE(
             CHECK(from_bob[0].remote == alice_v6.address);
             CHECK(from_bob[1].kind == IceAgentEvent::Kind::Completed);
             check_only_pair(bob, bob_v6.address, alice_v6.address);
+
+            const auto concluded = report_exchange_completed(alice);
+            REQUIRE(concluded.size() == 1);
+            CHECK(concluded[0].kind == IceAgentEvent::Kind::Completed);
+            REQUIRE(alice.state() == ChecklistState::Completed);
+            if (cap == 1) {
+                check_only_pair(alice, alice_v6.address, bob_v6.address);
+            } else {
+                check_selected_pair(alice, kComponentRtp, alice_v6.address, bob_v6.address);
+            }
         }
     }
 }
@@ -1190,11 +1266,467 @@ TEST_CASE("both-lite, pre-cap priority uses the agent's role for the RFC 8445 §
     add_locals(alice, {l4, l6});
     add_remotes(alice, {r4, r6});
     REQUIRE(alice.handle_write(start_ice_checks()));
+    const auto selected = drain_events(alice);
+    REQUIRE(selected.size() == 1);
+    CHECK(selected[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(selected[0].local == l6.address);
+    CHECK(selected[0].remote == r6.address);
+    const auto events = report_exchange_completed(alice);
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].kind == IceAgentEvent::Kind::Completed);
+    check_only_pair(alice, l6.address, r6.address);
+}
+
+// ---- The Controlling side concludes on the exchange ----
+//
+// RFC 8445 §8.2: with several pairs in a component the controlling agent
+// sends an updated candidate list, and "ICE processing is complete after and
+// only after the updated candidate exchange is complete." That exchange is
+// the application's, over its signaling: the agent reports what it selected
+// at Start(), which is the list, waits, and concludes on one of the
+// application's two reports.
+
+// With several pairs in a component the Controlling side selects at Start(),
+// and that is the list. It does not conclude there: the list has yet to
+// reach the peer, which is the application's to do, and the agent keeps no
+// timer on it. However long that takes the session is Running, with nothing
+// queued and no wake-up, until the application reports the exchange
+// complete.
+TEST_CASE(
+    "both-lite, several pairs: the Controlling side waits for the exchange, and concludes on the "
+    "report") {
+    Agent alice{both_lite(IceRole::Controlling, "alice")};
+    add_locals(alice, {on(10, 0, 0, 3, 1000), on(10, 2, 0, 3, 1001)});
+    add_remotes(alice, {on(10, 1, 0, 2, 2000), on(10, 2, 0, 2, 2001)});
+    REQUIRE(alice.handle_write(start_ice_checks()));
+
+    // Selected, which is the list, and not concluded.
+    const auto selected = drain_events(alice);
+    REQUIRE(selected.size() == 1);
+    CHECK(selected[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(selected[0].component == kComponentRtp);
+    CHECK(selected[0].local == at(10, 2, 0, 3, 1001));
+    CHECK(selected[0].remote == at(10, 2, 0, 2, 2001));
+    CHECK(alice.state() == ChecklistState::Running);
+    check_selected_pair(alice, kComponentRtp, at(10, 2, 0, 3, 1001), at(10, 2, 0, 2, 2001));
+    check_quiet(alice);
+
+    // Forty ticks of the clock, and still nothing: no wake-up is ever armed.
+    for (int tick = 1; tick <= 40; ++tick) {
+        CAPTURE(tick);
+        REQUIRE(alice.handle_timeout(Agent::time_type{} + std::chrono::seconds(tick)));
+        CHECK(alice.state() == ChecklistState::Running);
+        check_quiet(alice);
+    }
+
+    // The application reports the exchange complete.
+    const auto events = report_exchange_completed(alice);
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].kind == IceAgentEvent::Kind::Completed);
+    CHECK(alice.state() == ChecklistState::Completed);
+    check_selected_pair(alice, kComponentRtp, at(10, 2, 0, 3, 1001), at(10, 2, 0, 2, 2001));
+    check_quiet(alice);
+
+    // The session is over: neither report is taken again.
+    check_report_refused(alice, updated_candidates_completed(), "ICE has concluded");
+    check_report_refused(alice, updated_candidates_failed(), "ICE has concluded");
+}
+
+// The application's signaling could not carry the list, or the peer would
+// not take it: no pair is agreed on, and the application says so. The session
+// ends the way a failed one does, with Failed and no wake-up, and a restart
+// is what begins another (RFC 8445 §9).
+TEST_CASE(
+    "both-lite, a failed updated candidate exchange ends the Controlling side's session with "
+    "Failed") {
+    Agent alice{both_lite(IceRole::Controlling, "alice")};
+    add_locals(alice, {on(10, 0, 0, 3, 1000), on(10, 2, 0, 3, 1001)});
+    add_remotes(alice, {on(10, 1, 0, 2, 2000), on(10, 2, 0, 2, 2001)});
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    REQUIRE(drain_events(alice).size() == 1);
+    REQUIRE(alice.state() == ChecklistState::Running);
+
+    REQUIRE(alice.handle_write(updated_candidates_failed()));
+    const auto events = drain_events(alice);
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].kind == IceAgentEvent::Kind::Failed);
+    CHECK(alice.state() == ChecklistState::Failed);
+    check_quiet(alice);  // terminal: no wake-up either
+
+    // Over: a report now changes nothing, either way.
+    check_report_refused(alice, updated_candidates_completed(), "ICE has concluded");
+    check_report_refused(alice, updated_candidates_failed(), "ICE has concluded");
+
+    // A restart begins a session with nothing of the first: no exchange is
+    // pending before its Start(), and one pair concludes at Start().
+    REQUIRE(alice.handle_write(
+        restart_ice({"alice2", "alice2-password"}, {"peer2", "peer2-password"})));
+    CHECK(alice.state() == ChecklistState::Running);
+    CHECK(alice.checklist().pairs().empty());
+    check_report_refused(alice, updated_candidates_completed(), "Start() comes before");
+    add_locals(alice, {on(10, 2, 0, 3, 1001)});
+    add_remotes(alice, {on(10, 2, 0, 2, 2001)});
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    const auto again = drain_events(alice);
+    REQUIRE(again.size() == 2);
+    CHECK(again[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(again[1].kind == IceAgentEvent::Kind::Completed);
+    CHECK(alice.state() == ChecklistState::Completed);
+}
+
+// Two components, several pairs in each: the Controlling side's list names a
+// candidate for both, and the one exchange is concluded for both or failed
+// for both.
+TEST_CASE(
+    "both-lite, several pairs in two components: one exchange for both, concluded or failed "
+    "together") {
+    IceAgentConfig cfg = both_lite(IceRole::Controlling, "alice");
+    cfg.components = {1, 2};
+    Agent alice{cfg};
+    add_locals(alice, {on(10, 1, 0, 2, 2000, 1), on(10, 2, 0, 2, 2001, 1), on(10, 1, 0, 2, 2002, 2),
+                       on(10, 2, 0, 2, 2003, 2)});
+    add_remotes(alice, {on(10, 0, 0, 3, 1000, 1), on(10, 2, 0, 3, 1001, 1),
+                        on(10, 0, 0, 3, 1003, 2), on(10, 2, 0, 3, 1004, 2)});
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    const auto selected = drain_events(alice);
+    REQUIRE(selected.size() == 2);
+    CHECK(selected[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(selected[0].component == 1);
+    CHECK(selected[0].local == at(10, 2, 0, 2, 2001));
+    CHECK(selected[0].remote == at(10, 2, 0, 3, 1001));
+    CHECK(selected[1].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(selected[1].component == 2);
+    CHECK(selected[1].local == at(10, 2, 0, 2, 2003));
+    CHECK(selected[1].remote == at(10, 2, 0, 3, 1004));
+    CHECK(alice.state() == ChecklistState::Running);
+    check_quiet(alice);
+
+    SUBCASE("the exchange completes: Completed for both") {
+        const auto events = report_exchange_completed(alice);
+        REQUIRE(events.size() == 1);
+        CHECK(events[0].kind == IceAgentEvent::Kind::Completed);
+        CHECK(alice.state() == ChecklistState::Completed);
+        check_selected_pair(alice, 1, at(10, 2, 0, 2, 2001), at(10, 2, 0, 3, 1001));
+        check_selected_pair(alice, 2, at(10, 2, 0, 2, 2003), at(10, 2, 0, 3, 1004));
+    }
+    SUBCASE("the exchange fails: Failed for both") {
+        REQUIRE(alice.handle_write(updated_candidates_failed()));
+        const auto events = drain_events(alice);
+        REQUIRE(events.size() == 1);
+        CHECK(events[0].kind == IceAgentEvent::Kind::Failed);
+        CHECK(alice.state() == ChecklistState::Failed);
+    }
+    check_quiet(alice);
+}
+
+// Several pairs in one component, and a cap that cannot hold a selected pair
+// for every component: the cap keeps the pair of the higher priority, and the
+// session ends at Start() the way any selection that leaves a component
+// without a pair does. Nothing is exchanged for it, so no report is pending:
+// both are refused.
+TEST_CASE(
+    "both-lite, several pairs in one component and a cap too small for both: Failed at Start(), "
+    "no exchange pending") {
+    IceAgentConfig cfg = both_lite(IceRole::Controlling, "alice");
+    cfg.components = {1, 2};
+    cfg.max_candidate_pairs = 1;
+    Agent alice{cfg};
+    // Component 1 has two pairs and component 2 one. Of the two selected
+    // pairs the one of component 1 has the higher priority.
+    add_locals(alice, {on(10, 2, 0, 3, 1001, 1), on(10, 2, 0, 3, 1003, 2)});
+    add_remotes(alice,
+                {on(10, 2, 0, 2, 2001, 1), on(10, 1, 0, 2, 2002, 1), on(10, 2, 0, 2, 2003, 2)});
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    REQUIRE(alice.checklist().pairs().size() == 1);  // the cap holds
     const auto events = drain_events(alice);
     REQUIRE(events.size() == 2);
     CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
-    CHECK(events[0].local == l6.address);
-    CHECK(events[0].remote == r6.address);
+    CHECK(events[0].component == 1);
+    CHECK(events[0].local == at(10, 2, 0, 3, 1001));
+    CHECK(events[0].remote == at(10, 2, 0, 2, 2001));
+    CHECK(events[1].kind == IceAgentEvent::Kind::Failed);
+    CHECK(alice.state() == ChecklistState::Failed);
+    check_quiet(alice);
+    check_report_refused(alice, updated_candidates_completed(), "ICE has concluded");
+    check_report_refused(alice, updated_candidates_failed(), "ICE has concluded");
+}
+
+// Two agents, and the signaling delivers a list the Controlled side cannot
+// take: here it names no candidate for the second component. That side ends
+// in Failed, and the application reports the exchange failed to the
+// Controlling side, which ends in Failed too. Neither keeps a pair the other
+// has not taken.
+TEST_CASE("both-lite, a list the Controlled side cannot take: both sessions end in Failed") {
+    IceAgentConfig a = both_lite(IceRole::Controlling, "alice");
+    IceAgentConfig b = both_lite(IceRole::Controlled, "bob");
+    a.components = {1, 2};
+    b.components = {1, 2};
+    Agent alice{a};
+    Agent bob{b};
+    const std::vector<Candidate> alice_locals{on(10, 0, 0, 3, 1000, 1), on(10, 2, 0, 3, 1001, 1),
+                                              on(10, 0, 0, 3, 1002, 2)};
+    const std::vector<Candidate> bob_locals{on(10, 1, 0, 2, 2000, 1), on(10, 2, 0, 2, 2001, 1),
+                                            on(10, 1, 0, 2, 2002, 2)};
+    add_locals(alice, alice_locals);
+    add_remotes(alice, bob_locals);
+    add_locals(bob, bob_locals);
+    add_remotes(bob, alice_locals);
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    REQUIRE(bob.handle_write(start_ice_checks()));
+    REQUIRE(drain_events(alice).size() == 2);
+    CHECK(alice.state() == ChecklistState::Running);
+    REQUIRE(drain_events(bob).empty());
+    CHECK(bob.state() == ChecklistState::Running);
+
+    REQUIRE(bob.handle_write(peer_updated_candidates({on(10, 2, 0, 3, 1001, 1)})));
+    const auto from_bob = drain_events(bob);
+    REQUIRE(from_bob.size() == 2);
+    CHECK(from_bob[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(from_bob[1].kind == IceAgentEvent::Kind::Failed);
+    CHECK(bob.state() == ChecklistState::Failed);
+
+    REQUIRE(alice.handle_write(updated_candidates_failed()));
+    const auto from_alice = drain_events(alice);
+    REQUIRE(from_alice.size() == 1);
+    CHECK(from_alice[0].kind == IceAgentEvent::Kind::Failed);
+    CHECK(alice.state() == ChecklistState::Failed);
+    check_quiet(alice);
+    check_quiet(bob);
+}
+
+// A restart while the exchange is pending (RFC 8445 §9): the new session
+// has nothing of the first, the pending exchange with it. A report before
+// its Start() is refused, and one pair for the component concludes at that
+// Start(), as it does in any both-lite session.
+TEST_CASE("both-lite, a restart while the exchange is pending leaves none pending") {
+    Agent alice{both_lite(IceRole::Controlling, "alice")};
+    add_locals(alice, {on(10, 0, 0, 3, 1000), on(10, 2, 0, 3, 1001)});
+    add_remotes(alice, {on(10, 1, 0, 2, 2000), on(10, 2, 0, 2, 2001)});
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    REQUIRE(drain_events(alice).size() == 1);
+    REQUIRE(alice.state() == ChecklistState::Running);
+
+    REQUIRE(alice.handle_write(
+        restart_ice({"alice2", "alice2-password"}, {"peer2", "peer2-password"})));
+    CHECK(alice.checklist().pairs().empty());
+    check_report_refused(alice, updated_candidates_completed(), "Start() comes before");
+    check_report_refused(alice, updated_candidates_failed(), "Start() comes before");
+
+    add_locals(alice, {on(10, 2, 0, 3, 1001)});
+    add_remotes(alice, {on(10, 2, 0, 2, 2001)});
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    const auto events = drain_events(alice);
+    REQUIRE(events.size() == 2);
+    CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
     CHECK(events[1].kind == IceAgentEvent::Kind::Completed);
-    check_only_pair(alice, l6.address, r6.address);
+    CHECK(alice.state() == ChecklistState::Completed);
+}
+
+// A restart into a session with several pairs (RFC 8445 §12.1): the session
+// before stays in service while the new one runs, so a check the peer signs
+// with its credentials is answered. The new one runs until the exchange is
+// reported: the answer is given while the exchange is pending, and not after
+// the report, whichever way it went.
+TEST_CASE(
+    "both-lite, a restart into several pairs: the previous session is answered until the exchange "
+    "is reported") {
+    bool completes = true;
+    SUBCASE("the exchange completes") {}
+    SUBCASE("the exchange fails") {
+        completes = false;
+    }
+    const IceCredentials first_local{"alice", "alice-password"};
+    const IceCredentials first_remote{"peer", "peer-password"};
+
+    // The session before: one pair, concluded at Start().
+    Agent alice{both_lite(IceRole::Controlling, "alice")};
+    add_locals(alice, {on(10, 2, 0, 3, 1001)});
+    add_remotes(alice, {on(10, 2, 0, 2, 2001)});
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    REQUIRE(drain_events(alice).size() == 2);
+    REQUIRE(alice.state() == ChecklistState::Completed);
+
+    REQUIRE(alice.handle_write(
+        restart_ice({"alice2", "alice2-password"}, {"peer2", "peer2-password"})));
+    add_locals(alice, {on(10, 0, 0, 3, 1000), on(10, 2, 0, 3, 1001)});
+    add_remotes(alice, {on(10, 1, 0, 2, 2000), on(10, 2, 0, 2, 2001)});
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    REQUIRE(drain_events(alice).size() == 1);
+    REQUIRE(alice.state() == ChecklistState::Running);
+
+    // A check signed as the peer signs one for the session before.
+    OpenSSLCrypto crypto;
+    const auto check = build_check_request(TxnId{}, first_remote.ufrag, first_local, 100,
+                                           IceRole::Controlled, 7, /*use_candidate=*/false, crypto);
+    REQUIRE(check);
+    const IceInboundDatagram datagram{at(10, 2, 0, 3, 1001), at(10, 2, 0, 2, 2001), check.value()};
+    REQUIRE(alice.handle_read(datagram));
+    const auto answered = alice.poll_write();
+    REQUIRE(answered);
+    CHECK(answered->local == datagram.local);
+    CHECK(answered->to == datagram.from);
+    const auto response = byoio::stun::decode(to_span(answered->bytes));
+    REQUIRE(response);
+    CHECK(response.value().cls == byoio::stun::MsgClass::Success);
+    CHECK(drain_events(alice).empty());
+    CHECK(alice.state() == ChecklistState::Running);
+
+    // The report, and the same check once more: the session before is over.
+    if (completes) {
+        const auto events = report_exchange_completed(alice);
+        REQUIRE(events.size() == 1);
+        CHECK(events[0].kind == IceAgentEvent::Kind::Completed);
+        CHECK(alice.state() == ChecklistState::Completed);
+    } else {
+        REQUIRE(alice.handle_write(updated_candidates_failed()));
+        const auto events = drain_events(alice);
+        REQUIRE(events.size() == 1);
+        CHECK(events[0].kind == IceAgentEvent::Kind::Failed);
+        CHECK(alice.state() == ChecklistState::Failed);
+    }
+    REQUIRE(alice.handle_read(datagram));
+    CHECK(!alice.poll_write().has_value());
+    check_quiet(alice);
+}
+
+// No lite agent sends a check, so one that arrives while the exchange is
+// pending shows the peer to be something else, without saying how the
+// exchange went. A role conflict in that check may even turn this agent
+// Controlled (§7.3.1.1). The nomination the check gives stands, the session
+// still waits for the application's report, and the report is taken whatever
+// the role is by then: refused, it would leave the session Running for good.
+TEST_CASE("both-lite, a role conflict during the exchange: the report is still taken") {
+    IceAgentConfig cfg = both_lite(IceRole::Controlling, "alice");
+    cfg.tiebreaker = 1;  // the peer's is the larger: this side gives up Controlling
+    Agent alice{cfg};
+    add_locals(alice, {on(10, 0, 0, 3, 1000), on(10, 2, 0, 3, 1001)});
+    add_remotes(alice, {on(10, 1, 0, 2, 2000), on(10, 2, 0, 2, 2001)});
+    REQUIRE(alice.handle_write(start_ice_checks()));
+    REQUIRE(drain_events(alice).size() == 1);
+    REQUIRE(alice.state() == ChecklistState::Running);
+
+    // A Controlling peer's nominating check, on the pair the rule did not select.
+    OpenSSLCrypto crypto;
+    const auto check = build_check_request(TxnId{}, cfg.remote.ufrag, cfg.local, 100,
+                                           IceRole::Controlling, 7, /*use_candidate=*/true, crypto);
+    REQUIRE(check);
+    REQUIRE(alice.handle_read(
+        IceInboundDatagram{at(10, 0, 0, 3, 1000), at(10, 1, 0, 2, 2000), check.value()}));
+    (void)alice.poll_write();  // the response
+    CHECK(alice.role() == IceRole::Controlled);
+    const auto nominated = drain_events(alice);
+    REQUIRE(nominated.size() == 1);
+    CHECK(nominated[0].kind == IceAgentEvent::Kind::Nominated);
+    CHECK(nominated[0].component == kComponentRtp);
+    CHECK(nominated[0].local == at(10, 0, 0, 3, 1000));
+    CHECK(nominated[0].remote == at(10, 1, 0, 2, 2000));
+    CHECK(alice.state() == ChecklistState::Running);
+    check_quiet(alice);
+
+    const auto events = report_exchange_completed(alice);
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].kind == IceAgentEvent::Kind::Completed);
+    CHECK(alice.state() == ChecklistState::Completed);
+    const auto pair = std::find_if(alice.checklist().pairs().begin(),
+                                   alice.checklist().pairs().end(), [](const CandidatePair& p) {
+                                       return p.local.base == at(10, 0, 0, 3, 1000) &&
+                                              p.remote.address == at(10, 1, 0, 2, 2000);
+                                   });
+    REQUIRE(pair != alice.checklist().pairs().end());
+    CHECK(pair->nominated);
+    CHECK(pair->state == CandidatePairState::Succeeded);
+}
+
+// A report on the exchange is for the Controlling side of a both-lite session
+// that has a list in flight. Outside that both reports are refused, each
+// refusal with its own words, and the agent is as it was.
+TEST_CASE("both-lite: a report on the exchange is refused outside a pending one") {
+    // Both reports, refused alike where no exchange is pending.
+    const auto both_refused = [](Agent& agent, const char* words) {
+        check_report_refused(agent, updated_candidates_completed(), words);
+        check_report_refused(agent, updated_candidates_failed(), words);
+    };
+
+    SUBCASE("a full agent, though Controlling and started") {
+        IceAgentConfig cfg = both_lite(IceRole::Controlling, "carol");
+        cfg.lite = false;
+        cfg.peer_is_lite = false;
+        Agent carol{cfg};
+        add_locals(carol, {on(192, 168, 0, 2, 3000)});
+        add_remotes(carol, {on(192, 168, 0, 3, 3001)});
+        REQUIRE(carol.handle_write(start_ice_checks()));
+        both_refused(carol, "both agents are lite");
+    }
+    SUBCASE("a lite agent whose peer is not said to be lite") {
+        IceAgentConfig cfg = both_lite(IceRole::Controlling, "carol");
+        cfg.peer_is_lite = false;  // and so Controlled, whatever the role says
+        Agent carol{cfg};
+        add_locals(carol, {on(192, 168, 0, 2, 3000)});
+        add_remotes(carol, {on(192, 168, 0, 3, 3001)});
+        REQUIRE(carol.handle_write(start_ice_checks()));
+        both_refused(carol, "both agents are lite");
+    }
+    SUBCASE("both-lite with trickle set, whose Start() was refused") {
+        IceAgentConfig cfg = both_lite(IceRole::Controlling, "alice");
+        cfg.trickle = true;
+        Agent alice{cfg};
+        add_locals(alice, {on(10, 2, 0, 3, 1001)});
+        REQUIRE(!alice.handle_write(start_ice_checks()));
+        both_refused(alice, "does not support trickle");
+    }
+    SUBCASE("the Controlled agent, which waits for the list") {
+        Agent bob{both_lite(IceRole::Controlled, "bob")};
+        add_locals(bob, {on(10, 1, 0, 2, 2000), on(10, 2, 0, 2, 2001)});
+        add_remotes(bob, {on(10, 0, 0, 3, 1000), on(10, 2, 0, 3, 1001)});
+        REQUIRE(bob.handle_write(start_ice_checks()));
+        REQUIRE(bob.state() == ChecklistState::Running);
+        both_refused(bob, "for the Controlling agent");
+    }
+    SUBCASE("before Start()") {
+        Agent alice{both_lite(IceRole::Controlling, "alice")};
+        add_locals(alice, {on(10, 0, 0, 3, 1000), on(10, 2, 0, 3, 1001)});
+        add_remotes(alice, {on(10, 1, 0, 2, 2000), on(10, 2, 0, 2, 2001)});
+        both_refused(alice, "Start() comes before");
+    }
+    SUBCASE("with one pair for the component, which concluded at Start()") {
+        Agent alice{both_lite(IceRole::Controlling, "alice")};
+        add_locals(alice, {on(10, 2, 0, 3, 1001)});
+        add_remotes(alice, {on(10, 2, 0, 2, 2001)});
+        REQUIRE(alice.handle_write(start_ice_checks()));
+        REQUIRE(drain_events(alice).size() == 2);
+        REQUIRE(alice.state() == ChecklistState::Completed);
+        both_refused(alice, "ICE has concluded");
+    }
+    SUBCASE("a selection that left a component without a pair, which ended the session") {
+        IceAgentConfig cfg = both_lite(IceRole::Controlling, "alice");
+        cfg.max_candidate_pairs = 1;
+        cfg.components = {1, 2};
+        Agent alice{cfg};
+        add_locals(alice, {on(10, 2, 0, 3, 1001, 1), on(10, 2, 0, 3, 1003, 2)});
+        add_remotes(alice, {on(10, 2, 0, 2, 2001, 1), on(10, 2, 0, 2, 2003, 2)});
+        REQUIRE(alice.handle_write(start_ice_checks()));
+        const auto events = drain_events(alice);
+        REQUIRE(events.size() == 2);
+        CHECK(events[0].kind == IceAgentEvent::Kind::Nominated);
+        CHECK(events[1].kind == IceAgentEvent::Kind::Failed);
+        REQUIRE(alice.state() == ChecklistState::Failed);
+        both_refused(alice, "ICE has concluded");
+    }
+    SUBCASE("the Controlling agent with an empty checklist, which stays Running") {
+        Agent alice{both_lite(IceRole::Controlling, "alice")};
+        add_locals(alice, {on(10, 2, 0, 3, 1001)});
+        // No remote candidate: nothing to select from, and no list in flight.
+        REQUIRE(alice.handle_write(start_ice_checks()));
+        REQUIRE(alice.state() == ChecklistState::Running);
+        both_refused(alice, "no updated candidate exchange is pending");
+    }
+    SUBCASE("on a closed agent") {
+        Agent alice{both_lite(IceRole::Controlling, "alice")};
+        add_locals(alice, {on(10, 0, 0, 3, 1000), on(10, 2, 0, 3, 1001)});
+        add_remotes(alice, {on(10, 1, 0, 2, 2000), on(10, 2, 0, 2, 2001)});
+        REQUIRE(alice.handle_write(start_ice_checks()));
+        REQUIRE(drain_events(alice).size() == 1);
+        REQUIRE(alice.close());
+        both_refused(alice, "closed");
+    }
 }

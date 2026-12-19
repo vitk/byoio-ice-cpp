@@ -339,6 +339,14 @@ inline void IceAgent<CP>::retire_previous_session() {
 template <class CP>
 inline void IceAgent<CP>::maybe_conclude() {
     if (concluded_) return;
+    // RFC 8445 §8.2: "ICE processing is complete after and only after the
+    // updated candidate exchange is complete." The Controlling side of a
+    // both-lite session with several pairs in a component has selected, and
+    // its application is carrying its list to the peer. Until that
+    // application reports how the exchange went, nothing here is final:
+    // neither Completed nor Failed, and the previous session stays in
+    // service as it does while a restart runs.
+    if (awaiting_updated_exchange_) return;
     // A nomination check in flight doesn't change the pair's
     // CandidatePairState (it's already Succeeded), so Checklist::state()
     // can't tell "waiting on a nomination response" apart from "nothing

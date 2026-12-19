@@ -32,6 +32,50 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+### Added
+
+- **The Controlling side of a both-lite session concludes on its
+  application's report of the updated candidate exchange (RFC 8445 §8.2).**
+  With several pairs in a component that side selects at `Start()`, and its
+  `Nominated` events are the updated candidate list for the application to
+  send. RFC 8445 §8.2 has ICE complete "after and only after the updated
+  candidate exchange is complete", so two commands report how it went:
+  `updated_candidates_completed()`, the peer took the list, after which a
+  `Completed` event follows, and `updated_candidates_failed()`, the exchange
+  failed, which ends the session with `Failed` the way a failed checklist
+  does; a restart is what begins another. The agent keeps no timer on the
+  exchange: a timeout on the signaling is the application's own. Each report
+  is refused, and nothing changes, while no exchange is pending: before
+  `Start()`, on a Controlled agent, on an agent that is not both-lite or that
+  has trickle set, after ICE has concluded, and on a Controlling agent with
+  nothing to exchange -- one pair for every component, a selection that left
+  a component without a pair, or an empty checklist.
+
+### Changed (breaking while 0.x)
+
+- **`IceAgentCmd::Kind` has two new enumerators, `UpdatedCandidatesCompleted`
+  and `UpdatedCandidatesFailed`.** A switch over the kind that names every
+  enumerator and has no `default` is warned of by `-Wswitch` and does not
+  build with `-Werror`: the two are to be added. Nothing public was removed:
+  by the declaration delta since 0.21.0 (`tools/api_delta.py v0.21.0`),
+  twelve declarations are new -- the two enumerators, the two commands'
+  functions and eight private ones -- and of the two that changed one is a
+  private method and the other `PairKey::operator==`, whose header did not
+  change.
+
+### Changed
+
+- **A Controlling lite agent with several pairs in a component no longer
+  reports `Completed` at `Start()` (a behaviour change).** It selected and
+  concluded at once, before its updated candidate list had left the
+  application. It now stays `Running`, `state()` too, with no wake-up, until
+  the application reports the exchange (`updated_candidates_completed()` or
+  `updated_candidates_failed()`); a session with one pair for every component
+  concludes at `Start()` as before. An application that took `Completed` at
+  `Start()` for the end of the exchange now reports it. A restart drops a
+  pending exchange, and the session before a restart stays in service until
+  the report.
+
 ### Fixed
 
 - **ICE both-lite selection and single-pair check now run before

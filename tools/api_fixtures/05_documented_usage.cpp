@@ -278,16 +278,28 @@ void stun_readme_command(const byoio::core::TransportAddress& server_address) {
     keep(&command);
 }
 
-// The ICE README gives the Controlled side of a both-lite session the
-// Controlling peer's updated candidate list, without the namespace's name.
-void ice_readme_updated_list(byoio::ice::IceAgent<>& bob,
+// The ICE README gives both sides of a both-lite session their commands,
+// without the namespace's name: the Controlling side its report on the
+// updated candidate exchange, the Controlled side the Controlling peer's
+// updated candidate list.
+void ice_readme_updated_list(byoio::ice::IceAgent<>& alice, byoio::ice::IceAgent<>& bob,
                              const byoio::ice::Candidate& selected_of_the_peer) {
     using byoio::ice::peer_updated_candidates;
+    using byoio::ice::updated_candidates_completed;
+    using byoio::ice::updated_candidates_failed;
     // clang-format off
     // doc: include/byoio/ice/README.md block 1
-    // The Controlled side, both agents lite, several pairs in a component:
-    // Start() left it Running. The Controlling peer's updated candidate list
-    // has arrived on the signaling channel; here it names one candidate.
+    // Both agents lite, several pairs in a component.
+    // The Controlling side: Start() reported a Nominated event for each
+    // component. Those are its updated candidate list, for the application to
+    // send; the agent stays Running until it hears how the exchange went. Once
+    // the peer has taken the list -- or, if the exchange failed instead:
+    alice.handle_write(updated_candidates_completed());
+    alice.handle_write(updated_candidates_failed());
+    // A Completed event follows the first; the second ends the session with
+    // Failed. One of the two is sent.
+    // The Controlled side, which Start() left Running, completes on the list:
+    // here it names one candidate.
     bob.handle_write(peer_updated_candidates({selected_of_the_peer}));
     // A Nominated event names the mirrored pair for each component, then
     // Completed.

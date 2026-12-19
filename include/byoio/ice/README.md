@@ -199,23 +199,41 @@ pair is kept through the cap (both at `Start()` and in
 on the same pair and a cap of one pair does not turn a multiple-pair session
 into a single-pair one. The
 Controlling side selects at `Start()`: its `Nominated` events name its
-selected candidates, which is the list, and it reports `Completed` there,
-before the list has gone out -- delivering it is the application's to do,
-over the signaling channel that carried the candidates. The Controlled
+selected candidates, which is the list. Delivering it is the application's
+to do, over the signaling channel that carried the candidates, and the
+session is not complete until that exchange is: the Controlling side stays
+`Running`, with no event and no wake-up, until the application reports how
+the exchange went. With `updated_candidates_completed()` -- the peer took
+the list -- a `Completed` event follows; with
+`updated_candidates_failed()` the session ends with `Failed`, and a restart
+is what begins another. The agent keeps no timer on the exchange: a timeout
+on the signaling is the application's own. The Controlled
 side selects nothing at `Start()` and stays `Running`, with no event and no
 wake-up, until the list arrives in `peer_updated_candidates()`: the remote
 candidates are replaced by it, the pairs are formed again, each component
 selects the mirror of the Controlling side's pair, and ICE completes. A
 component the list leaves without a pair ends the session with `Failed`.
-The command is refused, and nothing changes, outside such a session:
+The list is refused, and nothing changes, outside such a session:
 before `Start()`, on a Controlling agent, on an agent that is not
 both-lite, after ICE has concluded (a second list is that), and once an
-incoming check has nominated a pair, which no lite agent sends.
+incoming check has nominated a pair, which no lite agent sends. A report on
+the exchange is refused while none is pending: before `Start()`, on a
+Controlled agent, on an agent that is not both-lite, and after ICE has
+concluded. A session with one pair for every component never had an
+exchange to report.
 
 ```cpp
-// The Controlled side, both agents lite, several pairs in a component:
-// Start() left it Running. The Controlling peer's updated candidate list
-// has arrived on the signaling channel; here it names one candidate.
+// Both agents lite, several pairs in a component.
+// The Controlling side: Start() reported a Nominated event for each
+// component. Those are its updated candidate list, for the application to
+// send; the agent stays Running until it hears how the exchange went. Once
+// the peer has taken the list -- or, if the exchange failed instead:
+alice.handle_write(updated_candidates_completed());
+alice.handle_write(updated_candidates_failed());
+// A Completed event follows the first; the second ends the session with
+// Failed. One of the two is sent.
+// The Controlled side, which Start() left Running, completes on the list:
+// here it names one candidate.
 bob.handle_write(peer_updated_candidates({selected_of_the_peer}));
 // A Nominated event names the mirrored pair for each component, then
 // Completed.

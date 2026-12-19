@@ -255,7 +255,7 @@ the sans-IO design principle this library follows). The namespaces mirror the de
 | 7064 | STUN URI | `stun:`/`stuns:` parsing (default ports 3478/5349, IPv4/bracketed IPv6) + sans-IO `StunDiscovery`/`DnsResolver` |
 | 5769 | STUN Test Vectors | conformance (RFC 5769 vectors decoded + verified byte-exact) |
 | 6062 | TURN TCP allocations | parsed by the codec; client/server flow not implemented |
-| 8445 | Interactive Connectivity Establishment (ICE) | core algorithms + orchestration + gathering (M6-M11):<br/>• candidate model/priority/foundation, pairing/pruning<br/>• `Checklist` frozen/triggered-check scheduling<br/>• connectivity checks (client+server), role conflict, peer-reflexive learning<br/>• regular nomination (§8.1.1, the only nomination procedure RFC 8445 defines), concluding ICE<br/>• ICE-lite (§2.5/§6.2/§7.3.2, and §8.2's updated candidate list when both agents are lite and a component has several pairs: `peer_updated_candidates()`), ICE restart (§9)<br/>• `CandidateGatherer` (host/srflx/relay, §5.1.1)<br/>Not yet: multi-stream sessions (one `IceAgent` per checklist today). "Aggressive nomination" is deliberately *not* a gap: RFC 8445 §8.1.1 deprecates it as legacy RFC 5245 behavior ("there is no longer a need" for it) and forbids nominating more than one pair per component outside an ICE restart |
+| 8445 | Interactive Connectivity Establishment (ICE) | core algorithms + orchestration + gathering (M6-M11):<br/>• candidate model/priority/foundation, pairing/pruning<br/>• `Checklist` frozen/triggered-check scheduling<br/>• connectivity checks (client+server), role conflict, peer-reflexive learning<br/>• regular nomination (§8.1.1, the only nomination procedure RFC 8445 defines), concluding ICE<br/>• ICE-lite (§2.5/§6.2/§7.3.2, and §8.2's updated candidate list when both agents are lite and a component has several pairs: `peer_updated_candidates()` on the Controlled side, and on the Controlling side `updated_candidates_completed()` or `updated_candidates_failed()` once its application has reported the exchange), ICE restart (§9)<br/>• `CandidateGatherer` (host/srflx/relay, §5.1.1)<br/>Not yet: multi-stream sessions (one `IceAgent` per checklist today). "Aggressive nomination" is deliberately *not* a gap: RFC 8445 §8.1.1 deprecates it as legacy RFC 5245 behavior ("there is no longer a need" for it) and forbids nominating more than one pair per component outside an ICE restart |
 | 6724 | Default Address Selection for IPv6 | cited by RFC 8445 §8.2 for a lite agent with several pairs for a component: `IceAgent` selects by the longest matching prefix (its Rule 8 of §5 and Rule 9 of §6, the prefix counted over the whole address), then by the pair priority, then by the two addresses sorted -- the part an agent with neither a policy table nor a routing table can apply |
 | 8838 | Trickle ICE | `IceAgent` supports post-`Start()` incremental candidate addition + pairing/pruning and local/remote end-of-candidates signaling (M9b), opt-in via `IceAgentConfig::trickle`; `CandidateGatherer` is a natural trickle producer |
 | 8839 | SDP Offer/Answer for ICE | `parse_candidate_attribute()`/`format_candidate_attribute()` for the `a=candidate:...` line grammar (§5.1, M9a), with opt-in mDNS `.local` name support (mDNS candidates draft, M11c); no SDP document parsing |
@@ -690,8 +690,9 @@ with no sockets under a fake clock:
     compression, malformed input rejection
   - ICE-lite: Controlled role (peer_is_lite opts into the §6.2 both-lite Controlling side), host-only candidate restriction, no generated checks (§2.5), §7.3.2 nomination acceptance, convergence
     against a full peer; both-lite with several pairs: the selection by the longest shared
-    prefix from both ends, and the Controlled side completing on the Controlling side's
-    updated candidate list (§8.2)
+    prefix from both ends, the Controlled side completing on the Controlling side's
+    updated candidate list (§8.2), and the Controlling side on its application's report
+    of that exchange
   - Consent freshness: healthy periodic checks vs. `ConsentLost` once the peer goes
     silent past the timeout
   - ICE restart: state reset under fresh credentials followed by a second convergence,
@@ -999,7 +1000,10 @@ is the committed, curated list of RFCs this project cares about.
   priority, then by the two addresses sorted, so that both agents read
   the rule the same; the Controlled side waits for the Controlling
   side's updated candidate list, `peer_updated_candidates()`, which the
-  application relays over its signaling, and completes on it.
+  application relays over its signaling, and completes on it; the
+  Controlling side concludes only once its application reports how that
+  exchange went (`updated_candidates_completed()` or
+  `updated_candidates_failed()`).
 
 Next: any further transport.
 Each gap stays in [`docs/conformance.md`](docs/conformance.md) until it is

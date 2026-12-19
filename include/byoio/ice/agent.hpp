@@ -92,14 +92,17 @@ struct IceAgentConfig {
     // RFC 8445 §6.2 (both-lite): the application's assertion that the peer
     // is also a lite implementation, to be set on BOTH peers. With lite +
     // peer_is_lite, each side selects from the candidate exchange at
-    // Start() and concludes with no STUN exchanged: both roles when every
-    // component has one pair, the Controlling side always, by the rule
-    // RFC 8445 §8.2 points at (see lite_pair_outranks()). The pairs are
-    // counted and the one selected before max_candidate_pairs is applied,
-    // and the checklist keeps the selected pair. A Controlled side
-    // with several pairs in a component waits for the Controlling side's
-    // updated candidate list, peer_updated_candidates(), which the
-    // application relays. An explicitly configured role is preserved.
+    // Start() with no STUN exchanged, by the rule RFC 8445 §8.2 points at
+    // (see lite_pair_outranks()). The pairs are counted and the one selected
+    // before max_candidate_pairs is applied, and the checklist keeps the
+    // selected pair. With one pair for every component both roles conclude
+    // at Start(). With several pairs in a component the Controlling side
+    // selects at Start() and concludes when its application reports how the
+    // updated candidate exchange went (RFC 8445 §8.2; see
+    // updated_candidates_completed()), while a Controlled side waits for the
+    // Controlling side's updated candidate list, peer_updated_candidates(),
+    // which the application relays. An explicitly configured role is
+    // preserved.
     // `lite` alone always means Controlled — the standard
     // lite-server-versus-full-peer setup (the v0.6.0 reading, where lite +
     // role=Controlling implied both-lite, broke that default: the default
@@ -147,7 +150,9 @@ struct IceAgentConfig {
 // the session under fresh credentials; see restart_ice(). When both agents
 // are lite and a component has several pairs, the Controlled side selects on
 // the Controlling side's updated candidate list (RFC 8445 §8.2); see
-// peer_updated_candidates().
+// peer_updated_candidates(). The Controlling side concludes on the
+// application's report of that exchange; see updated_candidates_completed()
+// and updated_candidates_failed().
 struct IceAgentCmd {
     enum class Kind {
         AddLocalCandidate,
@@ -157,6 +162,8 @@ struct IceAgentCmd {
         RemoteCandidatesDone,
         Restart,
         PeerUpdatedCandidates,
+        UpdatedCandidatesCompleted,
+        UpdatedCandidatesFailed,
     } kind;
     Candidate candidate{};
     IceCredentials new_local{};           // Restart only
@@ -218,6 +225,30 @@ struct IceAgentCmd {
     return cmd;
 }
 
+// RFC 8445 §8.2, both agents lite and several pairs in a component, the
+// Controlling side: its Nominated events at Start() are its updated
+// candidate list, which the application sends over its signaling. The agent
+// stays Running until the application reports how that exchange went, since
+// "ICE processing is complete after and only after the updated candidate
+// exchange is complete." updated_candidates_completed(): the peer took the
+// list, and a Completed event follows. updated_candidates_failed(): the
+// exchange failed, and the session ends with a Failed event. The agent
+// keeps no timer on the exchange; a timeout on the signaling is the
+// application's own, and its expiry is reported with the second command.
+//
+// Refused, and nothing changed, while no exchange is pending: before
+// Start(), on a Controlled agent (it concludes on the list), on an agent
+// that is not both-lite or that has trickle set, and after ICE has concluded
+// (a second report is that). A selection that left a component without a
+// pair ends the session at Start(), and an empty checklist is none to
+// select from: neither leaves an exchange pending.
+[[nodiscard]] inline IceAgentCmd updated_candidates_completed() {
+    return {IceAgentCmd::Kind::UpdatedCandidatesCompleted, {}};
+}
+[[nodiscard]] inline IceAgentCmd updated_candidates_failed() {
+    return {IceAgentCmd::Kind::UpdatedCandidatesFailed, {}};
+}
+
 // An inbound datagram, tagged with which local candidate/socket received it
 // -- unlike byoio::stun::RawDatagram (one fixed peer), an ICE agent listens
 // on several local candidates at once and needs to know which one a check
@@ -240,9 +271,15 @@ struct IceOutboundDatagram {
 struct IceAgentEvent {
     // Nominated: the selected pair for `component` is now known (may still
     // be superseded if this side later processes a role conflict, but in
-    // practice this is the final answer for the common case).
-    // Completed: every configured component has a Nominated pair.
-    // Failed: the checklist ran out of pairs before completing.
+    // practice this is the final answer for the common case). On the
+    // Controlling side of a both-lite session with several pairs in a
+    // component, those Start() reports are its updated candidate list (RFC
+    // 8445 §8.2), for the application to send.
+    // Completed: every configured component has a Nominated pair; on that
+    // Controlling side, once the application has reported the exchange
+    // complete (see updated_candidates_completed()).
+    // Failed: the checklist ran out of pairs before completing, or the
+    // application reported the updated candidate exchange failed.
     // ConsentLost: RFC 7675 §5.1 -- no valid consent response for
     // `component`'s nominated pair within `consent_timeout`, or a 403 that
     // revokes it; reported at the deadline itself, whichever callback the
@@ -370,6 +407,10 @@ public:
                 return restart(std::move(cmd.new_local), std::move(cmd.new_remote));
             case IceAgentCmd::Kind::PeerUpdatedCandidates:
                 return peer_updated_candidates(std::move(cmd.candidates));
+            case IceAgentCmd::Kind::UpdatedCandidatesCompleted:
+                return updated_candidates_completed();
+            case IceAgentCmd::Kind::UpdatedCandidatesFailed:
+                return updated_candidates_failed();
         }
         return {};
     }
@@ -469,11 +510,13 @@ public:
                 // RFC 8445 §2.5: a lite agent generates no connectivity
                 // checks at all (the pre-litigation triggered dispatch was
                 // the full-agent algorithm wearing a lite badge). A lite
-                // Controlling agent concluded at Start (§6.2); a lite
-                // Controlled agent concludes per §7.3.2 on an accepted
-                // USE-CANDIDATE, or per §8.2 on the Controlling peer's
-                // updated candidate list. Inbound checks are still answered
-                // -- a response is not a generated check.
+                // Controlling agent concludes at Start (§6.2) when every
+                // component has one pair, and otherwise when its
+                // application reports the updated candidate exchange (§8.2);
+                // a lite Controlled agent concludes per §7.3.2 on an
+                // accepted USE-CANDIDATE, or per §8.2 on the Controlling
+                // peer's updated candidate list. Inbound checks are still
+                // answered -- a response is not a generated check.
                 if (!cfg_.lite) {
                     auto idx = checklist_.next_check();
                     if (idx) begin_check(*idx, /*use_candidate=*/false);
@@ -584,7 +627,14 @@ public:
         return {};
     }
 
-    [[nodiscard]] ChecklistState state() const { return checklist_.state(cfg_.components); }
+    // Running while the Controlling side of a both-lite session waits for
+    // its application's report on the updated candidate exchange (RFC 8445
+    // §8.2), whatever its checklist holds: every pair is selected there, and
+    // the session is not complete until the exchange is.
+    [[nodiscard]] ChecklistState state() const {
+        return awaiting_updated_exchange_ ? ChecklistState::Running
+                                          : checklist_.state(cfg_.components);
+    }
     [[nodiscard]] IceRole role() const noexcept { return role_; }
     [[nodiscard]] const Checklist& checklist() const noexcept { return checklist_; }
     [[nodiscard]] std::size_t local_candidate_count() const noexcept {
@@ -729,6 +779,14 @@ private:
     // exchange; see peer_updated_candidates().
     result<void, Error> peer_updated_candidates(std::vector<Candidate> updated);
 
+    // The Controlling side's half, ended by its application: what the two
+    // reports on the exchange share before either applies.
+    [[nodiscard]] std::optional<Error> exchange_report_refused() const;
+
+    // See updated_candidates_completed() and updated_candidates_failed().
+    result<void, Error> updated_candidates_completed();
+    result<void, Error> updated_candidates_failed();
+
     // ---- Consent freshness (RFC 7675) ----
 
     // Whether the consent timers can be run with. Start asks it of an agent
@@ -864,6 +922,12 @@ private:
         false;  // terminal Failed: stops consent (concluded_ also covers Completed)
     bool paced_ = false;
     bool concluded_ = false;
+    // The Controlling side of a both-lite session has selected a pair for
+    // every component and several were to choose from in one: RFC 8445 §8.2
+    // has it update the peer, and the session is complete only once that
+    // exchange is, which its application reports. Until then state() is
+    // Running and nothing concludes; no timer is kept.
+    bool awaiting_updated_exchange_ = false;
     bool local_done_ = false;   // RFC 8838 §13: no more local candidates will ever be added
     bool remote_done_ = false;  // RFC 8838 §14: peer signaled no more remote candidates
     TimePoint next_pace_{};
