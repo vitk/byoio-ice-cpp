@@ -180,7 +180,7 @@ struct TurnClientEvent {
     // named, the family an ordinary Allocate is for -- or answer 508 (§7.4);
     // a success without one of them is a server that did not honour the
     // request. The allocation stands, on the address `relayed` names, and the
-    // application decides: one that cannot use it deletes it (start_delete()).
+    // application decides: one that cannot use it sends the Delete command.
     // A success that lacks XOR-RELAYED-ADDRESS or XOR-MAPPED-ADDRESS, or
     // whose LIFETIME is missing or zero, is not applied at all (§7.2): the
     // Allocate fails, an Error names what is missing and the client is Idle.

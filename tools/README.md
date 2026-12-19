@@ -320,7 +320,7 @@ error.
 | `02_default_template_arguments.cpp` | The seven class templates written as `X<>`, and the converting constructor of `result`, whose unnamed template parameter is left out. |
 | `03_config_aggregates.cpp` | The nine configuration types, value-initialized, with each of their 69 fields set on one and each set in an initializer -- alone, or, in a command, beside the field that says what the command is. That field has no default on purpose, and `rejected/` holds that a command without it does not compile. |
 | `04_consumer_models.cpp` | A type of the consumer's own for each of the nine concepts and for the one requires-clause (a provider that is not const, and a type that is both a generator and a provider); a provider of the consumer's own given to every class template that takes one; and two credential policies, one written on each hook, given to both servers. |
-| `05_documented_usage.cpp` | Every C++ code block of the tree's Markdown, eleven, copied line for line between a `doc:` line and `end doc`, and the adapter loops the README describes. |
+| `05_documented_usage.cpp` | Every C++ code block of the tree's Markdown, twelve, copied line for line between a `doc:` line and `end doc`, and the adapter loops the README describes. |
 | `rejected/` | Fourteen writings the headers refuse, each saying in its first line what the compiler will print. |
 
 | Command | Role |

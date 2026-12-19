@@ -64,7 +64,8 @@ people reading the history -- not a compatibility promise.
   not IPv4, the family an ordinary Allocate is for (RFC 8656 §7.2), while an
   allocation a `reservation_token` asked for is not judged. The
   allocation stands on the address `relayed` names: an application that
-  cannot use it deletes it (`start_delete()`), and whether it can handle the
+  cannot use it deletes it, with a `TurnClientCmd` of kind `Delete` through
+  `handle_write()`, and whether it can handle the
   address families of `relayed` and `srflx` is its own to judge, as RFC 8656
   §7.3 asks. The parity of an allocation made with a `reservation_token` is
   not judged: the port a token reserved is the one above an even one, odd by
@@ -89,6 +90,13 @@ people reading the history -- not a compatibility promise.
   without XOR-MAPPED-ADDRESS, and its scenarios P2 and P5 passed on that;
   the peer carries the attribute now, and its old answer is a scenario of
   its own, P13, which expects the client to refuse it.
+- **The documentation names the public command that deletes a TURN
+  allocation.** The TURN guide (`include/byoio/turn/README.md`), the comment
+  of the `Allocated` event, the conformance matrix and the 0.22.0 entry above
+  sent a reader to the private `start_delete()`. Each names a `TurnClientCmd`
+  of kind `Delete` through `handle_write()` now, and the guide shows the
+  command in a code block that the consumer fixtures compile
+  (`tools/api_fixtures/05_documented_usage.cpp`).
 
 ### Changed (breaking while 0.x)
 

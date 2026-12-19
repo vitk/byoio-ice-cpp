@@ -231,11 +231,21 @@ the R bit was and the success brought no token; `other_address_family`, when
 the relayed address is in another family than the one requested, or than
 IPv4 when none was -- the family an ordinary Allocate is for -- and no
 `reservation_token` was presented: the address a token reserved is its own.
-The allocation
-stands, on the address it was given: an application that cannot use it
-deletes it (`start_delete()`), and whether it can handle the families of
-`relayed` and `srflx` is its own to judge, as §7.3 asks of the client. The
-parity of an allocation made with a `reservation_token` is not judged: the
+The allocation stands, on the address it was given, and whether the application
+can handle the families of `relayed` and `srflx` is its own to judge, as §7.3
+asks of the client. One that cannot use it deletes it (§8.1) with the command
+every other request goes by, a `TurnClientCmd` of kind `Delete` through
+`handle_write()`:
+
+```cpp
+byoio::turn::TurnClientCmd cmd{};
+cmd.kind = byoio::turn::TurnClientCmd::Kind::Delete;
+auto result = client.handle_write(cmd);  // a Refresh with LIFETIME zero goes out
+```
+
+The client leaves `allocated()` as the request goes out, and reports
+`AllocationClosed` when the server's success is in, an `Error` when it is not.
+The parity of an allocation made with a `reservation_token` is not judged: the
 port a token reserved is the one above an even one, odd by design.
 
 A success that lacks what §7.2 has it carry is not applied. An Allocate

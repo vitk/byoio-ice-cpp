@@ -310,4 +310,21 @@ void ice_readme_updated_list(byoio::ice::IceAgent<>& alice, byoio::ice::IceAgent
     // clang-format on
 }
 
+// The TURN README shows the command that deletes an allocation: the public
+// dispatch, a TurnClientCmd of kind Delete through handle_write(). The client
+// is the reader's, an allocated one; the block leaves it to the reader, as it
+// does the address and the credentials.
+void turn_readme_delete(const byoio::core::TransportAddress& server_addr,
+                        const byoio::turn::TurnClient<>::Credentials& creds) {
+    byoio::turn::TurnClient<> client{server_addr, creds};
+    // clang-format off
+    // doc: include/byoio/turn/README.md block 1
+    byoio::turn::TurnClientCmd cmd{};
+    cmd.kind = byoio::turn::TurnClientCmd::Kind::Delete;
+    auto result = client.handle_write(cmd);  // a Refresh with LIFETIME zero goes out
+    // end doc
+    // clang-format on
+    keep(&result);
+}
+
 }  // namespace byoio_fixtures::documented_usage
