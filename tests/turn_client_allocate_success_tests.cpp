@@ -266,14 +266,14 @@ TEST_SUITE("TurnClient sans-IO: what a success must carry (RFC 8656 §7.2, §8.3
 
     // The Refresh that was pending when a Delete started is answered with
     // LIFETIME zero. The Delete reports the end: its own reply closes the
-    // allocation, and a failed one leaves it allocated for no longer than the
-    // server said. The zero is said, as an Error, and no renewal is.
+    // allocation, and a failed one closes it too, after the Error that says
+    // it failed. The zero is said, as an Error, and no renewal is.
     TEST_CASE(
         "An ordinary Refresh answered with LIFETIME zero while a Delete is in flight leaves the "
         "Delete alone") {
         bool deleted = true;
         SUBCASE("the Delete's success closes the allocation") {}
-        SUBCASE("a failed Delete: the allocation ends on the next tick") {
+        SUBCASE("a failed Delete: the allocation closes after its Error") {
             deleted = false;
         }
         TurnClientTestAccess::set_now(TimePoint{});
@@ -307,18 +307,32 @@ TEST_SUITE("TurnClient sans-IO: what a success must carry (RFC 8656 §7.2, §8.3
             CHECK(!ev.error.message.has_value());
             CHECK(h.tc.closed());
         } else {
-            // Still in flight: its failure is reported and the client is
-            // allocated again. What the server said stands: the allocation
-            // ends with the next tick, and not with the grant.
+            // Still in flight: its failure is reported, and what the server
+            // said stands. The allocation is closed after the Error, with no
+            // tick in between: nothing is returned to, nothing is armed, and
+            // no Send is taken.
             h.deliver(sign(make_error(deleting, kMethodRefresh, 400, "Bad Request")));
+            // The Error first, and after it the one event that ends the
+            // allocation.
+            const auto failed = h.poll_event();
+            REQUIRE(failed.has_value());
+            CHECK(failed->kind == TurnClientEvent::Kind::Error);
+            CHECK(failed->error.category == ErrorCategory::Transaction);
+            CHECK(failed->error.code == 400);
+            CHECK(failed->error.message == std::optional<std::string>{"Bad Request"});
             const auto ev = one_event(h);
-            CHECK(ev.kind == TurnClientEvent::Kind::Error);
-            CHECK(ev.error.code == 400);
-            CHECK(h.tc.allocated());
-            CHECK(wake_in(h) == Seconds{0});
-            h.advance(Seconds{0});
-            CHECK(one_event(h).kind == TurnClientEvent::Kind::AllocationClosed);
+            CHECK(ev.kind == TurnClientEvent::Kind::AllocationClosed);
+            CHECK(ev.error.category == ErrorCategory::Transaction);
+            CHECK(ev.error.code == 0);
+            CHECK(ev.error.message ==
+                  std::optional<std::string>{"allocation gone: a Refresh was granted no lifetime"});
             CHECK(h.tc.closed());
+            CHECK(!h.tc.poll_timeout().has_value());
+            CHECK(!h.tc.poll_write().has_value());
+            const auto peer = TransportAddress::ipv4({203, 0, 113, 9}, 4000);
+            CHECK(!h.tc.handle_write(
+                           make_cmd(TurnClientCmd::Kind::SendTo, peer, 0, Bytes{std::byte{1}}))
+                       .has_value());
         }
     }
 

@@ -63,6 +63,11 @@ struct Harness {
     explicit Harness(RetxPolicy rp = kDefaultRetxPolicy) : tc(server, creds, rp) {
         tc.set_now(test_now);
     }
+    // A client on a reliable transport, where a response that fails its
+    // integrity check ends the transaction at once.
+    explicit Harness(ReliableTransport transport) : tc(server, creds, transport) {
+        tc.set_now(test_now);
+    }
 
     void send(TurnClientCmd cmd) { (void)tc.handle_write(std::move(cmd)); }
 

@@ -185,7 +185,7 @@ struct TurnClientEvent {
     // whose LIFETIME is missing or zero, is not applied at all (§7.2): the
     // Allocate fails, an Error names what is missing and the client is Idle.
     // The same of a Refresh success without LIFETIME (§8.3): the refresh fails, the allocation
-    // keeps its deadline; one with LIFETIME zero closes it at once, with no renewal reported.
+    // keeps its deadline; one with LIFETIME zero closes it, after a Delete in flight if any.
     bool odd_port = false;              // EVEN-PORT was in the request; the relayed port is odd
     bool no_reservation_token = false;  // the R bit was in it; the success brought no token
     // No RESERVATION-TOKEN was in the request, and `relayed` is in another
@@ -392,7 +392,11 @@ public:
         };
         for (auto& [id, pen] : pending_) consider(pen.retx.next_deadline());
         consider(alloc_refresh_at_);
-        consider(alloc_expiry_at_);
+        // An allocation the server said was over is not expired by the clock
+        // (see fire_timers): its deadline wakes nothing. Reported once it had
+        // passed, the documented loop would be driven at a past instant, over
+        // and over, until the Delete in flight was answered.
+        if (!allocation_gone_) consider(alloc_expiry_at_);
         for (const auto& [peer, p] : permissions_) {
             consider(p.refresh_at);
             consider(p.expiry_at);
@@ -532,6 +536,19 @@ private:
     Credentials creds_;
     byoio::stun::RetxPolicy retx_;
     bool reliable_ = false;
+    // Set when an ordinary Refresh is granted no lifetime while a Delete is
+    // in flight: the server has said the allocation is over, and the Delete
+    // reports the end by its own outcome. Until it does the client stays
+    // Deleting: no Send is taken, no tick expires the allocation or wakes
+    // for its deadline, and no grant to another Refresh brings it back. A
+    // Delete that then succeeds, or is answered 437, closes the allocation
+    // as ever; one that fails or gives up closes it after its Error
+    // (terminal_recover(), close_gone()). Nothing leaves Deleting for a
+    // live state while it is set: only terminal_recover() could, to
+    // Allocated, and it refuses to.
+    bool allocation_gone_ = false;
+    static constexpr const char* kAllocationGoneNoLifetime =
+        "allocation gone: a Refresh was granted no lifetime";
     std::map<TxnId, Pending> pending_;
     std::map<TransportAddress, Permission> permissions_;
     std::map<std::uint16_t, Channel> channels_;
@@ -788,7 +805,18 @@ private:
     // expires). Recovery is keyed to the failing transaction, not global
     // state: an unrelated sibling's failure must not undo an in-flight
     // Delete whose later success would then read as an ordinary refresh.
-    void terminal_recover(std::uint16_t method, std::optional<std::uint32_t> lifetime);
+    //
+    // Returns true when there is no allocation to return to: the server had
+    // said it was gone (allocation_gone_), and it is the Delete that failed.
+    // The caller then reports the Delete's outcome and calls close_gone().
+    // Nothing is cleared here, so that a caller still reading its pending
+    // entry may.
+    [[nodiscard]] bool terminal_recover(std::uint16_t method,
+                                        std::optional<std::uint32_t> lifetime);
+
+    // Closes an allocation the server said was gone, once its Delete has
+    // reported its outcome: one AllocationClosed that says why, nothing left.
+    void close_gone();
 
     // Worst-case elapsed time from a request's first transmission to
     // give-up under the configured policy -- the budget a retry must fit

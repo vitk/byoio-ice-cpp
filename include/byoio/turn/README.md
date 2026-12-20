@@ -259,9 +259,14 @@ refresh the same way, and the allocation keeps the deadline it had (§8.3).
 One with LIFETIME zero is no renewal: the allocation closes on the response,
 with an `AllocationClosed` whose `error` says that a Refresh was granted no
 lifetime. While a `Delete` is in flight an `Error` says it instead, and the
-`Delete`'s own outcome reports the end; should that `Delete` fail, the
-allocation still ends on the next timer tick. The `Delete`'s own success
-needs no LIFETIME, and closes the allocation whatever LIFETIME it carries.
+`Delete`'s own outcome reports the end, whatever comes meanwhile: no timer
+tick ends the allocation or wakes for its deadline, a grant to another
+pending Refresh is not applied and is said as an `Error`, and no `Send` is
+taken. A `Delete` that succeeds, or is answered 437, closes the allocation;
+one that fails or gives up closes it after the `Error` that says so, with an
+`AllocationClosed` whose `error` says that a Refresh was granted no
+lifetime. The `Delete`'s own success needs no LIFETIME, and closes the
+allocation whatever LIFETIME it carries.
 The response is the server's own, it having passed the integrity check, so
 nothing is waited for: the application asks again. The server may hold the
 allocation the client cannot use until its lifetime runs out, and an Allocate

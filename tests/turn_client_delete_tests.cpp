@@ -1,6 +1,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,139 @@ Bytes refresh_success(TxnId txn, std::optional<std::uint32_t> lifetime) {
     m.txn_id = txn;
     if (lifetime) m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{*lifetime}}});
     return unwrap(byoio::turn::encode(m));
+}
+
+using Seconds = std::chrono::seconds;
+
+// The one event queued; the case fails if there is none, or if there is more
+// than one.
+TurnClientEvent one_event(Harness& h) {
+    const auto ev = h.poll_event();
+    REQUIRE(ev.has_value());
+    CHECK(!h.poll_event().has_value());
+    return *ev;
+}
+
+// The next event queued; the case fails if there is none.
+TurnClientEvent next_event(Harness& h) {
+    const auto ev = h.poll_event();
+    REQUIRE(ev.has_value());
+    return *ev;
+}
+
+// A request of the client as it went out: its transaction id.
+TxnId sent(Harness& h, TurnClientCmd::Kind kind) {
+    h.send(make_cmd(kind));
+    return turn_txn_of(to_span(h.drain_one().bytes));
+}
+
+// A Send indication is refused, and nothing is left to send.
+bool send_refused(Harness& h) {
+    const auto peer = TransportAddress::ipv4({203, 0, 113, 9}, 4000);
+    const bool refused =
+        !h.tc.handle_write(make_cmd(TurnClientCmd::Kind::SendTo, peer, 0, Bytes{std::byte{1}}))
+             .has_value();
+    return refused && !h.tc.poll_write().has_value();
+}
+
+// The allocation is waiting on its Delete: neither closed nor allocated, no
+// address to send to, and a Send refused.
+void check_still_deleting(Harness& h) {
+    CHECK(!h.tc.closed());
+    CHECK(!h.tc.allocated());
+    CHECK(!h.tc.relayed_address().has_value());
+    CHECK(send_refused(h));
+}
+
+// An ordinary Refresh granted no lifetime while a Delete is in flight: the
+// server's word that the allocation is over, said as one Error, with no
+// renewal. The allocation is still waiting on its Delete.
+void zero_said(Harness& h, TxnId refresh) {
+    h.deliver(sign(refresh_success(refresh, 0)));
+    const auto said = one_event(h);
+    CHECK(said.kind == TurnClientEvent::Kind::Error);
+    CHECK(said.error.category == ErrorCategory::Transaction);
+    CHECK(said.error.code == 0);
+    CHECK(said.error.message == std::optional<std::string>{"Refresh success with LIFETIME zero"});
+    check_still_deleting(h);
+}
+
+// A client granted `lifetime` seconds, an ordinary Refresh and a Delete sent
+// in flight, and the Refresh answered with LIFETIME zero. The Delete's
+// transaction id.
+TxnId gone_with_delete_in_flight(Harness& h, std::uint32_t lifetime) {
+    allocate_ok(h, lifetime);
+    const auto refresh = sent(h, TurnClientCmd::Kind::Refresh);
+    const auto deleting = sent(h, TurnClientCmd::Kind::Delete);
+    zero_said(h, refresh);
+    return deleting;
+}
+
+// The event that ends an allocation the server said was over.
+void check_gone_closed_event(const TurnClientEvent& ev) {
+    CHECK(ev.kind == TurnClientEvent::Kind::AllocationClosed);
+    CHECK(ev.error.category == ErrorCategory::Transaction);
+    CHECK(ev.error.code == 0);
+    CHECK(ev.error.message ==
+          std::optional<std::string>{"allocation gone: a Refresh was granted no lifetime"});
+}
+
+// The Delete failed with the allocation gone: one AllocationClosed says why,
+// the client is closed with nothing armed or left to send, nothing more is
+// taken, and a tick says nothing.
+void check_closed_gone(Harness& h) {
+    check_gone_closed_event(one_event(h));
+    CHECK(h.tc.closed());
+    CHECK(!h.tc.poll_timeout().has_value());
+    CHECK(send_refused(h));
+    h.advance(Seconds{1});
+    CHECK(!h.tc.poll_event().has_value());
+    CHECK(!h.tc.poll_write().has_value());
+    CHECK(!h.tc.poll_timeout().has_value());
+    CHECK(h.tc.closed());
+}
+
+// An input at `at`: the clock is set first, as the README's contract asks of
+// every input, and the datagram is delivered.
+void deliver_at(Harness& h, TimePoint at, Bytes bytes) {
+    TurnClientTestAccess::set_now(at);
+    h.tc.set_now(at);
+    h.deliver(std::move(bytes));
+}
+
+// What one run of the loop the README documents made of the client.
+struct LoopRun {
+    std::vector<TurnClientEvent> events;
+    int drives = 0;     // timer fires driven
+    bool spun = false;  // asked to be driven again at an instant just driven
+};
+
+// The loop the README documents, until the client's clock reaches `until`:
+// each wake-up poll_timeout() names is waited for and driven at its own
+// instant, what the client queued is sent, and its events are collected.
+// Nothing is driven that the client did not ask for. A client that goes on
+// naming an instant it was just driven at is a loop that would never end:
+// reported as spun, and stopped.
+LoopRun run_documented_loop(Harness& h, TimePoint until) {
+    LoopRun run;
+    std::optional<TimePoint> driven_at;
+    for (;;) {
+        const auto wake = h.tc.poll_timeout();
+        if (!wake || *wake > until) return run;
+        if (wake == driven_at) {
+            run.spun = true;
+            return run;
+        }
+        TurnClientTestAccess::set_now(*wake);
+        (void)h.tc.handle_timeout(*wake);  // on timer fire: advances the clock itself
+        ++run.drives;
+        driven_at = wake;
+        while (h.tc.poll_write()) {  // drain poll_write() -> sendto()
+        }
+        while (const auto ev = h.tc.poll_event()) {  // drain poll_read() and poll_event()
+            run.events.push_back(*ev);
+        }
+    }
 }
 
 }  // namespace
@@ -1019,5 +1153,248 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         const auto r = h.tc.handle_write(make_cmd(TurnClientCmd::Kind::Delete));
         REQUIRE(!r.has_value());
         CHECK(!h.tc.poll_write().has_value());
+    }
+
+    // An ordinary Refresh answered with LIFETIME zero while a Delete is in
+    // flight says the allocation is over, and the Delete reports the end by
+    // its own outcome, whichever order a timer and the reply come in. Closed
+    // by the tick at the deadline -- which cancelled the Delete, whose later
+    // success, 400 or 437 then had no event to report -- the application was
+    // told the allocation closed, and never whether its Delete was answered.
+    // The grant here is 20 s, so the deadline falls with the Delete in
+    // flight; and nothing retransmits, a request having one deadline 30 s
+    // after it was sent, so the allocation's deadline would be the first
+    // wake-up the client named, were it still one.
+    TEST_CASE(
+        "A Refresh granted no lifetime while a Delete is in flight: no tick ends the allocation "
+        "before the Delete's reply") {
+        std::uint16_t code = 0;
+        SUBCASE("the Delete's success closes the allocation") {}
+        SUBCASE("its 437 closes the allocation") {
+            code = 437;
+        }
+        SUBCASE("its 400 closes it after the Error") {
+            code = 400;
+        }
+        TurnClientTestAccess::set_now(TimePoint{});
+        RetxPolicy rp{};
+        rp.rto = Seconds{1};
+        rp.max_retrans = 0;
+        rp.final_wait_multiplier = 30.0;
+        Harness h{rp};
+        const auto deleting = gone_with_delete_in_flight(h, 20);
+        // The one wake-up is the Delete's own, 30 s after it was sent, and
+        // not the allocation's deadline at 20 s.
+        CHECK(h.tc.poll_timeout() == std::optional<TimePoint>{TimePoint{} + Seconds{30}});
+        // A tick a second, through the deadline: nothing is said or sent, the
+        // allocation is neither closed nor allocated, and every wake-up is
+        // still ahead.
+        for (int second = 1; second <= 21; ++second) {
+            h.advance(Seconds{1});
+            INFO("at second " << second);
+            CHECK(!h.tc.poll_event().has_value());
+            CHECK(!h.tc.poll_write().has_value());
+            check_still_deleting(h);
+            const auto wake = h.tc.poll_timeout();
+            REQUIRE(wake.has_value());
+            CHECK(*wake > TurnClientTestAccess::get_now());
+        }
+        // The Delete's reply at 21 s: the clock is set first, as the README's
+        // contract asks of every input.
+        deliver_at(
+            h, TimePoint{} + Seconds{21},
+            sign(code == 0 ? refresh_success(deleting, 0)
+                           : make_error(deleting, kMethodRefresh, code,
+                                        code == 437 ? "Allocation Mismatch" : "Bad Request")));
+        if (code == 400) {
+            const auto failed = next_event(h);
+            CHECK(failed.kind == TurnClientEvent::Kind::Error);
+            CHECK(failed.error.code == 400);
+            check_closed_gone(h);
+            return;
+        }
+        const auto ev = one_event(h);
+        CHECK(ev.kind == TurnClientEvent::Kind::AllocationClosed);
+        CHECK(ev.error.code == code);
+        if (code == 437) {
+            CHECK(ev.error.message ==
+                  std::optional<std::string>{"allocation gone (delete complete)"});
+        } else {
+            CHECK(ev.error.category == ErrorCategory::Ok);
+        }
+        CHECK(h.tc.closed());
+        CHECK(!h.tc.poll_timeout().has_value());
+        CHECK(send_refused(h));
+    }
+
+    // The loop the README documents, on an allocation the server said was
+    // over while a Delete was in flight: each wake-up the client names is
+    // driven at its own instant. The grant's deadline passes meanwhile; it
+    // is no wake-up, and nothing is closed or sent before the Delete's own
+    // outcome -- its reply, or its giving up.
+    TEST_CASE(
+        "The documented loop on an allocation a Refresh was granted no lifetime for with a Delete "
+        "in flight") {
+        bool answered = true;
+        SUBCASE("the Delete is answered once the deadline has passed") {}
+        SUBCASE("the Delete is never answered and gives up") {
+            answered = false;
+        }
+        TurnClientTestAccess::set_now(TimePoint{});
+        RetxPolicy rp{};
+        rp.rto = Seconds{1};
+        rp.max_retrans = 0;
+        rp.final_wait_multiplier = 30.0;
+        Harness h{rp};
+        const auto deleting = gone_with_delete_in_flight(h, 20);
+        // Nothing asks to be driven before the Delete's deadline, at 30 s:
+        // in particular not the allocation's own, at 20 s.
+        const auto run = run_documented_loop(h, TimePoint{} + Seconds{21});
+        CHECK(run.drives == 0);
+        CHECK(run.events.empty());
+        CHECK(!run.spun);
+        check_still_deleting(h);
+        if (answered) {
+            deliver_at(h, TimePoint{} + Seconds{21}, sign(refresh_success(deleting, 0)));
+            const auto ev = one_event(h);
+            CHECK(ev.kind == TurnClientEvent::Kind::AllocationClosed);
+            CHECK(ev.error.category == ErrorCategory::Ok);
+            CHECK(h.tc.closed());
+        } else {
+            const auto rest = run_documented_loop(h, TimePoint{} + Seconds{36});
+            // Driven once, at the Delete's deadline, and there it gave up.
+            CHECK(rest.drives == 1);
+            CHECK(!rest.spun);
+            REQUIRE(rest.events.size() == 2);
+            CHECK(rest.events[0].kind == TurnClientEvent::Kind::Error);
+            CHECK(rest.events[0].error.category == ErrorCategory::Transaction);
+            CHECK(rest.events[0].error.code == 0);
+            CHECK(rest.events[0].error.message == std::optional<std::string>{"request timeout"});
+            check_gone_closed_event(rest.events[1]);
+            CHECK(h.tc.closed());
+        }
+        CHECK(!h.tc.poll_timeout().has_value());
+        CHECK(send_refused(h));
+    }
+
+    // Two ordinary Refreshes pending when a Delete starts, and the first
+    // answered with LIFETIME zero: the server has said the allocation is
+    // over, and a grant to the second does not bring it back, whether it
+    // comes before the Delete's reply or after its failure. Applied, it
+    // reported AllocationRefreshed and left the allocation alive for the
+    // grant, past the Delete's own failure.
+    TEST_CASE(
+        "A grant to another Refresh does not revive an allocation a Refresh was granted no "
+        "lifetime for") {
+        bool before = true;
+        SUBCASE("the grant comes before the Delete's reply") {}
+        SUBCASE("the grant comes after the Delete failed") {
+            before = false;
+        }
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        allocate_ok(h, 600);
+        const auto first = sent(h, TurnClientCmd::Kind::Refresh);
+        const auto second = sent(h, TurnClientCmd::Kind::Refresh);
+        const auto deleting = sent(h, TurnClientCmd::Kind::Delete);
+        zero_said(h, first);
+        if (before) {
+            h.deliver(sign(refresh_success(second, 600)));
+            const auto ev = one_event(h);
+            CHECK(ev.kind == TurnClientEvent::Kind::Error);
+            CHECK(ev.error.category == ErrorCategory::Transaction);
+            CHECK(ev.error.code == 0);
+            CHECK(ev.error.message ==
+                  std::optional<std::string>{
+                      "Refresh success not applied: the allocation was granted no lifetime"});
+            check_still_deleting(h);
+        }
+        h.deliver(sign(make_error(deleting, kMethodRefresh, 400, "Bad Request")));
+        const auto failed = next_event(h);
+        CHECK(failed.kind == TurnClientEvent::Kind::Error);
+        CHECK(failed.error.code == 400);
+        check_closed_gone(h);
+        if (!before) {
+            // The grant is for no transaction of the client's now.
+            h.deliver(sign(refresh_success(second, 600)));
+            CHECK(!h.tc.poll_event().has_value());
+        }
+        CHECK(h.tc.closed());
+        CHECK(!h.tc.poll_timeout().has_value());
+        CHECK(send_refused(h));
+    }
+
+    // The Delete's own failure, with the allocation gone: reported, and the
+    // allocation closed after the Error that says so -- by every path a
+    // Delete can fail by. Each returned the client to Allocated, where a
+    // Send was taken and a later grant revived the allocation.
+    TEST_CASE("A Delete that fails with the allocation gone closes it after its Error") {
+        enum class How { Alternate, Challenge, Timeout, Integrity };
+        How how = How::Alternate;
+        SUBCASE("answered 300 and naming an alternate server") {}
+        SUBCASE("answered by a 401 for the realm it was signed with") {
+            how = How::Challenge;
+        }
+        SUBCASE("giving up unanswered") {
+            how = How::Timeout;
+        }
+        SUBCASE("answered failing the integrity check on a reliable transport") {
+            how = How::Integrity;
+        }
+        ErrorCategory category = ErrorCategory::Transaction;
+        std::uint16_t code = 0;
+        const char* message = "request timeout";
+        const auto alternate = TransportAddress::ipv4({198, 51, 100, 2}, 3478);
+        switch (how) {
+            case How::Alternate:
+                code = 300;
+                message = "Try Alternate";
+                break;
+            case How::Challenge:
+                category = ErrorCategory::Auth;
+                code = 401;
+                message = "invalid or repeated authentication challenge";
+                break;
+            case How::Timeout:
+                break;
+            case How::Integrity:
+                category = ErrorCategory::Auth;
+                message = "response integrity violated";
+                break;
+        }
+        TurnClientTestAccess::set_now(TimePoint{});
+        RetxPolicy rp{};
+        rp.max_total_time = Seconds{10};
+        Harness h = how == How::Integrity ? Harness{ReliableTransport{Seconds{1}}} : Harness{rp};
+        const auto deleting = gone_with_delete_in_flight(h, 600);
+        switch (how) {
+            case How::Alternate:
+                h.deliver(sign(make_alternate(kMethodRefresh, deleting, alternate)));
+                break;
+            case How::Challenge:
+                // Challenges may be unsigned (RFC 8489 §9.2.4), and this one
+                // repeats the realm and the nonce the Delete was signed with.
+                h.deliver(make_error(deleting, kMethodRefresh, 401, "Unauthenticated",
+                                     "example.org", "nonce123"));
+                break;
+            case How::Timeout:
+                h.advance(Seconds{11});
+                break;
+            case How::Integrity:
+                // A signed request's success, unsigned.
+                h.deliver(refresh_success(deleting, 0));
+                break;
+        }
+        const auto failed = next_event(h);
+        CHECK(failed.kind == TurnClientEvent::Kind::Error);
+        CHECK(failed.error.category == category);
+        CHECK(failed.error.code == code);
+        CHECK(failed.error.message == std::optional<std::string>{message});
+        // The retransmissions of a request that gave up are not left unsent.
+        h.drain_outbound();
+        check_closed_gone(h);
+        if (how == How::Alternate) {
+            CHECK(h.tc.alternate_server() == std::optional<TransportAddress>{alternate});
+        }
     }
 }

@@ -49,7 +49,10 @@ inline void TurnClient<CP>::arm_allocation_timers() {
 template <class CP>
 inline void TurnClient<CP>::fire_timers(TimePoint now) {
     // Expire first: a late timer drive must not refresh resources already gone.
-    if (alloc_expiry_at_ && now >= *alloc_expiry_at_) {
+    // Not an allocation the server said was over while a Delete is in flight
+    // (allocation_gone_): the Delete reports the end by its own outcome, and a
+    // tick here cancelled it before its reply, which then had no event.
+    if (alloc_expiry_at_ && !allocation_gone_ && now >= *alloc_expiry_at_) {
         state_ = State::Closed;
         cancel_all();
         emit(TurnClientEvent{
@@ -150,7 +153,7 @@ inline void TurnClient<CP>::maintenance_not_started(Error error, std::uint16_t m
 }
 
 template <class CP>
-inline void TurnClient<CP>::terminal_recover(std::uint16_t method,
+inline bool TurnClient<CP>::terminal_recover(std::uint16_t method,
                                              std::optional<std::uint32_t> lifetime) {
     if (method == kMethodAllocate && state_ == State::Allocating) {
         state_ = State::Idle;
@@ -163,8 +166,29 @@ inline void TurnClient<CP>::terminal_recover(std::uint16_t method,
     // in-flight Delete, whose later success then read as an ordinary
     // refresh (allocated=1, no AllocationClosed).
     if (method == kMethodRefresh && lifetime == 0 && state_ == State::Deleting) {
+        // Unless the server has said the allocation is over: there is none
+        // to return to. The caller reports the Delete's failure, then closes
+        // the allocation (close_gone()).
+        if (allocation_gone_) return true;
         state_ = State::Allocated;
     }
+    return false;
+}
+
+// Called once the Delete's own failure is reported, so that its Error is read
+// before the end of the allocation is.
+template <class CP>
+inline void TurnClient<CP>::close_gone() {
+    state_ = State::Closed;
+    cancel_all();
+    emit(TurnClientEvent{TurnClientEvent::Kind::AllocationClosed,
+                         {},
+                         {},
+                         0,
+                         {},
+                         0,
+                         {},
+                         Error{ErrorCategory::Transaction, 0, kAllocationGoneNoLifetime}});
 }
 
 template <class CP>
@@ -203,7 +227,7 @@ inline void TurnClient<CP>::drop_given_up() {
             const auto lifetime = it->second.lifetime;
             const auto peer = it->second.peer;
             const auto channel = it->second.channel;
-            terminal_recover(method, lifetime);
+            const bool closes = terminal_recover(method, lifetime);
             // The one-shot maintenance timers (alloc_refresh_at_ and the
             // per-resource refresh_at) were consumed when the request
             // started, and only a success re-arms them. Without this, a
@@ -250,6 +274,13 @@ inline void TurnClient<CP>::drop_given_up() {
                                      ? Error{ErrorCategory::Auth, 0, "response integrity violated"}
                                      : Error{ErrorCategory::Transaction, 0, "request timeout"}});
             it = pending_.erase(it);
+            // A Delete that gave up after the server said the allocation was
+            // over closes it, its Error reported. close_gone() clears the map
+            // this loop walks, so there is nothing to go on to.
+            if (closes) {
+                close_gone();
+                return;
+            }
         } else {
             ++it;
         }

@@ -78,7 +78,9 @@ inline result<void, Error> TurnClient<CP>::handle_response(Pending& p, const Tur
             const auto method = p.method;
             const auto lifetime = p.lifetime;
             pending_.erase(msg.txn_id);
-            terminal_recover(method, lifetime);
+            // A Delete that failed after the server said the allocation was
+            // over closes it, the Error above having been reported.
+            if (terminal_recover(method, lifetime)) close_gone();
         }
         return {};
     }
@@ -182,7 +184,9 @@ inline result<void, Error> TurnClient<CP>::handle_allocate_success(Pending& p,
         // The server may hold an allocation the client cannot use until its
         // lifetime runs out; one asked for again from the same transport
         // address is answered 437 (§7.2), and the client sends no Delete.
-        terminal_recover(kMethodAllocate, p.lifetime);
+        // Never a close: an Allocate is not the Delete whose failure
+        // terminal_recover() reports one for.
+        (void)terminal_recover(kMethodAllocate, p.lifetime);
         emit(TurnClientEvent{
             TurnClientEvent::Kind::Error,
             {},
@@ -276,13 +280,15 @@ inline result<void, Error> TurnClient<CP>::handle_refresh_success(Pending& p,
     // nothing is armed. Reported as a renewal of no seconds, the client
     // stayed allocated until the next timer tick, and took a Send meanwhile.
     // With no Delete in flight the allocation closes on the response, as on
-    // a 437; with one in flight its own outcome reports the end (see above),
-    // and the zero is said and left to stand, so that a failed Delete does
-    // not leave the allocation alive past what the server said.
+    // a 437. With one in flight the Delete reports the end by its own
+    // outcome (allocation_gone_): no tick ends the allocation first, which
+    // left the Delete's later reply with no event to report; a failure or a
+    // timeout closes it after the Error that says so, where a return to
+    // Allocated took a Send and a later grant revived it; a success or a
+    // 437 closes it as ever.
     if (*lifetime == 0) {
-        alloc_.lifetime = 0;
-        alloc_expiry_at_ = TurnClient::now();
         if (state_ == State::Deleting) {
+            allocation_gone_ = true;
             emit(TurnClientEvent{
                 TurnClientEvent::Kind::Error,
                 {},
@@ -303,8 +309,23 @@ inline result<void, Error> TurnClient<CP>::handle_refresh_success(Pending& p,
                              {},
                              0,
                              {},
-                             Error{ErrorCategory::Transaction, 0,
-                                   "allocation gone: a Refresh was granted no lifetime"}});
+                             Error{ErrorCategory::Transaction, 0, kAllocationGoneNoLifetime}});
+        return {};
+    }
+    // The server has said this allocation is over (allocation_gone_), and
+    // the Delete in flight has not reported its outcome: a grant to another
+    // Refresh does not bring the allocation back. It is not applied, and said.
+    if (allocation_gone_) {
+        emit(TurnClientEvent{
+            TurnClientEvent::Kind::Error,
+            {},
+            {},
+            0,
+            {},
+            0,
+            {},
+            Error{ErrorCategory::Transaction, 0,
+                  "Refresh success not applied: the allocation was granted no lifetime"}});
         return {};
     }
     alloc_.lifetime = *lifetime;
@@ -412,8 +433,10 @@ inline result<void, Error> TurnClient<CP>::handle_error(Pending& p, const TurnMe
             // Terminal errors must not wedge the state machine: a failed
             // Allocate returns to Idle (same as the auth-challenge
             // failure path) so it can be retried, and a failed delete
-            // leaves the still-live allocation usable.
-            terminal_recover(p.method, p.lifetime);
+            // leaves the still-live allocation usable. A Delete that
+            // failed after the server said the allocation was over
+            // closes it instead, once this Error is reported.
+            const bool closes = terminal_recover(p.method, p.lifetime);
             // Pick the event kind from the request method: CreatePermission
             // failures surface as PermissionError; others as generic Error.
             auto ek = (p.method == kMethodCreatePermission) ? TurnClientEvent::Kind::PermissionError
@@ -427,6 +450,7 @@ inline result<void, Error> TurnClient<CP>::handle_error(Pending& p, const TurnMe
                 p.channel,
                 {},
                 Error{ErrorCategory::Transaction, code, reason.value_or("TURN error")}});
+            if (closes) close_gone();
             return {};
         }
     }
@@ -541,7 +565,7 @@ inline void TurnClient<CP>::fail_reissue(Pending& p, Error error) {
     const auto lifetime = p.lifetime;
     const auto peer = p.peer;
     const auto channel = p.channel;
-    terminal_recover(method, lifetime);
+    const bool closes = terminal_recover(method, lifetime);
     emit(TurnClientEvent{method == kMethodCreatePermission ? TurnClientEvent::Kind::PermissionError
                                                            : TurnClientEvent::Kind::Error,
                          {},
@@ -551,6 +575,7 @@ inline void TurnClient<CP>::fail_reissue(Pending& p, Error error) {
                          channel,
                          {},
                          std::move(error)});
+    if (closes) close_gone();
 }
 
 template <class CP>
@@ -583,7 +608,7 @@ inline result<void, Error> TurnClient<CP>::handle_300(Pending& p, const TurnMess
             }
         }
     }
-    terminal_recover(p.method, p.lifetime);
+    const bool closes = terminal_recover(p.method, p.lifetime);
     pending_.erase(msg.txn_id);
     emit(TurnClientEvent{TurnClientEvent::Kind::Error,
                          {},
@@ -593,6 +618,7 @@ inline result<void, Error> TurnClient<CP>::handle_300(Pending& p, const TurnMess
                          0,
                          {},
                          Error{ErrorCategory::Transaction, 300, "Try Alternate"}});
+    if (closes) close_gone();
     return {};
 }
 

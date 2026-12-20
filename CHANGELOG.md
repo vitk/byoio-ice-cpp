@@ -56,8 +56,12 @@ people reading the history -- not a compatibility promise.
   renewal is reported now and the allocation closes on the response, with an
   `AllocationClosed` whose `error` says why. An ordinary refresh that was
   pending when a `Delete` started is another matter: an `Error` says what
-  came, the `Delete` is left to report the end by its own outcome, and should
-  it fail, the allocation ends on the next timer tick all the same.
+  came, and the `Delete` reports the end by its own outcome. Its success or a
+  437 closes the allocation; a failure or a timeout closes it after the
+  `Error` that says so. Until that outcome nothing else ends the allocation
+  or brings it back: a timer tick neither closes it nor wakes for its
+  deadline, a grant to another pending refresh is not applied (an `Error`
+  says so), and no `Send` is taken.
 - **No relay socket of the interoperability server, or of `turn_echo`, is
   kept on a port that a listening socket or another relay holds.** RFC 8656
   §7.2: the server "allocates any available relayed transport address". Both
