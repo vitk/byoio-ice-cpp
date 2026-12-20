@@ -184,8 +184,8 @@ struct TurnClientEvent {
     // A success that lacks XOR-RELAYED-ADDRESS or XOR-MAPPED-ADDRESS, or
     // whose LIFETIME is missing or zero, is not applied at all (§7.2): the
     // Allocate fails, an Error names what is missing and the client is Idle.
-    // The same of a Refresh success without LIFETIME (§8.3): the refresh
-    // fails and the allocation keeps the deadline it had.
+    // The same of a Refresh success without LIFETIME (§8.3): the refresh fails, the allocation
+    // keeps its deadline; one with LIFETIME zero closes it at once, with no renewal reported.
     bool odd_port = false;              // EVEN-PORT was in the request; the relayed port is odd
     bool no_reservation_token = false;  // the R bit was in it; the success brought no token
     // No RESERVATION-TOKEN was in the request, and `relayed` is in another

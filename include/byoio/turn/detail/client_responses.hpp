@@ -269,6 +269,44 @@ inline result<void, Error> TurnClient<CP>::handle_refresh_success(Pending& p,
                              Error{ErrorCategory::Parse, 0, "Refresh success without LIFETIME"}});
         return {};
     }
+    // RFC 8656 §8.2 has the success carry "the current value of the
+    // time-to-expiry timer", and §8.3 has the client update its copy "with a
+    // non-zero lifetime". A zero, on a Refresh that is not a Delete's, is the
+    // server's word that the allocation is over: no renewal is reported and
+    // nothing is armed. Reported as a renewal of no seconds, the client
+    // stayed allocated until the next timer tick, and took a Send meanwhile.
+    // With no Delete in flight the allocation closes on the response, as on
+    // a 437; with one in flight its own outcome reports the end (see above),
+    // and the zero is said and left to stand, so that a failed Delete does
+    // not leave the allocation alive past what the server said.
+    if (*lifetime == 0) {
+        alloc_.lifetime = 0;
+        alloc_expiry_at_ = TurnClient::now();
+        if (state_ == State::Deleting) {
+            emit(TurnClientEvent{
+                TurnClientEvent::Kind::Error,
+                {},
+                {},
+                0,
+                {},
+                0,
+                {},
+                Error{ErrorCategory::Transaction, 0, "Refresh success with LIFETIME zero"}});
+            return {};
+        }
+        state_ = State::Closed;
+        cancel_all();
+        emit(TurnClientEvent{TurnClientEvent::Kind::AllocationClosed,
+                             {},
+                             {},
+                             0,
+                             {},
+                             0,
+                             {},
+                             Error{ErrorCategory::Transaction, 0,
+                                   "allocation gone: a Refresh was granted no lifetime"}});
+        return {};
+    }
     alloc_.lifetime = *lifetime;
     // Expiry bookkeeping is always truthful -- the grant extends
     // the allocation regardless of maintenance policy (skipping it

@@ -4,10 +4,13 @@
 // them the Allocate fails, no allocation is reported or kept, the client is
 // Idle again and an Error names what is missing. A Refresh success without
 // LIFETIME fails the refresh, and the allocation keeps the deadline it had;
-// the Delete's own success needs none. The relayed address is judged against
-// the family the request asked for, which is IPv4 when it named none; one a
+// one with LIFETIME zero reports no renewal and closes the allocation at
+// once, a Delete in flight being left to report the end itself; the Delete's
+// own success needs no LIFETIME. The relayed address is judged against the
+// family the request asked for, which is IPv4 when it named none; one a
 // RESERVATION-TOKEN asked for is not judged.
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -205,6 +208,115 @@ TEST_SUITE("TurnClient sans-IO: what a success must carry (RFC 8656 §7.2, §8.3
             CHECK(h.tc.relayed_address() == std::optional<TransportAddress>{kRelayed});
             CHECK(wake_in(h) == Seconds{60});
             h.advance(Seconds{60});
+            CHECK(one_event(h).kind == TurnClientEvent::Kind::AllocationClosed);
+            CHECK(h.tc.closed());
+        }
+    }
+
+    // RFC 8656 §8.2 has a Refresh success carry "the current value of the
+    // time-to-expiry timer". A zero is the server's word that the allocation
+    // is over: no renewal is reported, and the allocation closes on the
+    // response. Reported as a renewal of no seconds, it closed on the next
+    // timer tick, and the client was allocated() until then. The event says
+    // why it closed.
+    TEST_CASE(
+        "A Refresh success with LIFETIME zero reports no renewal and closes the allocation at "
+        "once") {
+        int which = 0;
+        SUBCASE("the refresh a timer fired at second 540") {}
+        SUBCASE("a Refresh command with no lifetime") {
+            which = 1;
+        }
+        SUBCASE("a Refresh command for 300 seconds") {
+            which = 2;
+        }
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const auto txn = challenged(h, make_cmd(TurnClientCmd::Kind::Allocate));
+        h.deliver(sign(make_alloc_success(txn, kRelayed, kSrflx, 600)));
+        CHECK(one_event(h).kind == TurnClientEvent::Kind::Allocated);
+
+        TxnId request{};
+        if (which == 0) {
+            // A 600 s grant is refreshed 60 s before it ends.
+            h.advance(Seconds{540});
+            request = turn_txn_of(to_span(one_request(h)));
+        } else {
+            h.send(make_cmd(TurnClientCmd::Kind::Refresh, {}, 0, {},
+                            which == 2 ? std::optional<std::uint32_t>{300} : std::nullopt));
+            request = turn_txn_of(to_span(one_request(h)));
+        }
+        h.deliver(sign(success(request, kMethodRefresh, {}, {}, 0)));
+        // One event, and it says why. Nothing is armed or left to send, and
+        // nothing more is taken.
+        const auto ev = one_event(h);
+        CHECK(ev.kind == TurnClientEvent::Kind::AllocationClosed);
+        CHECK(ev.error.category == ErrorCategory::Transaction);
+        CHECK(ev.error.code == 0);
+        CHECK(ev.error.message ==
+              std::optional<std::string>{"allocation gone: a Refresh was granted no lifetime"});
+        CHECK(h.tc.closed());
+        CHECK(!h.tc.poll_timeout().has_value());
+        CHECK(!h.tc.poll_write().has_value());
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 9}, 4000);
+        CHECK(
+            !h.tc.handle_write(make_cmd(TurnClientCmd::Kind::SendTo, peer, 0, Bytes{std::byte{1}}))
+                 .has_value());
+    }
+
+    // The Refresh that was pending when a Delete started is answered with
+    // LIFETIME zero. The Delete reports the end: its own reply closes the
+    // allocation, and a failed one leaves it allocated for no longer than the
+    // server said. The zero is said, as an Error, and no renewal is.
+    TEST_CASE(
+        "An ordinary Refresh answered with LIFETIME zero while a Delete is in flight leaves the "
+        "Delete alone") {
+        bool deleted = true;
+        SUBCASE("the Delete's success closes the allocation") {}
+        SUBCASE("a failed Delete: the allocation ends on the next tick") {
+            deleted = false;
+        }
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const auto txn = challenged(h, make_cmd(TurnClientCmd::Kind::Allocate));
+        h.deliver(sign(make_alloc_success(txn, kRelayed, kSrflx, 600)));
+        CHECK(one_event(h).kind == TurnClientEvent::Kind::Allocated);
+
+        h.send(make_cmd(TurnClientCmd::Kind::Refresh));
+        const auto refresh = turn_txn_of(to_span(one_request(h)));
+        h.send(make_cmd(TurnClientCmd::Kind::Delete));
+        const auto deleting = turn_txn_of(to_span(one_request(h)));
+        h.deliver(sign(success(refresh, kMethodRefresh, {}, {}, 0)));
+        // Said as one Error: no renewal, and the client neither closed nor
+        // allocated, the Delete being in flight.
+        const auto said = one_event(h);
+        CHECK(said.kind == TurnClientEvent::Kind::Error);
+        CHECK(said.error.category == ErrorCategory::Transaction);
+        CHECK(said.error.code == 0);
+        CHECK(said.error.message ==
+              std::optional<std::string>{"Refresh success with LIFETIME zero"});
+        CHECK(!h.tc.closed());
+        CHECK(!h.tc.allocated());
+        if (deleted) {
+            // Still in flight: its own reply is what closes, and says nothing
+            // of a grant, as the Delete's success does.
+            h.deliver(sign(success(deleting, kMethodRefresh, {}, {}, 0)));
+            const auto ev = one_event(h);
+            CHECK(ev.kind == TurnClientEvent::Kind::AllocationClosed);
+            CHECK(ev.error.category == ErrorCategory::Ok);
+            CHECK(!ev.error.message.has_value());
+            CHECK(h.tc.closed());
+        } else {
+            // Still in flight: its failure is reported and the client is
+            // allocated again. What the server said stands: the allocation
+            // ends with the next tick, and not with the grant.
+            h.deliver(sign(make_error(deleting, kMethodRefresh, 400, "Bad Request")));
+            const auto ev = one_event(h);
+            CHECK(ev.kind == TurnClientEvent::Kind::Error);
+            CHECK(ev.error.code == 400);
+            CHECK(h.tc.allocated());
+            CHECK(wake_in(h) == Seconds{0});
+            h.advance(Seconds{0});
             CHECK(one_event(h).kind == TurnClientEvent::Kind::AllocationClosed);
             CHECK(h.tc.closed());
         }

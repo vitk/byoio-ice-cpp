@@ -255,12 +255,17 @@ success without XOR-RELAYED-ADDRESS or XOR-MAPPED-ADDRESS, or whose LIFETIME
 is missing or zero, fails the Allocate: no `Allocated` is reported, nothing is
 kept, the client is Idle again, and an `Error` (category `Parse`) names the
 attribute that is missing. A Refresh success without LIFETIME fails the
-refresh the same way, and the allocation keeps the deadline it had (§8.3);
-the Delete's own success needs no LIFETIME. The response is the server's own,
-it having passed the integrity check, so nothing is waited for: the
-application asks again. The server may hold the allocation the client cannot
-use until its lifetime runs out, and an Allocate from the same transport
-address is answered 437 until then.
+refresh the same way, and the allocation keeps the deadline it had (§8.3).
+One with LIFETIME zero is no renewal: the allocation closes on the response,
+with an `AllocationClosed` whose `error` says that a Refresh was granted no
+lifetime. While a `Delete` is in flight an `Error` says it instead, and the
+`Delete`'s own outcome reports the end; should that `Delete` fail, the
+allocation still ends on the next timer tick. The `Delete`'s own success
+needs no LIFETIME, and closes the allocation whatever LIFETIME it carries.
+The response is the server's own, it having passed the integrity check, so
+nothing is waited for: the application asks again. The server may hold the
+allocation the client cannot use until its lifetime runs out, and an Allocate
+from the same transport address is answered 437 until then.
 
 A response the server must sign or fingerprint but has no room for (a
 challenge whose realm puts it within a few bytes of the message limit) is

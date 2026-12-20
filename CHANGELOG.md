@@ -46,6 +46,18 @@ people reading the history -- not a compatibility promise.
   maintenance suspended, as a failed `Delete` does -- an automatic refresh no
   longer follows it, until the application sends a `Refresh` command. A
   `Refresh` command with any other lifetime, or none, refreshes as before.
+- **A Refresh success with LIFETIME zero is no renewal: the allocation
+  closes at once (RFC 8656 §8.2, §8.3).** RFC 8656 §8.2 has the success
+  carry "the current value of the time-to-expiry timer", and §8.3 has the
+  client update its copy "with a non-zero lifetime". A zero answering an
+  ordinary refresh, the automatic one near the end of a grant included, was
+  reported as `AllocationRefreshed` with a lifetime of zero, and the client
+  stayed allocated until the next timer tick, taking a Send meanwhile. No
+  renewal is reported now and the allocation closes on the response, with an
+  `AllocationClosed` whose `error` says why. An ordinary refresh that was
+  pending when a `Delete` started is another matter: an `Error` says what
+  came, the `Delete` is left to report the end by its own outcome, and should
+  it fail, the allocation ends on the next timer tick all the same.
 
 ## [0.23.0] — 2026-12-20
 
