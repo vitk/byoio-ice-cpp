@@ -62,6 +62,20 @@ people reading the history -- not a compatibility promise.
   or brings it back: a timer tick neither closes it nor wakes for its
   deadline, a grant to another pending refresh is not applied (an `Error`
   says so), and no `Send` is taken.
+- **An unsigned 400 response to a long-term request is discarded, and the
+  transaction ends in a timeout (RFC 8489 §9.2.5; a behaviour change).** RFC
+  8489 §9.2.5: "If the response is an error response with an error code of
+  400 (Bad Request) and does not contain either the MESSAGE-INTEGRITY or
+  MESSAGE-INTEGRITY-SHA256 attribute, then the response MUST be discarded,
+  as if it were never received." The STUN client and the TURN client, which
+  use long-term credentials, took such a response as one that had failed its
+  integrity check: the retransmissions went on, and the transaction then
+  reported that the integrity protection was violated instead of a timeout
+  -- on a reliable TURN transport too, where only the immediate failure had
+  been excepted. It is discarded now, the request signed or not, so a first
+  Allocate answered so ends in a timeout as well, where it was reported as
+  an error. ICE's connectivity checks use short-term credentials, and RFC
+  8489 §9.1.4 has no such clause: nothing changes for them.
 - **No relay socket of the interoperability server, or of `turn_echo`, is
   kept on a port that a listening socket or another relay holds.** RFC 8656
   §7.2: the server "allocates any available relayed transport address". Both

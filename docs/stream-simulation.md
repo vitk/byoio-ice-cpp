@@ -82,8 +82,9 @@ client using `handle_event({TurnClientSignal::Kind::ConnectionFailed})`. This
 fails every pending transaction, clears allocation/permission/channel timers and
 queued output, and closes the client. It emits an Error even when no request is
 pending. `Cancel` remains a silent application cancellation. Reliable response
-integrity failures end the affected transaction immediately (unsigned 400
-responses remain discard-only as required by RFC 8489 §9.2.5).
+integrity failures end the affected transaction immediately. An unsigned 400
+response is not one of them: RFC 8489 §9.2.5 has it discarded, and the
+transaction ends in a timeout when nothing else answers it.
 
 For TLS, link `byoio::transport::tls` (available with `BYOIO_CRYPTO=openssl`) and
 include `byoio/transport/tls_stream.hpp` (OpenSSL 3 or newer with the bundled crypto backend). Supply an `SSL_CTX` with server

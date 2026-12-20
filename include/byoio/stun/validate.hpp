@@ -15,6 +15,7 @@
 // here too.
 #pragma once
 
+#include <optional>
 #include <string_view>
 
 #include "byoio/core/bytes.hpp"
@@ -51,8 +52,9 @@ struct ResponseCheck {
     // response must verify with the same key.
     bool signed_request = false;
     // Long-term credentials in play: accept either integrity attribute
-    // (§9.2.5), and never trust an unsigned Success (before the 401 dance
-    // completes there is no key to verify one with).
+    // (§9.2.5), never trust an unsigned Success (before the 401 dance
+    // completes there is no key to verify one with), and discard an unsigned
+    // 400 whatever the request was.
     bool long_term = false;
     // Our request named a password algorithm (RFC 8489 §9.2.4): the response
     // is then signed with MESSAGE-INTEGRITY-SHA256, and one signed with
@@ -63,6 +65,18 @@ struct ResponseCheck {
 namespace detail {
 inline bool raw_has_attr(ByteSpan msg, std::uint16_t type) {
     return byoio::stun::detail::find_attr_value_offset(msg, type).has_value();
+}
+
+// The ERROR-CODE of a raw message: its class of three bits, then its number
+// (RFC 8489 §14.8). None when there is no such attribute or fewer than four
+// bytes of one.
+inline std::optional<std::uint16_t> raw_error_code(ByteSpan msg) {
+    auto off = find_attr_value_offset(msg, kAttrErrorCode);
+    if (!off) return std::nullopt;
+    const std::size_t at = off.value();
+    if (at + 4 > msg.size()) return std::nullopt;
+    const auto* p = byoio::core::as_u8(msg.data()) + at;
+    return static_cast<std::uint16_t>((p[2] & 0x07u) * 100u + p[3]);
 }
 
 // Whether a raw message's NONCE value is a nonce cookie announcing password
@@ -116,6 +130,24 @@ template <class CP>
     if (check.require_fingerprint) {
         auto fp = verify_fingerprint(raw, crypto);
         if (!fp || !fp.value()) return ResponseVerdict::Discard;
+    }
+    // RFC 8489 §9.2.5: "If the response is an error response with an error
+    // code of 400 (Bad Request) and does not contain either the
+    // MESSAGE-INTEGRITY or MESSAGE-INTEGRITY-SHA256 attribute, then the
+    // response MUST be discarded, as if it were never received." The
+    // section's note has the 400 "will never reach the application,
+    // resulting in a timeout". The clause stands in the section before its
+    // integrity check, and is not about whether the request was signed: so
+    // it is judged here before that check, for a signed request and an
+    // unsigned one alike. Taken as a response that failed its integrity
+    // check instead, every long-term client latched a violated integrity
+    // for it and reported that at give-up, on a reliable transport too,
+    // where only the immediate failure had been excepted.
+    if (check.long_term && check.response_cls == MsgClass::Error &&
+        detail::raw_error_code(raw) == std::optional<std::uint16_t>{400} &&
+        !detail::raw_has_attr(raw, kAttrMessageIntegrity) &&
+        !detail::raw_has_attr(raw, kAttrMessageIntegritySha256)) {
+        return ResponseVerdict::Discard;
     }
     if (check.signed_request) {
         // RFC 8489 §9.2.4: 401/438 challenges may be unsigned.

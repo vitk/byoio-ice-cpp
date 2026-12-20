@@ -414,6 +414,44 @@ TEST_SUITE("CheckClientTransaction (RFC 8445 §7.2)") {
         CHECK(ev->error.message.value_or("").find("integrity") != std::string::npos);
     }
 
+    // RFC 8489 §9.1.4, the short-term rule a check's response goes by, has no
+    // clause for an unsigned 400: a response with neither integrity attribute
+    // is discarded, and a transaction whose every response is reports the
+    // violation. The discard of an unsigned 400 that §9.2.5 has for long-term
+    // credentials does not reach here. This one carries a correct FINGERPRINT,
+    // so it comes to the integrity check, which is what it fails.
+    TEST_CASE(
+        "an unsigned 400 is no exception under short-term credentials: the violation is reported") {
+        const RetxPolicy fast{.rto = std::chrono::milliseconds(10),
+                              .max_retrans = 1,
+                              .backoff_factor = 1.0,
+                              .final_wait_multiplier = 1.0};
+        Harness h{Txn(fast)};
+        CheckTxnTestAccess::set_now(TimePoint{});
+        h.tx.set_now(TimePoint{});
+        h.send(make_cmd());
+        auto out = h.drain_one();
+        const auto txn = stun_txn_of(to_span(out.bytes));
+        StunMessage m;
+        m.method = kMethodBinding;
+        m.cls = MsgClass::Error;
+        m.txn_id = txn;
+        m.attrs.push_back(Attr{kAttrErrorCode, ErrorCode{400, "Bad Request"}});
+        auto unsigned_400 = unwrap(encode(m));
+        OpenSSLCrypto crypto;
+        REQUIRE(add_fingerprint(unsigned_400, crypto));
+        h.deliver(remote, std::move(unsigned_400));
+        CHECK_FALSE(h.poll_event().has_value());
+        h.advance(std::chrono::milliseconds(10));
+        h.drain_outbound();
+        h.advance(std::chrono::milliseconds(10));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == CheckEvent::Kind::Timeout);
+        CHECK(ev->error.category == byoio::core::ErrorCategory::Auth);
+        CHECK(ev->error.message == std::optional<std::string>{"response integrity violated"});
+    }
+
     TEST_CASE("close() cancels retransmission and marks the transaction done") {
         Harness h;
         CheckTxnTestAccess::set_now(TimePoint{});

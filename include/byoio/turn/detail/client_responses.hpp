@@ -61,12 +61,11 @@ inline result<void, Error> TurnClient<CP>::handle_response(Pending& p, const Tur
     if (verdict.value() == byoio::stun::ResponseVerdict::IntegrityViolated) {
         // §9.2.5: the response is discarded as if never received. UDP
         // retransmission continues and reports the violation at give-up;
-        // reliable mode fails the transaction immediately (except for an
-        // unsigned 400, which is just a transport-level rejection).
+        // reliable mode fails the transaction immediately. An unsigned 400
+        // is never this verdict: check_response() discards it, on a reliable
+        // transport as on UDP, and the transaction ends in a timeout.
         p.saw_integrity_violation = true;
-        if (reliable_ &&
-            (msg.cls != MsgClass::Error || peek_error_code(msg) != 400 ||
-             has_attr(msg, kAttrMessageIntegrity) || has_attr(msg, kAttrMessageIntegritySha256))) {
+        if (reliable_) {
             TurnClientEvent ev{};
             ev.kind = TurnClientEvent::Kind::Error;
             ev.peer = p.peer;

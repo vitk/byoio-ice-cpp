@@ -23,7 +23,7 @@ Binding requests carrying a few extra attributes.
 | `uri.hpp` | `parse_stun_uri()` (RFC 7064) + the sans-IO `StunDiscovery` machine and `DnsResolver` concept |
 | `txn_id.hpp` | `random_txn_id(crypto)`: the one place a fresh 96-bit transaction ID is drawn, from the `CryptoProvider` (RFC 8489 §5) |
 | `nonce.hpp` | `ServerNonces`: source-bound, expiring NONCE values that an issuing server can verify (RFC 8489 §14.10); each starts with the §9.2 nonce cookie and remembers the password algorithms its challenge listed |
-| `validate.hpp` | `check_response()`: the response-validation pipeline the three clients share (class and method, FINGERPRINT, integrity, the unsigned 401/438 exemption), and two rules of RFC 8489 §9.2.5 about a response's shape: MESSAGE-INTEGRITY-SHA256 only once the request named a password algorithm, and no response whose nonce announces algorithms it does not list |
+| `validate.hpp` | `check_response()`: the response-validation pipeline the three clients share (class and method, FINGERPRINT, integrity, the unsigned 401/438 exemption), and three rules of RFC 8489 §9.2.5 about a response's shape: an unsigned 400 discarded, the request signed or not; MESSAGE-INTEGRITY-SHA256 only once the request named a password algorithm; and no response whose nonce announces algorithms it does not list |
 
 ## A Binding exchange, precisely
 

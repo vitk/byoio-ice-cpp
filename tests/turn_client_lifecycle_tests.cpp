@@ -57,6 +57,42 @@ TEST_CASE("reliable transport immediately rejects unauthenticated responses exce
     }
 }
 
+// RFC 8489 §9.2.5: an unsigned 400 "MUST be discarded, as if it were never
+// received", and so "will never reach the application, resulting in a
+// timeout". Driven to that timeout, then: nothing at once, as the case
+// above checks, and no violated integrity when the request gives up -- which
+// is what the latch set for it reported.
+TEST_CASE("reliable transport: an unsigned 400 is discarded and the request ends in a timeout") {
+    Client client(server, creds, ReliableTransport{std::chrono::seconds(1)});
+    client.set_now(TimePoint{});
+    REQUIRE(client.handle_write(make_cmd(TurnClientCmd::Kind::Allocate)));
+    auto initial = client.poll_write();
+    REQUIRE(initial);
+    REQUIRE(client.handle_read(
+        {server, make_error(turn_txn_of(to_span(initial->bytes)), kMethodAllocate, 401,
+                            "Unauthenticated", "example.org", "nonce123")}));
+    while (client.poll_read()) {
+    }
+    auto signed_request = client.poll_write();
+    REQUIRE(signed_request);
+    REQUIRE(client.handle_read({server, make_error(turn_txn_of(to_span(signed_request->bytes)),
+                                                   kMethodAllocate, 400, "Bad Request")}));
+    CHECK_FALSE(client.poll_read());
+    // Still pending, for exactly its timeout.
+    CHECK(client.poll_timeout() == std::optional<TimePoint>{TimePoint{} + std::chrono::seconds(1)});
+
+    REQUIRE(client.handle_timeout(TimePoint{} + std::chrono::seconds(1)));
+    auto ev = client.poll_read();
+    REQUIRE(ev);
+    CHECK(ev->kind == TurnClientEvent::Kind::Error);
+    CHECK(ev->error.category == ErrorCategory::Transaction);
+    CHECK(ev->error.code == 0);
+    CHECK(ev->error.message == std::optional<std::string>{"request timeout"});
+    CHECK_FALSE(client.poll_read());
+    CHECK_FALSE(client.poll_timeout());
+    CHECK_FALSE(client.allocated());
+}
+
 TEST_CASE("reliable connection failure fails all requests and invalidates allocation") {
     Client client(server, {"alice", "example.org", "secret", "nonce123"}, ReliableTransport{});
     client.set_now(TimePoint{});

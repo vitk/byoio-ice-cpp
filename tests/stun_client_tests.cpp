@@ -514,6 +514,91 @@ TEST_SUITE("StunClientTransaction: response validation") {
         CHECK(h.tc.done());
     }
 
+    // RFC 8489 §9.2.5: "If the response is an error response with an error
+    // code of 400 (Bad Request) and does not contain either the
+    // MESSAGE-INTEGRITY or MESSAGE-INTEGRITY-SHA256 attribute, then the
+    // response MUST be discarded, as if it were never received." The
+    // section's note: the 400 "will never reach the application, resulting
+    // in a timeout". Taken as a response that failed its integrity check,
+    // it was reported as that failure when the transaction gave up.
+    TEST_CASE("long-term: an unsigned 400 is discarded, and the transaction ends in a timeout") {
+        TestAccess::set_now(TimePoint{});
+        RetxPolicy rp{};
+        rp.max_total_time = std::chrono::seconds(10);
+        Harness h{make_cmd("alice", "secret"), rp};
+        const auto out = h.drain_one();
+        const auto txn = stun_txn_of(to_span(out.bytes));
+        // The challenge is what makes the transaction long-term: the request
+        // goes out again, signed.
+        h.deliver(make_error(txn, 401, "Unauthenticated", "example.org", "nonce123"));
+        CHECK(!h.poll_event().has_value());
+        const auto out2 = h.drain_one();
+        const auto txn2 = stun_txn_of(to_span(out2.bytes));
+
+        h.deliver(make_error(txn2, 400, "Bad Request"));
+        CHECK(!h.poll_event().has_value());
+        CHECK(!h.tc.done());
+        // As if never received: the request is retransmitted at its RTO.
+        h.advance(std::chrono::milliseconds(500));
+        const auto again = h.drain_one();
+        CHECK(again.bytes == out2.bytes);
+
+        h.advance(std::chrono::seconds(10));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == StunClientEvent::Kind::Timeout);
+        CHECK(ev->error.category == byoio::core::ErrorCategory::Transaction);
+        CHECK(ev->error.message == std::optional<std::string>{"timeout"});
+        CHECK(!h.poll_event().has_value());
+        CHECK(h.tc.done());
+    }
+
+    // A 400 that carries an integrity attribute is judged by that: signed
+    // with the request's key, it is the server's own answer and is reported;
+    // signed with another key, it fails verification, and a transaction whose
+    // every response does so reports the violation (§9.2.5).
+    TEST_CASE("long-term: a 400 that carries MESSAGE-INTEGRITY is judged by it") {
+        bool own = true;
+        SUBCASE("signed with the request's key: Error 400") {}
+        SUBCASE("signed with another key: the violation is reported") {
+            own = false;
+        }
+        TestAccess::set_now(TimePoint{});
+        RetxPolicy rp{};
+        rp.max_total_time = std::chrono::seconds(10);
+        Harness h{make_cmd("alice", "secret"), rp};
+        const auto out = h.drain_one();
+        const auto txn = stun_txn_of(to_span(out.bytes));
+        h.deliver(make_error(txn, 401, "Unauthenticated", "example.org", "nonce123"));
+        CHECK(!h.poll_event().has_value());
+        const auto out2 = h.drain_one();
+        const auto txn2 = stun_txn_of(to_span(out2.bytes));
+
+        if (own) {
+            h.deliver(sign(make_error(txn2, 400, "Bad Request")));
+            const auto ev = h.poll_event();
+            REQUIRE(ev.has_value());
+            CHECK(ev->kind == StunClientEvent::Kind::Error);
+            CHECK(ev->error_code == 400);
+            CHECK(!h.poll_event().has_value());
+            CHECK(h.tc.done());
+        } else {
+            auto forged = make_error(txn2, 400, "Bad Request");
+            byoio::crypto::OpenSSLCrypto crypto;
+            REQUIRE(add_message_integrity(forged, to_span(short_term_key("attacker")), crypto));
+            h.deliver(std::move(forged));
+            CHECK(!h.poll_event().has_value());
+            CHECK(!h.tc.done());
+            h.advance(std::chrono::seconds(11));
+            const auto ev = h.poll_event();
+            REQUIRE(ev.has_value());
+            CHECK(ev->kind == StunClientEvent::Kind::Timeout);
+            CHECK(ev->error.category == byoio::core::ErrorCategory::Auth);
+            CHECK(ev->error.message == std::optional<std::string>{"response integrity violated"});
+            CHECK(h.tc.done());
+        }
+    }
+
     TEST_CASE("a Request-class datagram echoing our transaction id does not cancel it") {
         TestAccess::set_now(TimePoint{});
         Harness h{make_cmd()};

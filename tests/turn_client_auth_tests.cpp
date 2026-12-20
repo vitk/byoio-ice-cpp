@@ -220,6 +220,80 @@ TEST_SUITE("TurnClient sans-IO: response validation") {
         CHECK(h.tc.allocated());
     }
 
+    // RFC 8489 §9.2.5: "If the response is an error response with an error
+    // code of 400 (Bad Request) and does not contain either the
+    // MESSAGE-INTEGRITY or MESSAGE-INTEGRITY-SHA256 attribute, then the
+    // response MUST be discarded, as if it were never received." The
+    // section's note: the 400 "will never reach the application, resulting
+    // in a timeout". The clause is not about whether the request was signed,
+    // so it holds for the first Allocate too. Taken as a response that
+    // failed its integrity check, it was reported as that failure at
+    // give-up; answering the first request, it was reported as an error.
+    TEST_CASE("an unsigned 400 is discarded, and the transaction ends in a timeout") {
+        bool challenged = true;
+        SUBCASE("answering the signed Allocate") {}
+        SUBCASE("answering the first request, before any challenge") {
+            challenged = false;
+        }
+        TurnClientTestAccess::set_now(TimePoint{});
+        RetxPolicy rp{};
+        rp.max_total_time = std::chrono::seconds(10);
+        Harness h{rp};
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        auto request = h.drain_one();
+        auto txn = turn_txn_of(to_span(request.bytes));
+        if (challenged) {
+            h.deliver(make_error(txn, kMethodAllocate, 401, "Unauthenticated", "example.org",
+                                 "nonce123"));
+            (void)h.poll_event();
+            request = h.drain_one();
+            txn = turn_txn_of(to_span(request.bytes));
+        }
+
+        h.deliver(make_error(txn, kMethodAllocate, 400, "Bad Request"));
+        CHECK(!h.poll_event().has_value());
+        CHECK(!h.tc.allocated());
+        // As if never received: the request is retransmitted at its RTO, and
+        // the transaction goes on to give up.
+        h.advance(std::chrono::milliseconds(500));
+        const auto again = h.drain_one();
+        CHECK(again.bytes == request.bytes);
+        h.advance(std::chrono::seconds(10));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::Error);
+        CHECK(ev->error.category == ErrorCategory::Transaction);
+        CHECK(ev->error.code == 0);
+        CHECK(ev->error.message == std::optional<std::string>{"request timeout"});
+        CHECK(!h.poll_event().has_value());
+        CHECK(!h.tc.allocated());
+    }
+
+    // A 400 that carries MESSAGE-INTEGRITY is judged by that: signed with the
+    // request's key, it is the server's own answer, and is reported.
+    TEST_CASE("a 400 signed with the request's key is reported as the server's answer") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        const auto out = h.drain_one();
+        const auto txn = turn_txn_of(to_span(out.bytes));
+        h.deliver(
+            make_error(txn, kMethodAllocate, 401, "Unauthenticated", "example.org", "nonce123"));
+        (void)h.poll_event();
+        const auto out2 = h.drain_one();
+        const auto txn2 = turn_txn_of(to_span(out2.bytes));
+
+        h.deliver(sign(make_error(txn2, kMethodAllocate, 400, "Bad Request")));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::Error);
+        CHECK(ev->error.category == ErrorCategory::Transaction);
+        CHECK(ev->error.code == 400);
+        CHECK(ev->error.message == std::optional<std::string>{"Bad Request"});
+        CHECK(!h.poll_event().has_value());
+        CHECK(!h.tc.allocated());
+    }
+
     TEST_CASE("a Request-class datagram echoing our transaction id does not cancel it") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;

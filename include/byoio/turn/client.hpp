@@ -715,13 +715,6 @@ private:
         return std::move(key.value());
     }
 
-    [[nodiscard]] static bool has_attr(const TurnMessage& msg, std::uint16_t type) noexcept {
-        for (const auto& a : msg.attrs) {
-            if (a.type == type) return true;
-        }
-        return false;
-    }
-
     // ---- request builders ----
     result<void, Error> start_allocate(const TurnClientCmd& cmd);
 
