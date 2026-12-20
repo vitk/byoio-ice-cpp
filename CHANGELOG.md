@@ -32,7 +32,20 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **A `Refresh` command with a lifetime of zero is taken as the `Delete`
+  command (RFC 8656 §8.1; a behaviour change).** RFC 8656 §8.1: "If the
+  client wishes to immediately delete an existing allocation, it includes a
+  LIFETIME attribute with a value of zero." The command sent that request and
+  the client tracked it as an ordinary refresh: its success reported
+  `AllocationRefreshed` with no lifetime, the client stayed allocated until
+  the next timer tick, and a second `Delete` was accepted meanwhile. The
+  client is deleting while the request is pending, its success closes the
+  allocation at once, and one that fails leaves the allocation with its
+  maintenance suspended, as a failed `Delete` does -- an automatic refresh no
+  longer follows it, until the application sends a `Refresh` command. A
+  `Refresh` command with any other lifetime, or none, refreshes as before.
 
 ## [0.23.0] — 2026-12-20
 

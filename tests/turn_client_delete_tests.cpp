@@ -25,6 +25,31 @@ using namespace byoio::turn;
 
 using namespace byoio::test;
 
+namespace {
+
+// The LIFETIME a request or a success carries, when it carries one.
+std::optional<std::uint32_t> lifetime_in(const TurnMessage& message) {
+    for (const auto& attr : message.attrs) {
+        if (attr.type == kAttrLifetime) {
+            if (const auto* lifetime = std::get_if<Lifetime>(&attr.value)) return lifetime->seconds;
+        }
+    }
+    return std::nullopt;
+}
+
+// A Refresh success carrying `lifetime`, or no LIFETIME at all, and nothing
+// else.
+Bytes refresh_success(TxnId txn, std::optional<std::uint32_t> lifetime) {
+    TurnMessage m;
+    m.method = kMethodRefresh;
+    m.cls = MsgClass::Success;
+    m.txn_id = txn;
+    if (lifetime) m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{*lifetime}}});
+    return unwrap(byoio::turn::encode(m));
+}
+
+}  // namespace
+
 // The rest of the "TurnClient sans-IO: Refresh and Delete" suite; it begins in
 // turn_client_tests.cpp.
 TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
@@ -780,6 +805,170 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         REQUIRE(ev.has_value());
         CHECK(ev->kind == TurnClientEvent::Kind::AllocationClosed);
         CHECK(h.tc.closed());
+    }
+
+    // RFC 8656 §8.1: "If the client wishes to immediately delete an existing
+    // allocation, it includes a LIFETIME attribute with a value of zero. All
+    // other forms of the request refresh the allocation." A Refresh command
+    // with that lifetime sends the request the Delete command sends, and the
+    // client takes it as one.
+    TEST_CASE("A Refresh command with a lifetime of zero is taken as the Delete command") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        allocate_ok(h, 600);
+
+        h.send(make_cmd(TurnClientCmd::Kind::Refresh, {}, 0, {}, 0));
+        const auto request = h.drain_one();
+        const auto decoded = byoio::turn::decode(to_span(request.bytes));
+        REQUIRE(decoded);
+        CHECK(decoded.value().method == kMethodRefresh);
+        CHECK(lifetime_in(decoded.value()) == std::optional<std::uint32_t>{0});
+        CHECK(!h.tc.poll_write().has_value());
+        // Deleting, as for the Delete command: not allocated and not closed,
+        // and no address to send to.
+        CHECK(!h.tc.allocated());
+        CHECK(!h.tc.closed());
+        CHECK(!h.tc.relayed_address().has_value());
+
+        // No second command is taken while the deletion is pending: not a
+        // Delete, not a Refresh, not a Send.
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 9}, 4000);
+        CHECK(!h.tc.handle_write(make_cmd(TurnClientCmd::Kind::Delete)).has_value());
+        CHECK(!h.tc.handle_write(make_cmd(TurnClientCmd::Kind::Refresh)).has_value());
+        CHECK(!h.tc.handle_write(make_cmd(TurnClientCmd::Kind::Refresh, {}, 0, {}, 0)).has_value());
+        CHECK(
+            !h.tc.handle_write(make_cmd(TurnClientCmd::Kind::SendTo, peer, 0, Bytes{std::byte{1}}))
+                 .has_value());
+        CHECK(!h.tc.poll_write().has_value());
+    }
+
+    // The success of a deletion closes the allocation whatever LIFETIME it
+    // carries, as the Delete command's does: the application asked for the
+    // allocation to go, and the server said yes. It closes on the response,
+    // with no renewal reported and no timer tick needed.
+    TEST_CASE(
+        "A Refresh command with a lifetime of zero: its success closes the allocation at once") {
+        std::optional<std::uint32_t> granted = 0;
+        SUBCASE("with LIFETIME zero") {}
+        SUBCASE("with no LIFETIME") {
+            granted = std::nullopt;
+        }
+        SUBCASE("with LIFETIME 600") {
+            granted = 600;
+        }
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        allocate_ok(h, 600);
+
+        h.send(make_cmd(TurnClientCmd::Kind::Refresh, {}, 0, {}, 0));
+        const auto txn = turn_txn_of(to_span(h.drain_one().bytes));
+        h.deliver(sign(refresh_success(txn, granted)));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::AllocationClosed);
+        // Nothing else is reported, nothing is armed or left to send, and
+        // nothing more is taken.
+        CHECK(!h.poll_event().has_value());
+        CHECK(h.tc.closed());
+        CHECK(!h.tc.poll_timeout().has_value());
+        CHECK(!h.tc.poll_write().has_value());
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 9}, 4000);
+        CHECK(
+            !h.tc.handle_write(make_cmd(TurnClientCmd::Kind::SendTo, peer, 0, Bytes{std::byte{1}}))
+                 .has_value());
+    }
+
+    // RFC 8656 §8.3: a 437 answering a request to delete the allocation means
+    // "the allocation no longer exists and it should consider its request as
+    // having effectively succeeded".
+    TEST_CASE("A Refresh command with a lifetime of zero, answered 437: AllocationClosed") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        allocate_ok(h, 600);
+
+        h.send(make_cmd(TurnClientCmd::Kind::Refresh, {}, 0, {}, 0));
+        const auto txn = turn_txn_of(to_span(h.drain_one().bytes));
+        h.deliver(sign(make_error(txn, kMethodRefresh, 437, "Allocation Mismatch")));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::AllocationClosed);
+        CHECK(ev->error.code == 437);
+        CHECK(!h.poll_event().has_value());
+        CHECK(h.tc.closed());
+    }
+
+    // A deletion that fails leaves the allocation with its maintenance
+    // suspended, as a failed Delete does: the application asked for the
+    // allocation to go, and nothing is refreshed until it says otherwise. The
+    // allocation ends with the grant it had.
+    TEST_CASE(
+        "A Refresh command with a lifetime of zero that fails leaves the allocation, not "
+        "refreshed") {
+        bool by_error = true;
+        SUBCASE("answered by an error") {}
+        SUBCASE("timing out") {
+            by_error = false;
+        }
+        TurnClientTestAccess::set_now(TimePoint{});
+        RetxPolicy rp{};
+        rp.max_total_time = std::chrono::seconds(10);
+        Harness h{rp};
+        allocate_ok(h, 600);
+
+        h.send(make_cmd(TurnClientCmd::Kind::Refresh, {}, 0, {}, 0));
+        const auto txn = turn_txn_of(to_span(h.drain_one().bytes));
+        if (by_error) h.deliver(sign(make_error(txn, kMethodRefresh, 400, "Bad Request")));
+        if (!by_error) h.advance(std::chrono::seconds(11));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::Error);
+        CHECK(ev->error.code == (by_error ? 400 : 0));
+        CHECK(!h.poll_event().has_value());
+        CHECK(h.tc.allocated());
+        CHECK(h.tc.relayed_address().has_value());
+
+        // Through the second, 540, at which the grant would have been
+        // refreshed, and past the grant's end: no request goes out, and the
+        // one event is the grant ending.
+        bool any_out = false;
+        std::vector<TurnClientEvent::Kind> events;
+        for (int i = 0; i < 620; ++i) {
+            h.advance(std::chrono::seconds(1));
+            while (h.tc.poll_write()) any_out = true;
+            while (const auto later = h.tc.poll_event()) events.push_back(later->kind);
+        }
+        CHECK(!any_out);
+        REQUIRE(events.size() == 1);
+        CHECK(events[0] == TurnClientEvent::Kind::AllocationClosed);
+        CHECK(h.tc.closed());
+    }
+
+    // RFC 8656 §8.1: "All other forms of the request refresh the allocation."
+    TEST_CASE("A Refresh command with no lifetime, or one more than zero, is a refresh") {
+        std::optional<std::uint32_t> lifetime;
+        SUBCASE("no lifetime") {}
+        SUBCASE("300 seconds") {
+            lifetime = 300;
+        }
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        allocate_ok(h, 600);
+
+        h.send(make_cmd(TurnClientCmd::Kind::Refresh, {}, 0, {}, lifetime));
+        const auto request = h.drain_one();
+        const auto decoded = byoio::turn::decode(to_span(request.bytes));
+        REQUIRE(decoded);
+        CHECK(lifetime_in(decoded.value()) == lifetime);
+        // Allocated while the request is pending, and the grant reported.
+        CHECK(h.tc.allocated());
+        CHECK(h.tc.relayed_address().has_value());
+        const auto txn = turn_txn_of(to_span(request.bytes));
+        h.deliver(sign(refresh_success(txn, 300)));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::AllocationRefreshed);
+        CHECK(ev->lifetime == 300);
+        CHECK(h.tc.allocated());
     }
 
     // RFC 8656 §8.3: "If the client receives a 437 ... error response to a

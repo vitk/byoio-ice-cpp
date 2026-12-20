@@ -113,7 +113,7 @@ struct TurnClientCmd {
         ChannelBind,
         SendTo,           // Send indication
         SendDataChannel,  // ChannelData message
-        Delete,           // Refresh with LIFETIME=0
+        Delete,           // Refresh with LIFETIME=0; a Refresh command with 0 is one
     } kind;
     TransportAddress peer{};                  // CreatePermission/ChannelBind/SendTo/SendDataChannel
     std::uint16_t channel = 0;                // ChannelBind/SendDataChannel
@@ -277,6 +277,18 @@ public:
                         return r;
                     }
                     case TurnClientCmd::Kind::Refresh: {
+                        // RFC 8656 §8.1: "If the client wishes to immediately
+                        // delete an existing allocation, it includes a LIFETIME
+                        // attribute with a value of zero." A Refresh command
+                        // with that lifetime is the request the Delete command
+                        // sends, and goes the same way: the client is Deleting
+                        // while it is pending, its success closes the
+                        // allocation at once, and no second command is taken.
+                        // Tracked as an ordinary refresh, it reported
+                        // AllocationRefreshed with no lifetime and left the
+                        // client allocated until the next timer tick. Like the
+                        // Delete command, it resumes no maintenance.
+                        if (cmd.lifetime && *cmd.lifetime == 0) return start_delete();
                         auto r = start_refresh(cmd);
                         if (r && delete_generation_ > 0)
                             alloc_resumed_gen_ = delete_generation_ + 1;

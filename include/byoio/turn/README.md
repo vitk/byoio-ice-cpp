@@ -245,8 +245,10 @@ auto result = client.handle_write(cmd);  // a Refresh with LIFETIME zero goes ou
 
 The client leaves `allocated()` as the request goes out, and reports
 `AllocationClosed` when the server's success is in, an `Error` when it is not.
-The parity of an allocation made with a `reservation_token` is not judged: the
-port a token reserved is the one above an even one, odd by design.
+A `Refresh` command whose `lifetime` is zero is the same request (§8.1), and
+the client takes it as this command. The parity of an allocation made with a
+`reservation_token` is not judged: the port a token reserved is the one above
+an even one, odd by design.
 
 A success that lacks what §7.2 has it carry is not applied. An Allocate
 success without XOR-RELAYED-ADDRESS or XOR-MAPPED-ADDRESS, or whose LIFETIME
