@@ -95,6 +95,9 @@ people reading the history -- not a compatibility promise.
   port, the STUN port and the port of the relay it holds before a free port,
   each refused and said on its log, and the scenario holds the two relays'
   ports and those lines to it. The driver runs twenty-six scenarios now.
+- **The README and CONTRIBUTING say the base build has 26 doctest suites.**
+  They said 25; it has had 26 since v0.20.0, which added
+  `byoio_stun_auth_tests`.
 
 ## [0.23.0] — 2026-12-20
 

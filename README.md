@@ -803,14 +803,15 @@ with no sockets under a fake clock:
   `ice_check_transaction_tests` and indirectly via `IceAgent` in `ice_agent_tests`),
   not untested behavior.
 
-The base build has 25 doctest unit/integration suites, including two stream
+The base build has 26 doctest unit/integration suites, including two stream
 transport suites, and two programs with no test of their own in the build,
 `byoio_interop_auth_client` and `byoio_interop_auth_server` (they need nothing
 beyond the headers, so they build wherever tests do, except with MSVC).
 `BYOIO_BUILD_ASIO_TESTS=ON` adds four real-socket/coturn checks: one Boost.Asio
 stream suite and three coturn interop tests. M11 added `byoio_ice_gather_tests` and `byoio_ice_mdns_tests`; M12
 added `byoio_netsim_network_tests`, `byoio_netsim_nat_tests`, `byoio_netsim_stun_tests`,
-`byoio_netsim_turn_tests`, and `byoio_ice_nat_sim_tests`. The Clang build adds 7
+`byoio_netsim_turn_tests`, and `byoio_ice_nat_sim_tests`; M13 added
+`byoio_stun_auth_tests`. The Clang build adds 7
 libFuzzer regression runs plus 2 deterministic seed-reachability checks. With `-DBYOIO_BUILD_EXAMPLES=ON` the build adds the
 `blocking_udp_clock_test` and `blocking_udp_socket_test` (the UDP adapter's own
 checks), `stun_loopback_test`, `turn_echo`, `turn_coturn_test`, `ice_echo`, and
