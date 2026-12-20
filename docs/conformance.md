@@ -114,6 +114,7 @@ broken copies of it are each noticed by that check.
 | This library's client asks for an even relayed port and is granted one: EVEN-PORT with R = 0 in the bare Allocate and in the retry, a success whose XOR-RELAYED-ADDRESS is on an even port and which carries no RESERVATION-TOKEN, and a client report that names that address | coturn as the TURN server (S8); this library's own server too, both ends writing the same bytes (S10) | §7.1, §7.2, §18.7 |
 | The same with the R bit: a success with a token of eight bytes, and an Allocate from another socket carrying it -- and no EVEN-PORT or REQUESTED-ADDRESS-FAMILY -- granted the port one above | this library's client against coturn (S9) | §7.1, §7.2, §18.10 |
 | This server, which provisions no reserved pair: the R bit and a RESERVATION-TOKEN are each answered 508 under MESSAGE-INTEGRITY-SHA256, and the client reports the error | this library's client against its server (S11) | §7.2, §7.4 |
+| A relay socket of this library's server is kept on a port that is neither listening socket's and that no other relay holds: made to bind to each before a free port, it is bound, refuses, and keeps another, and the TURN socket answers on after a relay was bound to its port | this library's client against its server started with `--relay-tries=turn,stun,relay` (S12): the XOR-RELAYED-ADDRESS of two successes read off the wire, and the server's lines that say which ports it tried | §7.2 |
 
 Each scenario was seen to fail under the change it guards: both clients made
 to sign with MESSAGE-INTEGRITY-SHA256 where the challenge listed nothing,
@@ -130,7 +131,15 @@ never for certain. Of this library's client asking for an even port: made to
 send no EVEN-PORT, or to send the R bit inverted, it fails S8, S9, S10 and
 S11 -- S11 because it is then granted the port it should have been refused;
 made to leave the token out of the Allocate, it fails S9 and S11; made not to
-report the token, it fails S9, its report and the wire differing.
+report the token, it fails S9, its report and the wire differing. Of the
+relay's port (S12): the server made not to refuse a listening socket's port
+keeps a relay on one; made to let its map of relays be overwritten, or made
+not to read the map's answer to a second relay on a port (the shape it had),
+it keeps the second relay on the first's; made not to make the tries, it says
+nothing of them. The adapter of `examples/turn_echo.cpp` has the same loop,
+and the example's own run cannot force such a draw: a harness outside the
+tree, which includes the example's source and preloads a `bind()` that draws
+a port that is taken, fails it on each of the same three changes.
 
 **What this does not verify:**
 

@@ -58,6 +58,25 @@ people reading the history -- not a compatibility promise.
   pending when a `Delete` started is another matter: an `Error` says what
   came, the `Delete` is left to report the end by its own outcome, and should
   it fail, the allocation ends on the next timer tick all the same.
+- **No relay socket of the interoperability server, or of `turn_echo`, is
+  kept on a port that a listening socket or another relay holds.** RFC 8656
+  §7.2: the server "allocates any available relayed transport address". Both
+  programs bind a relay to a free port with SO_REUSEADDR, as their listening
+  sockets are bound, and on Linux that bind succeeds on a port another of
+  their sockets holds: the two then share it, and a datagram to the port
+  reaches whichever was bound last. The loop that drew the port looked at its
+  parity alone, and reported a relay bound whether or not the map of relays
+  took it -- about once in the local port range (28,232 on this host) for
+  each port held, an allocation silenced the TURN socket, or took another
+  allocation's relay, for as long as it lived. A port a listening socket
+  holds is refused now, the map's refusal of a second relay on a port is
+  what refuses that one, and a relay is reported bound only if the map took
+  it; none kept in the loop's 64 binds is reported as a failure to bind,
+  which the agent answers 508. The coturn driver's S12 forces the draw:
+  `auth_server --relay-tries=turn,stun,relay` binds each relay to the TURN
+  port, the STUN port and the port of the relay it holds before a free port,
+  each refused and said on its log, and the scenario holds the two relays'
+  ports and those lines to it. The driver runs twenty-six scenarios now.
 
 ## [0.23.0] — 2026-12-20
 

@@ -5,6 +5,7 @@
 //   RECV    a datagram a program has received: its socket's name and hex
 //   EVENT   what a client's machine reported
 //   RESULT  how the program ended; always the last line
+//   RELAY   what auth_server did with a relay socket's bind that it refused
 //
 // A datagram is written after this library's encoder built it and before
 // its decoder reads it, so that the driver reads the wire with a reader of

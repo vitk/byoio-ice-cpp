@@ -156,6 +156,19 @@ gets the 508 that server answers the R bit and a token with, since it
 provisions no pair (S11). No port is a coin there: each answer is held to what
 the request asked for, which is read off the wire.
 
+A relay socket of `auth_server.cpp` is never kept on a port that a listening
+socket or another relay holds: every socket of that program sets SO_REUSEADDR,
+so a bind to such a port would succeed and the two would share it, a datagram
+to it reaching whichever was bound last. The system hands out such a port
+about once in the local port range for each, so the server has an option that
+has it happen on purpose, `--relay-tries=turn,stun,relay`, under which each
+relay is bound to the TURN port, the STUN port and the port of the relay
+already held before a free one, and each refusal is a line of its log. S12
+runs it so: the first relay is on neither listening port, the second on
+neither and not on the first, the log names the three tries in order, and the
+TURN socket answers on after a relay was bound to its port. The relay adapter
+of `examples/turn_echo.cpp` has the same loop.
+
 The peer's own Allocate success carries the three attributes of RFC 8656
 §7.2, and the peer's check sees to it. Made to leave XOR-MAPPED-ADDRESS out,
 the peer stands for a server whose success a client is not to take for an

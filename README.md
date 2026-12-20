@@ -750,7 +750,7 @@ with no sockets under a fake clock:
   implementation was found to have, it runs a peer written from the RFC's text alone
   (`tests/interop_auth/rfc8489_peer.py`), in both roles too. It reads every datagram from the
   wire with a reader written from the RFC (`tests/interop_auth/`), never through the library's
-  decoder, and its twenty-five scenarios took twelve to eighteen seconds in three runs here:
+  decoder, and its twenty-six scenarios took thirteen to twenty-two seconds in three runs here:
   longer when coturn's client happens to draw channel numbers this server can bind, which lets
   its session run to the end. It skips (ctest exit 77) when
   `turnserver` or `turnutils_uclient` is not on `PATH`, and CI's coturn job fails on a skip.

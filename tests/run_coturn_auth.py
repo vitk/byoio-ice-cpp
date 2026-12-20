@@ -78,6 +78,14 @@ RESULT line is one observation among its datagrams, never the proof.
      a token: 508                This server provisions no reserved pair:
                                  the R bit and a RESERVATION-TOKEN are each
                                  answered 508, and the client reports it.
+  S12 the same, a relay that
+     draws a port already taken  Every socket of this server sets SO_REUSEADDR,
+                                 so a relay bound to a listening socket's
+                                 port, or to another relay's, would share the
+                                 port and take its datagrams. Made to bind
+                                 each relay there before a free port, the
+                                 server refuses each and says so, and answers
+                                 on after a relay was bound to its port.
 coturn's client chooses its channel numbers from 0x4000 through 0x7FFF, the
 range of RFC 5766. RFC 8656, Section 12.2 allows 0x4000 through 0x4FFF and
 asks for a 400 outside it, which is this server's answer, so most runs of the
@@ -1446,6 +1454,88 @@ def scenario_client_refused(client, server, turnserver, uclient):
         return "the R bit and a token each 508"
 
 
+# ---- this server's relay sockets, and the ports they are kept off (RFC 8656, Section 7.2) ----
+
+
+def relay_tries(log):
+    """The ports auth_server says it bound a relay to by name and did not keep,
+    in order: one RELAY line per try, saying that the bind succeeded and that
+    the port was taken. A try the system would not bind, or a free port drawn
+    on one that is taken, is another line, and is not among these."""
+    return [
+        int(line.split()[1])
+        for line in log.lines
+        if line.startswith("RELAY ") and line.endswith(" tried: bound, and taken")
+    ]
+
+
+def scenario_client_relay_taken(client, server, turnserver, uclient):
+    """S12: this server keeps no relay on a port that is taken, by a listening
+    socket or by another relay. Every socket it opens sets SO_REUSEADDR, so a
+    bind to such a port succeeds and the two then share it, a datagram to it
+    reaching whichever was bound last. Made to bind each relay to the TURN
+    port, the STUN port and the port of the relay it holds before it binds a
+    free one (--relay-tries=turn,stun,relay), the server refuses each and says
+    so; the first relay is on neither listening port, the second on neither and
+    not on the first; and the TURN socket goes on answering after a relay was
+    bound to its port."""
+    with OurServer(server, "--relay-tries=turn,stun,relay") as ours:
+        listeners = (ours.turn, ours.stun)
+        # The first relay: the client asks for an even port and holds it, as
+        # it ends without a Delete.
+        first = run_client(client, ["even", str(ours.turn)])
+        client_events(first, "S12, the first relay")
+        _, _, answer = even_run(
+            exchanges(ours.log, "turn", "RECV"), "S12, the first relay", "even", our_challenge, is_negotiated_retry
+        )
+        relayed_first = answer.address(stun.XOR_RELAYED_ADDRESS)
+        require(
+            answer.cls == 2 and signed_with(answer, stun.MESSAGE_INTEGRITY_SHA256) and relayed_first is not None,
+            f"S12, the first relay: our answer: {answer}",
+        )
+        require(
+            relayed_first[1] not in listeners,
+            f"S12, the first relay: relayed to {relayed_first[1]}, which is a listening port",
+        )
+        reported_even(first, "S12, the first relay", relayed_first)
+        tried = relay_tries(ours.log)
+        require(
+            tried == [ours.turn, ours.stun],
+            f"S12, the first relay: the server says it tried {tried}; the TURN port and the STUN port wanted, in that order",
+        )
+
+        # The second: an allocation the client goes on to use, on a relay that
+        # was first bound to both listening ports and to the first relay's.
+        second = run_client(client, ["turn", str(ours.turn)])
+        require(second.result == "RESULT ok turn", f"S12, the second relay: the client: {second.result!r}")
+        require(second.kinds() == TURNS, f"S12, the second relay: the client's events: {second.kinds()}")
+        pairs = exchanges(ours.log, "turn", "RECV")
+        require(len(pairs) == 7, f"S12: {len(pairs)} requests reached the TURN socket, seven wanted")
+        challenge = pairs[2][1]
+        _, _, answer = even_run(pairs[2:4], "S12, the second relay", "any", our_challenge, is_negotiated_retry)
+        relayed_second = answer.address(stun.XOR_RELAYED_ADDRESS)
+        require(
+            answer.cls == 2 and signed_with(answer, stun.MESSAGE_INTEGRITY_SHA256) and relayed_second is not None,
+            f"S12, the second relay: our answer: {answer}",
+        )
+        for request, response in pairs[4:]:
+            require(
+                is_negotiated_retry(request, challenge) and response.cls == 2 and signed_with(response, stun.MESSAGE_INTEGRITY_SHA256),
+                f"S12, the second relay: {request.method_name} was answered: {response}",
+            )
+        require(
+            relayed_second[1] not in listeners and relayed_second != relayed_first,
+            f"S12, the second relay: relayed to {relayed_second}, a listening port or the first relay's",
+        )
+        # Both relays' tries, in order: the log is the server's whole run.
+        tried = relay_tries(ours.log)
+        require(
+            tried == [ours.turn, ours.stun, ours.turn, ours.stun, relayed_first[1]],
+            f"S12, the second relay: the server says it tried {tried}; both listening ports and the first relay's wanted, after the first relay's two",
+        )
+        return f"relayed {relayed_first[1]}, then {relayed_second[1]}; tried {', '.join(str(port) for port in tried[2:])} and kept none"
+
+
 SCENARIOS = [
     ("0 this client and this server", scenario_ours),
     ("S1 coturn as a STUN server", scenario_stun),
@@ -1459,6 +1549,7 @@ SCENARIOS = [
     ("S9 coturn, our client asks for a reserved pair then for the port it reserved", scenario_client_reserved),
     ("S10 our server, our client asks for an even port", scenario_client_even_ours),
     ("S11 the same, a reserved pair and a token: 508", scenario_client_refused),
+    ("S12 the same, a relay that draws a port already taken", scenario_client_relay_taken),
     ("P1 a foreign server lists SHA-256 first", scenario_peer_sha256),
     ("P2 the same, our TURN client", scenario_peer_turn),
     ("P3 a foreign server lists MD5 first", scenario_peer_md5_first),
