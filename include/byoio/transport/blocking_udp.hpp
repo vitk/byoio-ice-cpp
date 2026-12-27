@@ -196,19 +196,19 @@ public:
     }
 
     // Takes ownership of a new socket; one already held is closed. If the
-    // new socket cannot be made, or SO_REUSEADDR cannot be set on it, this
-    // throws std::system_error and the socket already held, if any, is left
-    // as it was: nothing is touched until the replacement exists.
+    // new socket cannot be made, this throws std::system_error and the socket
+    // already held, if any, is left as it was: nothing is touched until the
+    // replacement exists. Nothing is set on the new socket: it binds
+    // exclusively, so a bind() to an address and port another socket holds
+    // fails with EADDRINUSE. Until v0.24.0 this set SO_REUSEADDR, and two
+    // sockets of one program could be bound to one port and share it, a
+    // datagram to the port reaching whichever was bound last. An application
+    // that wants that sets the option itself, through fd(), on each socket
+    // that is to share the port, before bind().
     void open(Family fam) {
         const int af = fam == Family::IPv6 ? AF_INET6 : AF_INET;
         const int fd = ::socket(af, SOCK_DGRAM, 0);
         if (fd < 0) throw std::system_error(errno, std::system_category(), "socket");
-        int yes = 1;
-        if (::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes)) < 0) {
-            const int err = errno;
-            ::close(fd);
-            throw std::system_error(err, std::system_category(), "setsockopt(SO_REUSEADDR)");
-        }
         close();
         fd_ = fd;
     }

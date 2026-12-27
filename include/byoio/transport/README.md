@@ -51,9 +51,14 @@ sequenceDiagram
 destruction closes the fd) and deliberately minimal -- no retry/backoff
 logic of its own, since that already lives in `byoio::stun::RetxState` on
 the sans-IO side. `open()` on a socket that is already open closes the old
-one; an `open()` that fails (`socket()`, or setting `SO_REUSEADDR` on the
-result) throws `std::system_error` and leaves the socket it held, if any,
-untouched. `format_address()` is for diagnostics: an address it cannot
+one; an `open()` that fails (`socket()`) throws `std::system_error` and leaves
+the socket it held, if any, untouched. It sets nothing on the new socket: the
+socket binds exclusively, so `bind()` to an address and port another socket
+holds fails with `EADDRINUSE` (until v0.24.0 `open()` set `SO_REUSEADDR`, and
+two sockets could be bound to one port and share it); an application that
+wants that sets the option itself, through `fd()`, on each socket that is to
+share the port, before `bind()`.
+`format_address()` is for diagnostics: an address it cannot
 format comes out as `<invalid>`, never as an exception. `resolve()` is a
 thin blocking `getaddrinfo()` wrapper used
 by the example binaries to turn a hostname on the command line into a

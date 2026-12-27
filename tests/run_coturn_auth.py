@@ -79,13 +79,13 @@ RESULT line is one observation among its datagrams, never the proof.
                                  the R bit and a RESERVATION-TOKEN are each
                                  answered 508, and the client reports it.
   S12 the same, a relay that
-     draws a port already taken  Every socket of this server sets SO_REUSEADDR,
-                                 so a relay bound to a listening socket's
-                                 port, or to another relay's, would share the
-                                 port and take its datagrams. Made to bind
-                                 each relay there before a free port, the
-                                 server refuses each and says so, and answers
-                                 on after a relay was bound to its port.
+     draws a port already taken  No socket of this server shares a port with
+                                 another: UdpSocket binds exclusively, so a
+                                 bind to a listening socket's port, or to
+                                 another relay's, is refused. Made to bind
+                                 each relay there before a free port, each
+                                 refusal is said, and the server answers on
+                                 after a relay tried its port.
 coturn's client chooses its channel numbers from 0x4000 through 0x7FFF, the
 range of RFC 5766. RFC 8656, Section 12.2 allows 0x4000 through 0x4FFF and
 asks for a 400 outside it, which is this server's answer, so most runs of the
@@ -1458,27 +1458,25 @@ def scenario_client_refused(client, server, turnserver, uclient):
 
 
 def relay_tries(log):
-    """The ports auth_server says it bound a relay to by name and did not keep,
-    in order: one RELAY line per try, saying that the bind succeeded and that
-    the port was taken. A try the system would not bind, or a free port drawn
-    on one that is taken, is another line, and is not among these."""
+    """The ports auth_server says it tried to bind a relay to by name and could
+    not, in order: one RELAY line per try, saying the bind was refused because
+    the port is taken."""
     return [
         int(line.split()[1])
         for line in log.lines
-        if line.startswith("RELAY ") and line.endswith(" tried: bound, and taken")
+        if line.startswith("RELAY ") and line.endswith(" tried: not bound (Address already in use)")
     ]
 
 
 def scenario_client_relay_taken(client, server, turnserver, uclient):
     """S12: this server keeps no relay on a port that is taken, by a listening
-    socket or by another relay. Every socket it opens sets SO_REUSEADDR, so a
-    bind to such a port succeeds and the two then share it, a datagram to it
-    reaching whichever was bound last. Made to bind each relay to the TURN
-    port, the STUN port and the port of the relay it holds before it binds a
-    free one (--relay-tries=turn,stun,relay), the server refuses each and says
-    so; the first relay is on neither listening port, the second on neither and
-    not on the first; and the TURN socket goes on answering after a relay was
-    bound to its port."""
+    socket or by another relay. No socket it opens shares a port with another:
+    UdpSocket binds exclusively, so a bind to such a port is refused. Made to
+    bind each relay to the TURN port, the STUN port and the port of the relay it
+    holds before it binds a free one (--relay-tries=turn,stun,relay), each bind
+    is refused and the server says so; the first relay is on neither listening
+    port, the second on neither and not on the first; and the TURN socket goes
+    on answering after relays tried to bind to its port."""
     with OurServer(server, "--relay-tries=turn,stun,relay") as ours:
         listeners = (ours.turn, ours.stun)
         # The first relay: the client asks for an even port and holds it, as
@@ -1505,7 +1503,7 @@ def scenario_client_relay_taken(client, server, turnserver, uclient):
         )
 
         # The second: an allocation the client goes on to use, on a relay that
-        # was first bound to both listening ports and to the first relay's.
+        # first tried both listening ports and the first relay's.
         second = run_client(client, ["turn", str(ours.turn)])
         require(second.result == "RESULT ok turn", f"S12, the second relay: the client: {second.result!r}")
         require(second.kinds() == TURNS, f"S12, the second relay: the client's events: {second.kinds()}")

@@ -9,9 +9,12 @@
 
 #include <array>
 #include <cerrno>
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -62,15 +65,43 @@ void open_twice_closes_the_previous_socket() {
     check(usable, "the socket is not usable after a second open()");
 }
 
-// open() sets SO_REUSEADDR and now fails if it cannot, so the option has to
-// be in effect on what it returns.
-void open_sets_reuseaddr() {
-    UdpSocket s;
-    s.open(Family::IPv4);
-    int reuse = 0;
+// open() leaves the socket exclusive: SO_REUSEADDR is not set on it (until
+// v0.24.0 it was), so a second socket cannot be bound to the address and port
+// the first one holds. With the option on both, that bind succeeded and the
+// two shared the port, a datagram to it reaching whichever was bound last.
+void open_binds_exclusively() {
+    UdpSocket first;
+    first.open(Family::IPv4);
+    int reuse = 1;
     socklen_t len = sizeof(reuse);
-    const int r = ::getsockopt(s.fd(), SOL_SOCKET, SO_REUSEADDR, &reuse, &len);
-    check(r == 0 && reuse != 0, "open() does not leave SO_REUSEADDR set");
+    const int r = ::getsockopt(first.fd(), SOL_SOCKET, SO_REUSEADDR, &reuse, &len);
+    check(r == 0 && reuse == 0, "open() leaves SO_REUSEADDR set");
+    first.bind(TransportAddress::ipv4({127, 0, 0, 1}, 0));
+    const auto held = first.local_addr();
+
+    UdpSocket second;
+    second.open(Family::IPv4);
+    int error = 0;
+    try {
+        second.bind(held);
+    } catch (const std::system_error& e) {
+        error = e.code().value();
+    }
+    check(error == EADDRINUSE,
+          "a second socket is bound to the address and port the first one holds");
+
+    // So a datagram to the port is the first one's alone: it reads what was
+    // sent there, from the address the sender names.
+    UdpSocket sender;
+    sender.open(Family::IPv4);
+    sender.bind(TransportAddress::ipv4({127, 0, 0, 1}, 0));
+    const std::array<std::byte, 3> payload{std::byte{0xCA}, std::byte{0xFE}, std::byte{0xBA}};
+    sender.sendto(held, payload);
+    const auto got =
+        first.wait_readable(std::chrono::seconds(2)) ? first.recvfrom(64) : std::nullopt;
+    check(got && got->first == sender.local_addr() &&
+              got->second == Bytes(payload.begin(), payload.end()),
+          "a datagram to the port is not read by the socket that holds it");
 }
 
 // An open() that cannot get a new socket throws and leaves the object as it
@@ -167,7 +198,7 @@ int main() {
         void (*fn)();
     } cases[] = {
         {"open() twice", open_twice_closes_the_previous_socket},
-        {"open() sets SO_REUSEADDR", open_sets_reuseaddr},
+        {"open() binds exclusively", open_binds_exclusively},
         {"open() fails", failed_open_keeps_the_previous_socket},
         {"format_address()", format_address_holds_up},
         {"resolve()", resolve_holds_up},

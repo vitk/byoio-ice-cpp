@@ -93,16 +93,16 @@ constexpr unsigned kRelayBindAttempts = 64;
 // Real relay adapter for the TurnServerAgent: owns one UDP relay socket per
 // allocation.  AllocateRelaySocket binds a real socket -- on an even port when
 // the action asks for one, and never on the listening socket's port or on one
-// another relay holds -- and reports the address back; SendToPeer transmits
-// from the relay socket; FreeRelaySocket closes it.
+// another relay holds, no socket of this program sharing a port with another --
+// and reports the address back; SendToPeer transmits from the relay socket;
+// FreeRelaySocket closes it.
 // Permissions/channels are policy-only (enforced in core), so the adapter is a
 // no-op for them.  Incoming peer datagrams on a relay socket are fed back to
 // the agent as PeerDatagram events by the server loop below
 // (run_blocking_turn_server), not by execute().
 class RelayAdapter {
 public:
-    // `listener`: the port of the socket the agent's requests come to.
-    explicit RelayAdapter(std::uint16_t listener) : listener_(listener) {}
+    RelayAdapter() = default;
 
     std::map<TransportAddress, UdpSocket> relays;
 
@@ -111,25 +111,27 @@ public:
             case ServerAction::Kind::AllocateRelaySocket: {
                 // RFC 8656 §7.2: a request with EVEN-PORT and R = 0 is given an
                 // even port, so bind again while the system picks an odd one.
-                // Bind again while it picks the listening socket's port, which
-                // is not available, and while the map refuses a second relay on
-                // a port it holds: every socket here sets SO_REUSEADDR, so a
-                // bind to a port another holds succeeds, and a datagram to the
-                // port then reaches one of the two, whichever was bound last. A
-                // socket refused is open for an instant only, each attempt
-                // having a socket of its own, closed as the attempt ends. If
-                // none of kRelayBindAttempts binds keeps a socket, that is a
+                // No socket here shares a port with another: UdpSocket binds
+                // exclusively, so a port that the listening socket or another
+                // relay holds is refused by bind itself. (Until v0.24.0 every
+                // socket here set SO_REUSEADDR: that bind succeeded, and a
+                // datagram to the port reached one of the two, whichever was
+                // bound last.) Each attempt has a socket of its own, closed as
+                // the attempt ends, and a bind that fails is a failed attempt.
+                // If none of kRelayBindAttempts binds keeps a socket, that is a
                 // failure to bind, which the agent answers 508.
                 TransportAddress relayed;
                 bool kept = false;
                 for (unsigned attempt = 0; attempt < kRelayBindAttempts && !kept; ++attempt) {
                     UdpSocket sock;
                     sock.open(Family::IPv4);
-                    sock.bind(TransportAddress::ipv4({127, 0, 0, 1}, 0));
+                    try {
+                        sock.bind(TransportAddress::ipv4({127, 0, 0, 1}, 0));
+                    } catch (const std::system_error&) {
+                        continue;  // a port the system will not bind
+                    }
                     relayed = sock.local_addr();
-                    if (relayed.port == listener_ ||
-                        !relays.emplace(relayed, std::move(sock)).second)
-                        continue;
+                    relays.emplace(relayed, std::move(sock));
                     if (!a.even_port || relayed.port % 2 == 0) {
                         kept = true;
                         break;
@@ -165,9 +167,6 @@ public:
                 break;  // policy-only; enforced in core
         }
     }
-
-private:
-    std::uint16_t listener_;
 };
 
 // Drive the TURN server agent + relay adapter over a blocking listening socket
@@ -379,7 +378,7 @@ int main() {
             listen.bind(any4);
             bound.set_value(listen.local_addr());
             TurnServerAgent<> agent{&server_creds};
-            RelayAdapter relay{listen.local_addr().port};
+            RelayAdapter relay;
             run_blocking_turn_server(listen, agent, relay, Clock::now() + std::chrono::seconds(15),
                                      stop);
         } catch (...) {

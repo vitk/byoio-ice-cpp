@@ -10,26 +10,20 @@
 //       [--relay-tries=turn,stun,relay]
 //
 // Either port may be 0, for a free one; the READY line says what was bound.
-// The two free ports are made to differ, since each socket sets SO_REUSEADDR
-// and a datagram to a port two of them hold reaches one of them alone. The
-// same port asked for by name twice is refused. The program ends with
+// The same port asked for by name twice is refused. No socket of this program
+// shares a port with another: UdpSocket binds exclusively, so a port that a
+// listening socket or a relay holds is refused by bind itself, and a free port
+// the system hands out is one no socket here holds. The program ends with
 // RESULT ok when <seconds> have passed or when its stdin closes.
 //
 // A relay socket is bound on 127.0.0.1 to a free port, and bound again while
-// the system hands it an odd port when an even one was asked for, or the port
-// of a listening socket or of a relay already held: with SO_REUSEADDR that
-// bind succeeds, and while both are open a datagram to the port reaches one
-// of them, whichever was bound last. The system hands out one of those ports
-// about once in the size of the local port range for each, so
-// --relay-tries=... has it happen on purpose: before the free ports, the
-// relay is bound by name to the ports the list names, in its order, and each
-// goes through what a free port drawn there goes through. turn and stun are
-// the two listening sockets; relay is the relay held on the lowest port, and
-// asks for a free port when none is held. Each refused is a line: RELAY
-// <port> tried: bound, and taken. A try the system will not bind is one too
-// (RELAY <port> tried: not bound), and so is a free port drawn on one of
-// those ports (RELAY <port> drawn: taken), which is not to be seen outside a
-// long run.
+// the system hands it an odd port when an even one was asked for. A port that
+// is taken cannot be drawn, so --relay-tries=... has the bind tried there on
+// purpose: before the free port, the relay is bound by name to the ports the
+// list names, in its order. turn and stun are the two listening sockets; relay
+// is the relay held on the lowest port, and asks for a free port when none is
+// held. Each of those binds is refused, and is a line: RELAY <port> tried:
+// not bound (Address already in use).
 //
 // A nonce lives an hour here, by construction (byoio/stun/nonce.hpp), and
 // nothing can shorten that. With --nonce-expires-after-first-challenge the
@@ -97,15 +91,11 @@ constexpr std::size_t kStunSocket = 1;
 constexpr std::size_t kFirstRelaySocket = 2;
 // How many times a relay socket is bound before the request is reported as
 // one no socket could be bound for (examples/turn_echo.cpp has the same
-// number and the same loop): the port the system picks is even half the time,
-// and the longest run of odd ports seen in 20,000 binds on one host was 12.
-// The first binds may be the tries of --relay-tries, each of which is refused.
+// number and the same loop, without the tries): the port the system picks is
+// even half the time, and the longest run of odd ports seen in 20,000 binds on
+// one host was 12. The first binds may be the tries of --relay-tries, each of
+// which is refused.
 constexpr unsigned kRelayBindAttempts = 64;
-// How many times the STUN socket is bound for a free port other than the TURN
-// socket's before the program gives up. Two free ports are the same about
-// once in the size of the local port range, 28,232 on this host, so eight
-// draws in a row are not to be seen outside a proof that forces them.
-constexpr unsigned kFreePortDraws = 8;
 
 // A policy that keeps the two derived keys of the one user it knows, and has
 // no password to give: every key a request is authenticated with is one of
@@ -144,8 +134,9 @@ public:
     // port of a relay held.
     enum class Try { Turn, Stun, Relay };
 
-    // `listeners`: the two listening sockets' ports. `tries`: what each relay
-    // is bound to by name, in order, before a free port is kept.
+    // `listeners`: the two listening sockets' ports, which the tries of turn
+    // and of stun name. `tries`: the ports each relay is bound to by name, in
+    // order, before a free port is kept.
     Relays(const std::array<std::uint16_t, 2>& listeners, const std::vector<Try>& tries)
         : listeners_(listeners), tries_(tries) {}
 
@@ -158,21 +149,20 @@ public:
                 // transport address", and a request it cannot satisfy is
                 // answered 508. A request with EVEN-PORT and R = 0 is given an
                 // even port, so the socket is bound again while the system
-                // picks an odd one. A port a listening socket holds is not
-                // available, and the map takes one relay to a port: a second
-                // is refused by it, and so bound again. Every socket here sets
-                // SO_REUSEADDR, so a bind to a port another holds succeeds, and
-                // a datagram to the port then reaches one of the two,
-                // whichever was bound last -- a socket refused is open for an
-                // instant only, each attempt having a socket of its own,
-                // closed as the attempt ends. If none of kRelayBindAttempts
+                // picks an odd one. No socket here shares a port with another:
+                // UdpSocket binds exclusively, so a port that a listening
+                // socket or another relay holds is refused by bind itself --
+                // until v0.24.0 every socket here set SO_REUSEADDR, that bind
+                // succeeded, and a datagram to the port reached one of the two,
+                // whichever was bound last. Each attempt has a socket of its
+                // own, closed as the attempt ends. If none of kRelayBindAttempts
                 // binds keeps a socket, that is reported as a failure to bind,
                 // which the agent answers 508.
                 TransportAddress relayed;
                 bool kept = false;
                 for (unsigned attempt = 0; attempt < kRelayBindAttempts && !kept; ++attempt) {
-                    // The tries come first. Each names a port that is taken,
-                    // and is judged as a free port drawn there is.
+                    // The tries come first: each names a port that is taken,
+                    // and its bind is refused, as the log line then says.
                     const std::uint16_t asked =
                         attempt < tries_.size() ? asked_port(tries_[attempt]) : 0;
                     UdpSocket socket;
@@ -181,22 +171,14 @@ public:
                         socket.bind(TransportAddress::ipv4({127, 0, 0, 1}, asked));
                     } catch (const std::system_error& error) {
                         // A free port the system will not bind is a failure to
-                        // bind. A try it will not bind is refused as well.
+                        // bind. A try it will not bind is refused, and said.
                         if (asked == 0) throw;
                         interop::say("RELAY " + std::to_string(asked) + " tried: not bound (" +
                                      error.code().message() + ")");
                         continue;
                     }
                     relayed = socket.local_addr();
-                    const bool listener = std::find(listeners_.begin(), listeners_.end(),
-                                                    relayed.port) != listeners_.end();
-                    // The map takes one relay to a port and refuses a second
-                    // on one it holds: that is what keeps a relay off it.
-                    if (listener || !sockets_.emplace(relayed, std::move(socket)).second) {
-                        interop::say("RELAY " + std::to_string(relayed.port) +
-                                     (asked == 0 ? " drawn: taken" : " tried: bound, and taken"));
-                        continue;
-                    }
+                    sockets_.emplace(relayed, std::move(socket));
                     if (action.even_port && relayed.port % 2 != 0) {
                         sockets_.erase(relayed);  // an odd port, an even one asked for
                         continue;
@@ -312,28 +294,20 @@ int serve(std::uint16_t turn_port, std::uint16_t stun_port, int seconds, bool ex
     turn_socket.bind(TransportAddress::ipv4({127, 0, 0, 1}, turn_port));
     interop::LoggedSocket stun_socket;
     stun_socket.name = "stun";
-    // Each socket is opened with SO_REUSEADDR, so a second one asked for a
-    // free port can be bound to the first one's: the bind succeeds, and every
-    // datagram to that port then reaches one socket, whichever was bound last.
-    // Seen once (READY turn=49691 stun=49691): coturn's client's Allocates
-    // to the TURN port were answered by the STUN agent. The STUN socket is
-    // bound again until the two ports differ; a port asked for by name is
-    // kept, and two names that are the same are refused.
-    for (unsigned draw = 1;; ++draw) {
-        stun_socket.open(Family::IPv4);
-        stun_socket.bind(TransportAddress::ipv4({127, 0, 0, 1}, stun_port));
-        if (stun_socket.local_addr().port != turn_socket.local_addr().port) break;
-        if (stun_port != 0) {
-            throw std::runtime_error(
-                "ports: the TURN port and the STUN port are the same, and each socket would answer "
-                "the other's requests");
-        }
-        if (draw == kFreePortDraws) {
-            throw std::runtime_error(
-                "ports: the STUN socket drew the same port as the TURN socket " +
-                std::to_string(draw) + " times in a row");
-        }
+    // No socket here shares a port with another: UdpSocket binds exclusively,
+    // so a free port the system hands the STUN socket is one the TURN socket
+    // does not hold. (Until v0.24.0 each socket set SO_REUSEADDR, and a STUN
+    // socket asked for a free port could draw the TURN socket's own, the two
+    // then sharing it -- seen once, as READY turn=49691 stun=49691, with
+    // coturn's client's Allocates to the TURN port answered by the STUN
+    // agent.) The same port asked for by name twice is refused plainly here.
+    if (turn_port != 0 && stun_port == turn_port) {
+        throw std::runtime_error(
+            "ports: the TURN port and the STUN port are the same, and each socket would answer "
+            "the other's requests");
     }
+    stun_socket.open(Family::IPv4);
+    stun_socket.bind(TransportAddress::ipv4({127, 0, 0, 1}, stun_port));
     interop::say(std::string{"READY turn="} + std::to_string(turn_socket.local_addr().port) +
                  " stun=" + std::to_string(stun_socket.local_addr().port));
 
