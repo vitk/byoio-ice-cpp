@@ -396,7 +396,7 @@ public:
         // (see fire_timers): its deadline wakes nothing. Reported once it had
         // passed, the documented loop would be driven at a past instant, over
         // and over, until the Delete in flight was answered.
-        if (!allocation_gone_) consider(alloc_expiry_at_);
+        if (allocation_gone_ == GoneBy::None) consider(alloc_expiry_at_);
         for (const auto& [peer, p] : permissions_) {
             consider(p.refresh_at);
             consider(p.expiry_at);
@@ -536,19 +536,25 @@ private:
     Credentials creds_;
     byoio::stun::RetxPolicy retx_;
     bool reliable_ = false;
-    // Set when an ordinary Refresh is granted no lifetime while a Delete is
-    // in flight: the server has said the allocation is over, and the Delete
-    // reports the end by its own outcome. Until it does the client stays
-    // Deleting: no Send is taken, no tick expires the allocation or wakes
-    // for its deadline, and no grant to another Refresh brings it back. A
-    // Delete that then succeeds, or is answered 437, closes the allocation
-    // as ever; one that fails or gives up closes it after its Error
-    // (terminal_recover(), close_gone()). Nothing leaves Deleting for a
-    // live state while it is set: only terminal_recover() could, to
-    // Allocated, and it refuses to.
-    bool allocation_gone_ = false;
+    // Why the server has said an allocation is over while its Delete is in
+    // flight (allocation_gone_): an ordinary Refresh was granted no
+    // lifetime, or a 437 answered a request other than the Delete (RFC 8656
+    // §5). Of the two, the first to say so is kept. The Delete reports the
+    // end by its own outcome. Until it does the client stays Deleting: no
+    // Send is taken, no tick expires the allocation or wakes for its
+    // deadline, and no grant to another Refresh brings it back. A Delete
+    // that then succeeds, or is answered 437, closes the allocation as
+    // ever; one that fails or gives up closes it after its Error
+    // (terminal_recover(), close_gone()), saying which of the two had said
+    // so. Nothing leaves Deleting for a live state while it is set: only
+    // terminal_recover() could, to Allocated, and it refuses to.
+    enum class GoneBy { None, NoLifetime, AnotherRequest437 };
+    GoneBy allocation_gone_ = GoneBy::None;
+    // What each says of an allocation closed after it.
     static constexpr const char* kAllocationGoneNoLifetime =
         "allocation gone: a Refresh was granted no lifetime";
+    static constexpr const char* kAllocationGoneBy437 =
+        "allocation gone: a 437 answered another request";
     std::map<TxnId, Pending> pending_;
     std::map<TransportAddress, Permission> permissions_;
     std::map<std::uint16_t, Channel> channels_;

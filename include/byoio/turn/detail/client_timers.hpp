@@ -52,7 +52,7 @@ inline void TurnClient<CP>::fire_timers(TimePoint now) {
     // Not an allocation the server said was over while a Delete is in flight
     // (allocation_gone_): the Delete reports the end by its own outcome, and a
     // tick here cancelled it before its reply, which then had no event.
-    if (alloc_expiry_at_ && !allocation_gone_ && now >= *alloc_expiry_at_) {
+    if (alloc_expiry_at_ && allocation_gone_ == GoneBy::None && now >= *alloc_expiry_at_) {
         state_ = State::Closed;
         cancel_all();
         emit(TurnClientEvent{
@@ -169,7 +169,7 @@ inline bool TurnClient<CP>::terminal_recover(std::uint16_t method,
         // Unless the server has said the allocation is over: there is none
         // to return to. The caller reports the Delete's failure, then closes
         // the allocation (close_gone()).
-        if (allocation_gone_) return true;
+        if (allocation_gone_ != GoneBy::None) return true;
         state_ = State::Allocated;
     }
     return false;
@@ -181,14 +181,17 @@ template <class CP>
 inline void TurnClient<CP>::close_gone() {
     state_ = State::Closed;
     cancel_all();
-    emit(TurnClientEvent{TurnClientEvent::Kind::AllocationClosed,
-                         {},
-                         {},
-                         0,
-                         {},
-                         0,
-                         {},
-                         Error{ErrorCategory::Transaction, 0, kAllocationGoneNoLifetime}});
+    emit(TurnClientEvent{
+        TurnClientEvent::Kind::AllocationClosed,
+        {},
+        {},
+        0,
+        {},
+        0,
+        {},
+        Error{ErrorCategory::Transaction, 0,
+              allocation_gone_ == GoneBy::AnotherRequest437 ? kAllocationGoneBy437
+                                                            : kAllocationGoneNoLifetime}});
 }
 
 template <class CP>

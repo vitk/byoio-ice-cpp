@@ -287,7 +287,8 @@ inline result<void, Error> TurnClient<CP>::handle_refresh_success(Pending& p,
     // 437 closes it as ever.
     if (*lifetime == 0) {
         if (state_ == State::Deleting) {
-            allocation_gone_ = true;
+            // The first of the two to say the allocation is over is kept.
+            if (allocation_gone_ == GoneBy::None) allocation_gone_ = GoneBy::NoLifetime;
             emit(TurnClientEvent{
                 TurnClientEvent::Kind::Error,
                 {},
@@ -313,8 +314,9 @@ inline result<void, Error> TurnClient<CP>::handle_refresh_success(Pending& p,
     }
     // The server has said this allocation is over (allocation_gone_), and
     // the Delete in flight has not reported its outcome: a grant to another
-    // Refresh does not bring the allocation back. It is not applied, and said.
-    if (allocation_gone_) {
+    // Refresh does not bring the allocation back. It is not applied, and said
+    // as it was said to be over.
+    if (allocation_gone_ != GoneBy::None) {
         emit(TurnClientEvent{
             TurnClientEvent::Kind::Error,
             {},
@@ -324,7 +326,9 @@ inline result<void, Error> TurnClient<CP>::handle_refresh_success(Pending& p,
             0,
             {},
             Error{ErrorCategory::Transaction, 0,
-                  "Refresh success not applied: the allocation was granted no lifetime"}});
+                  allocation_gone_ == GoneBy::AnotherRequest437
+                      ? "Refresh success not applied: a 437 answered another request"
+                      : "Refresh success not applied: the allocation was granted no lifetime"}});
         return {};
     }
     alloc_.lifetime = *lifetime;
@@ -403,29 +407,55 @@ inline result<void, Error> TurnClient<CP>::handle_error(Pending& p, const TurnMe
         case 437: {
             // RFC 8656 §5: "A client receiving a 437 error response to a
             // request other than Allocate MUST assume the allocation no
-            // longer exists." §8.3: a 437 answering a delete means the
-            // allocation is already gone, so the delete has effectively
-            // succeeded. Retransmitted deletes produce 437 per §8.2.
-            const bool deleting =
-                state_ == State::Deleting || (p.method == kMethodRefresh && p.lifetime == 0);
+            // longer exists." §8.3: "If the client receives a 437 (Allocation
+            // Mismatch) error response to a request to delete the allocation,
+            // then the allocation no longer exists and it should consider its
+            // request as having effectively succeeded." Retransmitted deletes
+            // produce 437 per §8.2.
+            //
+            // The response is read as answering the request it names, as
+            // every other outcome here is. A 437 to the Delete completes it.
+            // A 437 to another request while a Delete is in flight fails
+            // that request and says the allocation is gone: the Delete
+            // reports the end by its own outcome (allocation_gone_). Taken
+            // as the Delete's whichever request it answered, it reported the
+            // Delete complete with that request's peer, cancelled the
+            // Delete, and the Delete's own reply then had no event to report.
+            if (p.method == kMethodRefresh && p.lifetime == 0) {
+                state_ = State::Closed;
+                cancel_all();
+                emit(TurnClientEvent{
+                    TurnClientEvent::Kind::AllocationClosed,
+                    {},
+                    {},
+                    0,
+                    {},
+                    0,
+                    {},
+                    Error{ErrorCategory::Transaction, code, "allocation gone (delete complete)"}});
+                return {};
+            }
             // Copy what the event needs before cancel_all() clears the
             // pending map `p` lives in (the caller only re-erases by key,
             // which is a safe no-op once emptied).
-            const auto peer = p.peer;
-            const auto channel = p.channel;
+            auto failure = TurnClientEvent{TurnClientEvent::Kind::Error,
+                                           {},
+                                           {},
+                                           0,
+                                           p.peer,
+                                           p.channel,
+                                           {},
+                                           Error{ErrorCategory::Transaction, code,
+                                                 reason.value_or("allocation no longer exists")}};
+            if (state_ == State::Deleting) {
+                // The first of the two to say the allocation is over is kept.
+                if (allocation_gone_ == GoneBy::None) allocation_gone_ = GoneBy::AnotherRequest437;
+                emit(std::move(failure));
+                return {};
+            }
             state_ = State::Closed;
             cancel_all();
-            emit(TurnClientEvent{
-                deleting ? TurnClientEvent::Kind::AllocationClosed : TurnClientEvent::Kind::Error,
-                {},
-                {},
-                0,
-                peer,
-                channel,
-                {},
-                Error{ErrorCategory::Transaction, code,
-                      deleting ? "allocation gone (delete complete)"
-                               : reason.value_or("allocation no longer exists")}});
+            emit(std::move(failure));
             return {};
         }
         default: {

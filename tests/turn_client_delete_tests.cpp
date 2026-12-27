@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -137,6 +138,53 @@ void check_closed_gone(Harness& h) {
     CHECK(!h.tc.poll_write().has_value());
     CHECK(!h.tc.poll_timeout().has_value());
     CHECK(h.tc.closed());
+}
+
+// Every event queued, in order.
+std::vector<TurnClientEvent> all_events(Harness& h) {
+    std::vector<TurnClientEvent> out;
+    while (const auto ev = h.poll_event()) out.push_back(*ev);
+    return out;
+}
+
+// How many of the events end an allocation.
+int closures(const std::vector<TurnClientEvent>& events) {
+    return static_cast<int>(
+        std::count_if(events.begin(), events.end(), [](const TurnClientEvent& ev) {
+            return ev.kind == TurnClientEvent::Kind::AllocationClosed;
+        }));
+}
+
+// A policy under which a request gives up 30 seconds after it was sent and
+// nothing retransmits: the wake-ups are the give-ups alone.
+RetxPolicy give_up_at_30s() {
+    RetxPolicy rp{};
+    rp.rto = Seconds{1};
+    rp.max_retrans = 0;
+    rp.final_wait_multiplier = 30.0;
+    return rp;
+}
+
+// An allocation, a CreatePermission for `peer` and then a Delete, both left
+// in flight. Both clocks start at the epoch -- the client's too, whichever
+// instant the harness was built at -- and the Allocated event is read.
+struct PermissionAndDelete {
+    TxnId permission;
+    TxnId deleting;
+};
+
+PermissionAndDelete permission_and_delete(Harness& h, TransportAddress peer) {
+    TurnClientTestAccess::set_now(TimePoint{});
+    h.tc.set_now(TimePoint{});
+    allocate_ok(h, 600);
+    h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+    const auto permission = turn_txn_of(to_span(h.drain_one().bytes));
+    return {permission, sent(h, TurnClientCmd::Kind::Delete)};
+}
+
+// The 437 the server answers a request of an allocation it does not hold.
+Bytes mismatch(TxnId txn, std::uint16_t method) {
+    return sign(make_error(txn, method, 437, "Allocation Mismatch"));
 }
 
 // An input at `at`: the clock is set first, as the README's contract asks of
@@ -1396,5 +1444,302 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         if (how == How::Alternate) {
             CHECK(h.tc.alternate_server() == std::optional<TransportAddress>{alternate});
         }
+    }
+
+    // RFC 8656 §5: "A client receiving a 437 error response to a request
+    // other than Allocate MUST assume the allocation no longer exists." A
+    // request other than the Delete, answered 437 while the Delete is in
+    // flight, fails by it, and the allocation is gone from then on: the
+    // Delete reports the end by its own outcome, whichever it is. Read as
+    // the Delete's, whichever request it answered, the 437 reported the
+    // Delete complete with that request's peer, cancelled the Delete, and
+    // the Delete's own reply then had no event to report.
+    TEST_CASE(
+        "A 437 answering a CreatePermission while the Delete is in flight fails the permission and "
+        "leaves the end to the Delete") {
+        enum class Outcome { Success, Mismatch, Failure, Timeout };
+        Outcome outcome = Outcome::Success;
+        SUBCASE("the Delete's success closes the allocation") {}
+        SUBCASE("the Delete's own 437 closes the allocation") {
+            outcome = Outcome::Mismatch;
+        }
+        SUBCASE("a failed Delete: the allocation closes after its Error") {
+            outcome = Outcome::Failure;
+        }
+        SUBCASE("the Delete gives up: the allocation closes after its Error") {
+            outcome = Outcome::Timeout;
+        }
+        Harness h{give_up_at_30s()};
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 9}, 4000);
+        const auto [permission, deleting] = permission_and_delete(h, peer);
+        h.deliver(mismatch(permission, kMethodCreatePermission));
+        // One event, the permission's own failure with its peer on it, and
+        // the client is neither closed nor allocated.
+        const auto said = all_events(h);
+        REQUIRE(said.size() == 1);
+        CHECK(said[0].kind == TurnClientEvent::Kind::Error);
+        CHECK(said[0].peer == peer);
+        CHECK(said[0].error.category == ErrorCategory::Transaction);
+        CHECK(said[0].error.code == 437);
+        CHECK(said[0].error.message == std::optional<std::string>{"Allocation Mismatch"});
+        check_still_deleting(h);
+        // The Delete is the one request still pending: its give-up is the one
+        // wake-up, and a tick says and sends nothing.
+        const auto give_up = TimePoint{} + Seconds{30};
+        CHECK(h.tc.poll_timeout() == std::optional<TimePoint>{give_up});
+        h.advance(Seconds{1});
+        CHECK(!h.tc.poll_event().has_value());
+        CHECK(!h.tc.poll_write().has_value());
+        check_still_deleting(h);
+        CHECK(h.tc.poll_timeout() == std::optional<TimePoint>{give_up});
+
+        // The clock is at the first second. The Delete's outcome, at the
+        // second or at its give-up.
+        const auto at = TimePoint{} + Seconds{2};
+        switch (outcome) {
+            case Outcome::Success:
+                deliver_at(h, at, sign(refresh_success(deleting, 0)));
+                break;
+            case Outcome::Mismatch:
+                deliver_at(h, at, mismatch(deleting, kMethodRefresh));
+                break;
+            case Outcome::Failure:
+                deliver_at(h, at, sign(make_error(deleting, kMethodRefresh, 400, "Bad Request")));
+                break;
+            case Outcome::Timeout:
+                h.advance(Seconds{29});
+                break;
+        }
+        const auto rest = all_events(h);
+        if (outcome == Outcome::Failure || outcome == Outcome::Timeout) {
+            // The Delete's own failure is reported, and after it the one
+            // event that ends the allocation, saying what had said it was
+            // gone.
+            REQUIRE(rest.size() == 2);
+            CHECK(rest[0].kind == TurnClientEvent::Kind::Error);
+            CHECK(rest[0].peer == TransportAddress{});
+            CHECK(rest[0].error.category == ErrorCategory::Transaction);
+            CHECK(rest[0].error.code == (outcome == Outcome::Failure ? 400 : 0));
+            CHECK(rest[0].error.message == std::optional<std::string>{outcome == Outcome::Failure
+                                                                          ? "Bad Request"
+                                                                          : "request timeout"});
+            CHECK(rest[1].kind == TurnClientEvent::Kind::AllocationClosed);
+            CHECK(rest[1].error.category == ErrorCategory::Transaction);
+            CHECK(rest[1].error.code == 0);
+            CHECK(rest[1].error.message ==
+                  std::optional<std::string>{"allocation gone: a 437 answered another request"});
+        } else {
+            REQUIRE(rest.size() == 1);
+            CHECK(rest[0].kind == TurnClientEvent::Kind::AllocationClosed);
+            CHECK(rest[0].error.code == (outcome == Outcome::Mismatch ? 437 : 0));
+            if (outcome == Outcome::Mismatch) {
+                CHECK(rest[0].error.message ==
+                      std::optional<std::string>{"allocation gone (delete complete)"});
+            } else {
+                CHECK(rest[0].error.category == ErrorCategory::Ok);
+            }
+        }
+        // Exactly one event ends the allocation in the whole run.
+        CHECK(closures(said) + closures(rest) == 1);
+        // Closed, with nothing armed or left to send: nothing more is taken,
+        // and a tick says nothing.
+        CHECK(h.tc.closed());
+        CHECK(!h.tc.poll_timeout().has_value());
+        CHECK(send_refused(h));
+        h.advance(Seconds{600});
+        CHECK(!h.tc.poll_event().has_value());
+        CHECK(!h.tc.poll_write().has_value());
+        CHECK(h.tc.closed());
+    }
+
+    // The same of an ordinary Refresh and of a ChannelBind, answered 437
+    // while the Delete is in flight: each fails by it, with what identifies
+    // it on the event, and the Delete's success then ends the allocation.
+    TEST_CASE(
+        "A 437 answering an ordinary Refresh or a ChannelBind while the Delete is in flight fails "
+        "that request") {
+        bool bound = false;
+        SUBCASE("an ordinary Refresh") {}
+        SUBCASE("a ChannelBind") {
+            bound = true;
+        }
+        const auto channel = static_cast<std::uint16_t>(bound ? 0x4100 : 0);
+        const auto method = static_cast<std::uint16_t>(bound ? kMethodChannelBind : kMethodRefresh);
+        Harness h{give_up_at_30s()};
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 9}, 4000);
+        TurnClientTestAccess::set_now(TimePoint{});
+        allocate_ok(h, 600);
+        h.send(make_cmd(bound ? TurnClientCmd::Kind::ChannelBind : TurnClientCmd::Kind::Refresh,
+                        peer, channel));
+        const auto other = turn_txn_of(to_span(h.drain_one().bytes));
+        const auto deleting = sent(h, TurnClientCmd::Kind::Delete);
+        h.deliver(mismatch(other, method));
+        // One event, the request's own failure, with the channel of a bind
+        // on it and the peer of one that names a peer.
+        const auto said = all_events(h);
+        REQUIRE(said.size() == 1);
+        CHECK(said[0].kind == TurnClientEvent::Kind::Error);
+        CHECK(said[0].peer == (bound ? peer : TransportAddress{}));
+        CHECK(said[0].channel == channel);
+        CHECK(said[0].error.category == ErrorCategory::Transaction);
+        CHECK(said[0].error.code == 437);
+        check_still_deleting(h);
+        deliver_at(h, TimePoint{} + Seconds{2}, sign(refresh_success(deleting, 0)));
+        const auto rest = all_events(h);
+        REQUIRE(rest.size() == 1);
+        CHECK(rest[0].kind == TurnClientEvent::Kind::AllocationClosed);
+        CHECK(rest[0].error.category == ErrorCategory::Ok);
+        CHECK(closures(said) + closures(rest) == 1);
+        CHECK(h.tc.closed());
+        CHECK(!h.tc.poll_timeout().has_value());
+        CHECK(send_refused(h));
+    }
+
+    // The other order: the Delete's own reply comes first and ends the
+    // allocation, and a 437 to another request after it is for no
+    // transaction of the client's. One closure, whichever order.
+    TEST_CASE(
+        "The Delete's reply before a 437 to another request: one closure and nothing for the 437") {
+        bool answered_437 = false;
+        SUBCASE("the Delete's success") {}
+        SUBCASE("the Delete's own 437") {
+            answered_437 = true;
+        }
+        Harness h;
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 9}, 4000);
+        const auto [permission, deleting] = permission_and_delete(h, peer);
+        deliver_at(
+            h, TimePoint{} + Seconds{2},
+            answered_437 ? mismatch(deleting, kMethodRefresh) : sign(refresh_success(deleting, 0)));
+        const auto ended = all_events(h);
+        REQUIRE(ended.size() == 1);
+        CHECK(ended[0].kind == TurnClientEvent::Kind::AllocationClosed);
+        CHECK(ended[0].error.code == (answered_437 ? 437 : 0));
+        CHECK(h.tc.closed());
+        // The 437 is for no transaction of the client's now.
+        h.deliver(mismatch(permission, kMethodCreatePermission));
+        const auto after = all_events(h);
+        CHECK(after.empty());
+        CHECK(closures(ended) + closures(after) == 1);
+        CHECK(h.tc.closed());
+        CHECK(!h.tc.poll_timeout().has_value());
+        CHECK(send_refused(h));
+    }
+
+    // The sequence the v0.24.0 review reported: two Refresh requests, a
+    // CreatePermission and a Delete in flight; the first Refresh is granted
+    // no lifetime, a tick passes, the second is granted 600 seconds, and
+    // then the permission is answered 437. Each reply is said for the
+    // request it answered, the allocation waits for its Delete, and the
+    // close says what first said it was over: the Refresh granted no
+    // lifetime.
+    TEST_CASE(
+        "After a Refresh is granted no lifetime a 437 to another request leaves the end to the "
+        "Delete") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 9}, 4000);
+        allocate_ok(h, 600);
+        const auto first = sent(h, TurnClientCmd::Kind::Refresh);
+        const auto second = sent(h, TurnClientCmd::Kind::Refresh);
+        h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+        const auto permission = turn_txn_of(to_span(h.drain_one().bytes));
+        const auto deleting = sent(h, TurnClientCmd::Kind::Delete);
+        zero_said(h, first);
+        // A tick, under the default policy: the requests still pending are
+        // retransmitted, and nothing is said.
+        h.advance(Seconds{1});
+        CHECK(!h.tc.poll_event().has_value());
+        h.drain_outbound();
+        h.deliver(sign(refresh_success(second, 600)));
+        const auto granted = one_event(h);
+        CHECK(granted.kind == TurnClientEvent::Kind::Error);
+        CHECK(granted.error.message ==
+              std::optional<std::string>{
+                  "Refresh success not applied: the allocation was granted no lifetime"});
+        h.deliver(mismatch(permission, kMethodCreatePermission));
+        const auto refused = one_event(h);
+        CHECK(refused.kind == TurnClientEvent::Kind::Error);
+        CHECK(refused.peer == peer);
+        CHECK(refused.error.code == 437);
+        check_still_deleting(h);
+        h.deliver(sign(make_error(deleting, kMethodRefresh, 400, "Bad Request")));
+        const auto failed = next_event(h);
+        CHECK(failed.kind == TurnClientEvent::Kind::Error);
+        CHECK(failed.error.code == 400);
+        check_closed_gone(h);
+    }
+
+    // After a 437 said the allocation was gone, what another Refresh is
+    // answered meanwhile does not bring it back: a grant is not applied, and
+    // a grant of no lifetime is no news. Each is said for the Refresh, and
+    // the close says what first said the allocation was over: the 437.
+    TEST_CASE(
+        "Another Refresh answered after a 437 said the allocation was gone brings nothing back") {
+        bool granted = true;
+        SUBCASE("granted 600 seconds") {}
+        SUBCASE("granted no lifetime") {
+            granted = false;
+        }
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 9}, 4000);
+        allocate_ok(h, 600);
+        const auto second = sent(h, TurnClientCmd::Kind::Refresh);
+        h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+        const auto permission = turn_txn_of(to_span(h.drain_one().bytes));
+        const auto deleting = sent(h, TurnClientCmd::Kind::Delete);
+        h.deliver(mismatch(permission, kMethodCreatePermission));
+        CHECK(all_events(h).size() == 1);
+        h.deliver(sign(refresh_success(second, granted ? 600 : 0)));
+        const auto said = one_event(h);
+        CHECK(said.kind == TurnClientEvent::Kind::Error);
+        CHECK(said.error.category == ErrorCategory::Transaction);
+        CHECK(said.error.code == 0);
+        CHECK(said.error.message ==
+              std::optional<std::string>{granted ? "Refresh success not applied: a 437 answered "
+                                                   "another request"
+                                                 : "Refresh success with LIFETIME zero"});
+        check_still_deleting(h);
+        h.deliver(sign(make_error(deleting, kMethodRefresh, 400, "Bad Request")));
+        const auto failed = next_event(h);
+        CHECK(failed.kind == TurnClientEvent::Kind::Error);
+        CHECK(failed.error.code == 400);
+        // The one event that ends the allocation, the client closed with
+        // nothing armed or left to send, and nothing more taken.
+        const auto ev = one_event(h);
+        CHECK(ev.kind == TurnClientEvent::Kind::AllocationClosed);
+        CHECK(ev.error.category == ErrorCategory::Transaction);
+        CHECK(ev.error.message ==
+              std::optional<std::string>{"allocation gone: a 437 answered another request"});
+        CHECK(h.tc.closed());
+        CHECK(!h.tc.poll_timeout().has_value());
+        CHECK(send_refused(h));
+        h.advance(Seconds{1});
+        CHECK(!h.tc.poll_event().has_value());
+    }
+
+    // With no Delete in flight, a 437 to a request other than the Delete
+    // ends the allocation on the response, as it always did: the request's
+    // failure is the one event, and the allocation is closed.
+    TEST_CASE("A 437 on a CreatePermission with no Delete in flight closes the allocation") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 9}, 4000);
+        allocate_ok(h, 600);
+        h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+        const auto permission = turn_txn_of(to_span(h.drain_one().bytes));
+        h.deliver(mismatch(permission, kMethodCreatePermission));
+        const auto events = all_events(h);
+        REQUIRE(events.size() == 1);
+        CHECK(events[0].kind == TurnClientEvent::Kind::Error);
+        CHECK(events[0].peer == peer);
+        CHECK(events[0].error.category == ErrorCategory::Transaction);
+        CHECK(events[0].error.code == 437);
+        CHECK(events[0].error.message == std::optional<std::string>{"Allocation Mismatch"});
+        CHECK(closures(events) == 0);
+        CHECK(h.tc.closed());
+        CHECK(!h.tc.poll_timeout().has_value());
+        CHECK(send_refused(h));
     }
 }

@@ -32,7 +32,29 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **A 437 answering a request other than the `Delete` no longer reports the
+  `Delete` complete while the `Delete` is in flight (RFC 8656 §5; a behaviour
+  change).** RFC 8656 §5: "A client receiving a 437 error response to a
+  request other than Allocate MUST assume the allocation no longer exists."
+  §8.3 has a 437 answering a request to delete the allocation mean the
+  request effectively succeeded. The client took any 437 that arrived while a
+  `Delete` was in flight as answering the `Delete`, whichever request it
+  answered: it reported `AllocationClosed` saying `allocation gone (delete
+  complete)` with the other request's peer on the event, cancelled the
+  `Delete`, and the `Delete`'s own reply then had no event to report. A 437
+  is read as answering the request it names now. One to the `Delete` closes
+  the allocation, as before. One to another request while a `Delete` is in
+  flight fails that request, by an `Error` with its peer and the server's
+  reason, and says the allocation is gone; the `Delete` reports the end by its
+  own outcome, as it does after a Refresh granted no lifetime: its success or
+  its own 437 closes the allocation, a failure or a timeout closes it after
+  the `Error`. That `AllocationClosed` says which said the allocation was
+  over, a Refresh granted no lifetime or a 437 to another request, the first
+  of the two, and so does an `Error` for a grant to another Refresh meanwhile.
+  With no `Delete` in flight, another request's 437 closes the allocation on
+  the response, as before.
 
 ## [0.24.0] — 2026-12-27
 
