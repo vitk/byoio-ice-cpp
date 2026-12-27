@@ -123,7 +123,8 @@ people reading the history -- not a compatibility promise.
   operation failed with an authentication error. A 438 is retried now
   whatever realm it carries: under that realm and its nonce, with a key
   derived from that realm, as a 401 with a new realm always was. What refuses
-  a challenge is as it was: no realm or no nonce, and the third retry.
+  a challenge is as it was: no realm or no nonce, and a fourth retry -- three
+  are made for each operation.
 - **No relay socket of the interoperability server, or of `turn_echo`, is
   kept on a port that a listening socket or another relay holds.** RFC 8656
   §7.2: the server "allocates any available relayed transport address". Both
