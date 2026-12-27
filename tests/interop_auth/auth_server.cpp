@@ -23,7 +23,9 @@
 // list names, in its order. turn and stun are the two listening sockets; relay
 // is the relay held on the lowest port, and asks for a free port when none is
 // held. Each of those binds is refused, and is a line: RELAY <port> tried:
-// not bound (Address already in use).
+// not bound (address in use) -- the error compared by its value and named in
+// this program's words, as the driver reads it on any system; any other error
+// that kept the port is said by its value and the system's text.
 //
 // A nonce lives an hour here, by construction (byoio/stun/nonce.hpp), and
 // nothing can shorten that. With --nonce-expires-after-first-challenge the
@@ -96,6 +98,15 @@ constexpr std::size_t kFirstRelaySocket = 2;
 // one host was 12. The first binds may be the tries of --relay-tries, each of
 // which is refused.
 constexpr unsigned kRelayBindAttempts = 64;
+
+// What a relay's bind by name was refused by, for the line the driver reads:
+// this program's own words where the error is the one a taken port is refused
+// by, and the error's value with the system's text for any other. The
+// system's wording of an error is not the same on every system.
+[[nodiscard]] std::string not_bound_by(const std::system_error& error) {
+    if (error.code() == std::errc::address_in_use) return "address in use";
+    return "error " + std::to_string(error.code().value()) + ": " + error.code().message();
+}
 
 // A policy that keeps the two derived keys of the one user it knows, and has
 // no password to give: every key a request is authenticated with is one of
@@ -174,7 +185,7 @@ public:
                         // bind. A try it will not bind is refused, and said.
                         if (asked == 0) throw;
                         interop::say("RELAY " + std::to_string(asked) + " tried: not bound (" +
-                                     error.code().message() + ")");
+                                     not_bound_by(error) + ")");
                         continue;
                     }
                     relayed = socket.local_addr();

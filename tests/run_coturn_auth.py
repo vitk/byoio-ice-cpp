@@ -84,8 +84,11 @@ RESULT line is one observation among its datagrams, never the proof.
                                  bind to a listening socket's port, or to
                                  another relay's, is refused. Made to bind
                                  each relay there before a free port, each
-                                 refusal is said, and the server answers on
-                                 after a relay tried its port.
+                                 refusal is said in the server's own words
+                                 (the error by its value, whatever the system
+                                 calls it), a try said otherwise is refused,
+                                 and the server answers on after a relay
+                                 tried its port.
 coturn's client chooses its channel numbers from 0x4000 through 0x7FFF, the
 range of RFC 5766. RFC 8656, Section 12.2 allows 0x4000 through 0x4FFF and
 asks for a 400 outside it, which is this server's answer, so most runs of the
@@ -1456,16 +1459,28 @@ def scenario_client_refused(client, server, turnserver, uclient):
 
 # ---- this server's relay sockets, and the ports they are kept off (RFC 8656, Section 7.2) ----
 
+# The end of the line auth_server writes for a try its bind was refused by the
+# port being taken: the error named by its value, in the server's own words,
+# the same on every system.
+TAKEN = " tried: not bound (address in use)"
+
 
 def relay_tries(log):
     """The ports auth_server says it tried to bind a relay to by name and could
     not, in order: one RELAY line per try, saying the bind was refused because
-    the port is taken."""
-    return [
-        int(line.split()[1])
-        for line in log.lines
-        if line.startswith("RELAY ") and line.endswith(" tried: not bound (Address already in use)")
-    ]
+    the port is taken. A try the server could not bind for any other reason is
+    refused here, by the server's own line: the system's wording of an error is
+    not read."""
+    ports = []
+    for line in log.lines:
+        if not line.startswith("RELAY ") or " tried: not bound (" not in line:
+            continue
+        require(
+            line.endswith(TAKEN),
+            f"auth_server could not bind a relay to a port it tried by name, and not because the port is taken: {line}",
+        )
+        ports.append(int(line.split()[1]))
+    return ports
 
 
 def scenario_client_relay_taken(client, server, turnserver, uclient):
@@ -1474,7 +1489,8 @@ def scenario_client_relay_taken(client, server, turnserver, uclient):
     UdpSocket binds exclusively, so a bind to such a port is refused. Made to
     bind each relay to the TURN port, the STUN port and the port of the relay it
     holds before it binds a free one (--relay-tries=turn,stun,relay), each bind
-    is refused and the server says so; the first relay is on neither listening
+    is refused and the server says so, in its own words: the error by its
+    value, not by the system's; the first relay is on neither listening
     port, the second on neither and not on the first; and the TURN socket goes
     on answering after relays tried to bind to its port."""
     with OurServer(server, "--relay-tries=turn,stun,relay") as ours:

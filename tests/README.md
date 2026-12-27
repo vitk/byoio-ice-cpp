@@ -162,10 +162,13 @@ another, since `UdpSocket` binds exclusively, so a bind to such a port is
 refused. The server has an option that has the bind tried on purpose,
 `--relay-tries=turn,stun,relay`, under which each relay is bound to the TURN
 port, the STUN port and the port of the relay already held before a free one,
-and each refusal is a line of its log. S12 runs it so: the first relay is on
-neither listening port, the second on neither and not on the first, the log
-names the three tries in order, each refused as taken, and the TURN socket
-answers on after relays tried to bind to its port. The relay adapter
+and each refusal is a line of its log, naming the error by its value in the
+server's own words rather than in the system's. S12 runs it so: the first
+relay is on neither listening port, the second on neither and not on the
+first, the log names the three tries in order, each refused as taken, and the
+TURN socket answers on after relays tried to bind to its port; a try the
+server could not bind for any other reason fails it, by the server's own
+line. The relay adapter
 of `examples/turn_echo.cpp` has the same loop, without the tries.
 
 The peer's own Allocate success carries the three attributes of RFC 8656

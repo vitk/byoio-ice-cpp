@@ -55,6 +55,16 @@ people reading the history -- not a compatibility promise.
   of the two, and so does an `Error` for a grant to another Refresh meanwhile.
   With no `Delete` in flight, another request's 437 closes the allocation on
   the response, as before.
+- **The coturn driver's S12 reads the interoperability server's own words for
+  a refused relay bind, not the system's wording of the error.** The server
+  said each try of `--relay-tries` as the system words the error a taken port
+  is refused by (`Address already in use` on glibc), through
+  `std::error_code::message()`, and the driver matched that text, so the
+  scenario held only where the system's wording is that one. The server
+  compares the error with `std::errc::address_in_use` now and writes
+  `address in use`, and names any other error by its value and the system's
+  text; the driver refuses a try said otherwise, by the server's own line.
+  In the tests alone: no line of the library changes.
 
 ## [0.24.0] — 2026-12-27
 
