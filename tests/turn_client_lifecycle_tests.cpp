@@ -142,9 +142,18 @@ TEST_CASE("TURN challenges cannot indefinitely restart a pending request") {
         h.deliver(make_error(turn_txn_of(to_span(packet.bytes)), kMethodAllocate, 438,
                              "Stale Nonce", "example.org", "nonce3"));
     }
-    SUBCASE("438 may not change realm") {
+    // RFC 8489 §9.2.5 has a 438 retried whatever realm it carries (see the
+    // case of that name in turn_client_auth_tests.cpp), so a changed realm is
+    // no refusal: the budget is what ends these, as it ends the ones above.
+    SUBCASE("438s that change the realm are renewed only within the operation budget") {
+        for (int i = 1; i <= 2; ++i) {
+            h.deliver(make_error(turn_txn_of(to_span(packet.bytes)), kMethodAllocate, 438,
+                                 "Stale Nonce", "realm" + std::to_string(i),
+                                 "nonce" + std::to_string(i)));
+            packet = h.drain_one();
+        }
         h.deliver(make_error(turn_txn_of(to_span(packet.bytes)), kMethodAllocate, 438,
-                             "Stale Nonce", "other-realm", "nonce1"));
+                             "Stale Nonce", "realm3", "nonce3"));
     }
     CHECK_FALSE(h.tc.poll_write());
     CHECK_FALSE(h.tc.poll_timeout());

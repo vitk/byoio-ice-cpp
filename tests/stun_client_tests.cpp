@@ -719,6 +719,86 @@ TEST_CASE("unchanged credentials on 401 stop retries; fresh 438 challenges are b
     CHECK(error->error.category == ErrorCategory::Auth);
 }
 
+// RFC 8489 §9.2.5: "If the response is an error response with an error code
+// of 438 (Stale Nonce), the client MUST retry the request, using the new
+// NONCE attribute supplied in the 438 (Stale Nonce) response." Section 9.2.4
+// has the 438 carry REALM, and nothing has it be the realm the request had: a
+// server whose realm changed answers under the new one. The client refused
+// that as a repeated challenge, a 438 being retried only with the realm it
+// had signed with. It is retried now under the realm the 438 carries, and
+// signed under a key derived from that realm -- which NullCrypto's HMAC
+// cannot tell from another, so the client here is the real one.
+TEST_CASE("a 438 carrying another realm is retried under it, key included") {
+    using RealClient = StunClientTransaction<byoio::crypto::OpenSSLCrypto>;
+    RealClient tc;
+    tc.set_now(TimePoint{});
+    (void)tc.handle_write(make_cmd("alice", "secret"));
+    auto out = tc.poll_write();
+    REQUIRE(out.has_value());
+    tc.handle_read({server, make_error(stun_txn_of(to_span(out->bytes)), 401, "Unauthenticated",
+                                       "example.org", "nonce123")});
+    auto out2 = tc.poll_write();
+    REQUIRE(out2.has_value());
+
+    tc.handle_read({server, make_error(stun_txn_of(to_span(out2->bytes)), 438, "Stale Nonce",
+                                       "other.example", "nonce456")});
+    auto out3 = tc.poll_write();
+    REQUIRE(out3.has_value());
+    CHECK(!tc.poll_event().has_value());
+
+    // The retry carries the 438's realm and nonce, the username, and an
+    // integrity attribute that is the key derived under that realm, and not
+    // the one derived under the first realm.
+    auto decoded = decode(to_span(out3->bytes));
+    REQUIRE(decoded);
+    const auto& m = decoded.value();
+    CHECK(m.method == kMethodBinding);
+    const TextAttr* realm = nullptr;
+    const TextAttr* nonce = nullptr;
+    const TextAttr* username = nullptr;
+    bool has_integrity = false;
+    for (const auto& a : m.attrs) {
+        if (a.type == kAttrRealm) realm = std::get_if<TextAttr>(&a.value);
+        if (a.type == kAttrNonce) nonce = std::get_if<TextAttr>(&a.value);
+        if (a.type == kAttrUsername) username = std::get_if<TextAttr>(&a.value);
+        if (a.type == kAttrMessageIntegrity) has_integrity = true;
+    }
+    REQUIRE(realm);
+    REQUIRE(nonce);
+    REQUIRE(username);
+    CHECK(realm->s == "other.example");
+    CHECK(nonce->s == "nonce456");
+    CHECK(username->s == "alice");
+    CHECK(has_integrity);
+    byoio::crypto::OpenSSLCrypto crypto;
+    auto key_new = long_term_key_md5("alice", "other.example", "secret", crypto);
+    auto key_old = long_term_key_md5("alice", "example.org", "secret", crypto);
+    auto under_new = verify_message_integrity(to_span(out3->bytes), to_span(key_new), crypto);
+    REQUIRE(under_new);
+    CHECK(under_new.value());
+    auto under_old = verify_message_integrity(to_span(out3->bytes), to_span(key_old), crypto);
+    REQUIRE(under_old);
+    CHECK(!under_old.value());
+
+    // And the transaction goes on under that key: a response signed with the
+    // first realm's is not accepted, and one signed with the new realm's
+    // completes it.
+    const auto srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+    auto stale = make_binding_success(m.txn_id, srflx);
+    REQUIRE(add_message_integrity(stale, to_span(key_old), crypto));
+    tc.handle_read({server, stale});
+    CHECK(!tc.poll_event().has_value());
+    CHECK(!tc.done());
+    auto resp = make_binding_success(m.txn_id, srflx);
+    REQUIRE(add_message_integrity(resp, to_span(key_new), crypto));
+    tc.handle_read({server, resp});
+    auto ev = tc.poll_event();
+    REQUIRE(ev.has_value());
+    CHECK(ev->kind == StunClientEvent::Kind::Success);
+    CHECK(ev->srflx == srflx);
+    CHECK(tc.done());
+}
+
 TEST_CASE("a completed transaction ignores duplicate terminal responses and timers") {
     TestAccess::set_now(TimePoint{});
     Harness h(make_cmd("alice", "secret"));

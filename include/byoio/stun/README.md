@@ -85,9 +85,10 @@ must return the corresponding key. Requests cannot select another realm.
 Both STUN and TURN servers issue source-bound, one-hour nonces. Validation is
 stateless and uses a per-instance secret; an expired/invalid nonce produces 438.
 Clients allow at most three challenge retries per operation (including the
-initial 401). Another 401 requires changed credentials; 438 preserves the realm
-and can renew an opaque nonce even if its value is repeated. Unsigned 401/438
-are supported; supplied integrity on a challenge to a signed request must verify.
+initial 401). Another 401 requires changed credentials; a 438 is retried
+whatever realm it carries, under that realm and its nonce, and can renew an
+opaque nonce even if its value is repeated. Unsigned 401/438 are supported;
+supplied integrity on a challenge to a signed request must verify.
 Password algorithms are negotiated (RFC 8489 §9.2): a challenge lists what the
 policy can derive keys for as PASSWORD-ALGORITHMS, the nonce cookie announces
 that, and a request echoes the list and names PASSWORD-ALGORITHM. A request
@@ -132,7 +133,7 @@ port (defaulting to 3478/5349 per RFC 7064).
 | Test file | Covers |
 | --- | --- |
 | `tests/stun_tests.cpp` | Message/attribute codec round-trips, RFC 5769 + RFC 8489 Appendix B.1 vectors, RFC 7983 demux |
-| `tests/stun_client_tests.cpp` | `StunClientTransaction`: success, 401/438 reauth, 300 alternate server, timeout |
+| `tests/stun_client_tests.cpp` | `StunClientTransaction`: success, 401/438 reauth, 300 alternate server, timeout; a 438 carrying another realm retried under it, with the key derived from that realm (RFC 8489 §9.2.5) |
 | `tests/stun_server_tests.cpp` | `StunServerAgent`: Binding handling, retransmission idempotency, 420/400 errors |
 | `tests/stun_auth_tests.cpp` | Password-algorithm negotiation (RFC 8489 §9.2): the helpers in `auth.hpp`, the nonce cookie, the STUN server's side and the STUN client's, and a client against a server |
 | `tests/stun_uri_tests.cpp` | `parse_stun_uri()` cases + `StunDiscovery` driven with a fake `DnsResolver` |

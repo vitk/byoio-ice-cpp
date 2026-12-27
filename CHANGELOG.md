@@ -76,6 +76,18 @@ people reading the history -- not a compatibility promise.
   Allocate answered so ends in a timeout as well, where it was reported as
   an error. ICE's connectivity checks use short-term credentials, and RFC
   8489 §9.1.4 has no such clause: nothing changes for them.
+- **A 438 carrying another realm is retried under it (RFC 8489 §9.2.5; a
+  behaviour change).** RFC 8489 §9.2.5: "If the response is an error response
+  with an error code of 438 (Stale Nonce), the client MUST retry the request,
+  using the new NONCE attribute supplied in the 438 (Stale Nonce) response."
+  RFC 8489 §9.2.4 has the 438 carry a REALM, and nothing has it be the realm
+  the request had: a server whose realm changed answers under the new one.
+  The STUN client and the TURN client retried a 438 only with the realm they
+  had signed with, and refused any other as a repeated challenge, so the
+  operation failed with an authentication error. A 438 is retried now
+  whatever realm it carries: under that realm and its nonce, with a key
+  derived from that realm, as a 401 with a new realm always was. What refuses
+  a challenge is as it was: no realm or no nonce, and the third retry.
 - **No relay socket of the interoperability server, or of `turn_echo`, is
   kept on a port that a listening socket or another relay holds.** RFC 8656
   §7.2: the server "allocates any available relayed transport address". Both

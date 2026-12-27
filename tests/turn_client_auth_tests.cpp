@@ -435,6 +435,74 @@ TEST_SUITE("TurnClient sans-IO: SHA256 HMAC uses the MD5-derived key (no negotia
         CHECK(!tc.poll_event().has_value());
         CHECK(!tc.allocated());
     }
+
+    // RFC 8489 §9.2.5: "If the response is an error response with an error
+    // code of 438 (Stale Nonce), the client MUST retry the request, using the
+    // new NONCE attribute supplied in the 438 (Stale Nonce) response."
+    // Section 9.2.4 has the 438 carry REALM, and nothing has it be the realm
+    // the request had. Retried only with the same realm, a server whose realm
+    // had changed was refused as a repeated challenge, and the Allocate
+    // failed. It is retried now under the realm the 438 carries, and signed
+    // under a key derived from that realm -- with the real client, since
+    // NullCrypto's HMAC cannot tell one key from another.
+    TEST_CASE("a 438 carrying another realm is retried under it, key included") {
+        RealClient::Credentials realCreds{"alice", "example.org", "secret", ""};
+        RealClient tc{server, realCreds};
+        tc.set_now(TimePoint{});
+        (void)tc.handle_write(make_cmd(TurnClientCmd::Kind::Allocate));
+        auto out = tc.poll_write();
+        REQUIRE(out.has_value());
+        tc.handle_read({server, make_error(turn_txn_of(to_span(out->bytes)), kMethodAllocate, 401,
+                                           "Unauthenticated", "example.org", "nonce123")});
+        auto out2 = tc.poll_write();
+        REQUIRE(out2.has_value());
+
+        tc.handle_read({server, make_error(turn_txn_of(to_span(out2->bytes)), kMethodAllocate, 438,
+                                           "Stale Nonce", "other.example", "nonce456")});
+        auto out3 = tc.poll_write();
+        REQUIRE(out3.has_value());
+        CHECK(!tc.poll_event().has_value());
+
+        // The retry carries the 438's realm and nonce, the username, and an
+        // integrity attribute that is the key derived under that realm, and
+        // not the one derived under the first realm.
+        auto decoded = byoio::turn::decode(to_span(out3->bytes));
+        REQUIRE(decoded);
+        const auto& m = decoded.value();
+        CHECK(m.method == kMethodAllocate);
+        CHECK(text_attr_of(m, kAttrRealm) == std::optional<std::string>{"other.example"});
+        CHECK(text_attr_of(m, kAttrNonce) == std::optional<std::string>{"nonce456"});
+        CHECK(text_attr_of(m, kAttrUsername) == std::optional<std::string>{"alice"});
+        CHECK(has_attr(m, kAttrMessageIntegrity));
+        byoio::crypto::OpenSSLCrypto crypto;
+        auto key_new = long_term_key_md5("alice", "other.example", "secret", crypto);
+        auto key_old = long_term_key_md5("alice", "example.org", "secret", crypto);
+        auto under_new = verify_message_integrity(to_span(out3->bytes), to_span(key_new), crypto);
+        REQUIRE(under_new);
+        CHECK(under_new.value());
+        auto under_old = verify_message_integrity(to_span(out3->bytes), to_span(key_old), crypto);
+        REQUIRE(under_old);
+        CHECK(!under_old.value());
+
+        // And the transaction goes on under that key: a success signed with
+        // the first realm's is not accepted, and one signed with the new
+        // realm's allocates.
+        const auto txn3 = m.txn_id;
+        const auto relayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
+        const auto srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+        auto stale = make_alloc_success(txn3, relayed, srflx, 600);
+        REQUIRE(add_message_integrity(stale, to_span(key_old), crypto));
+        tc.handle_read({server, stale});
+        CHECK(!tc.poll_event().has_value());
+        CHECK(!tc.allocated());
+        auto resp = make_alloc_success(txn3, relayed, srflx, 600);
+        REQUIRE(add_message_integrity(resp, to_span(key_new), crypto));
+        tc.handle_read({server, resp});
+        auto ev = tc.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::Allocated);
+        CHECK(tc.allocated());
+    }
 }
 
 // ---- Requests that cannot be built ------------------------------------------

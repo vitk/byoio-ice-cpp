@@ -39,6 +39,19 @@ namespace byoio::stun {
 // Bound each operation while permitting an initial challenge and nonce renewals.
 inline constexpr std::size_t kMaxAuthenticationChallenges = 3;
 
+// Whether a client may retry its request under a 401 or a 438 (RFC 8489
+// §9.2.5). A challenge with no realm or no nonce cannot be answered, and the
+// rounds are bounded. Of a 401: "The client MUST NOT perform this retry if
+// it is not changing the USERNAME, USERHASH, REALM, or its associated
+// password from the previous attempt" -- so it is retried when its realm is
+// not the one the request was signed with. Of a 438: "If the response is an
+// error response with an error code of 438 (Stale Nonce), the client MUST
+// retry the request, using the new NONCE attribute supplied in the 438 (Stale
+// Nonce) response" -- retried whatever realm it carries. Section 9.2.4 has
+// the response carry REALM, and nothing has it be the realm the request had:
+// the caller takes the realm of the response and derives the key under it.
+// Retried only with the same realm, a server whose realm had changed was
+// refused as a repeated challenge, and the transaction failed.
 [[nodiscard]] inline bool retry_authentication_challenge(std::uint16_t code,
                                                          std::string_view old_realm,
                                                          std::string_view realm,
@@ -46,7 +59,7 @@ inline constexpr std::size_t kMaxAuthenticationChallenges = 3;
                                                          std::size_t rounds) noexcept {
     if (realm.empty() || nonce.empty() || rounds >= kMaxAuthenticationChallenges) return false;
     if (code == 401) return realm != old_realm;
-    if (code == 438) return realm == old_realm;
+    if (code == 438) return true;
     return false;
 }
 
