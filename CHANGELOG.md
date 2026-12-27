@@ -32,6 +32,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.24.0] — 2026-12-27
+
 ### Fixed
 
 - **A `Refresh` command with a lifetime of zero is taken as the `Delete`
@@ -127,6 +131,22 @@ people reading the history -- not a compatibility promise.
 - **The README and CONTRIBUTING say the base build has 26 doctest suites.**
   They said 25; it has had 26 since v0.20.0, which added
   `byoio_stun_auth_tests`.
+
+### Changed (breaking while 0.x)
+
+No public declaration changed since 0.23.0. Five behaviours did, each told
+in full under Fixed above:
+
+- A `Refresh` command with a lifetime of zero is the `Delete` command, not a
+  refresh (RFC 8656 §8.1).
+- A Refresh success with LIFETIME zero closes the allocation at once, and is
+  no renewal (RFC 8656 §8.2, §8.3).
+- An unsigned 400 to a long-term request is discarded, and the request ends
+  in a timeout; it was reported as a violated integrity (RFC 8489 §9.2.5).
+- A 438 carrying another realm is retried under that realm; it was refused as
+  a repeated challenge (RFC 8489 §9.2.5).
+- `UdpSocket::open()`, in the example adapter `byoio::transport`, no longer
+  sets SO_REUSEADDR: its sockets bind exclusively.
 
 ## [0.23.0] — 2026-12-20
 
