@@ -5,12 +5,12 @@ All 26 unit/integration suites in this directory are built with
 `third_party/`). None of them touch a real socket or real wall-clock time --
 the sans-IO design means every protocol object is driven entirely by canned
 datagrams and a manually-advanced clock, so the suites are fast and fully
-deterministic. The one that takes longest, `byoio_turn_client_interleave_tests`,
-takes a few seconds in a Debug build: it explores every sequence three events
-deep there, and four deep where `NDEBUG` is defined. A 27th,
-`asio_turn_stream_tests.cpp`, is built only with
+deterministic. A 27th, `asio_turn_stream_tests.cpp`, is built only with
 `-DBYOIO_BUILD_ASIO_TESTS=ON` and is the exception: it drives TURN over real
-loopback TCP and TLS sockets.
+loopback TCP and TLS sockets. A 28th, `turn_client_interleave_tests.cpp`, is
+built only with `-DBYOIO_BUILD_INTERLEAVE_TESTS=ON`: one case that explores
+every sequence three events deep in a Debug build and four deep where
+`NDEBUG` is defined, which CI leaves off for its time.
 
 ## Testing philosophy
 

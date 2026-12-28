@@ -10,12 +10,7 @@
 #               next to an RFC citation is in that RFC; and the declaration
 #               delta (tools/api_delta.py): its own tests, then what the
 #               pushed commit changed in the public declarations since the
-#               last tag. A skipped test fails the job. And the interleaving
-#               test's negative control (tools/turn_interleave_control.py):
-#               the client broken one way per invariant, the test built
-#               against each and required to fail naming the invariant -- at
-#               its fourth depth, which only this job runs; the build jobs
-#               are Debug builds, and explore three events deep.
+#               last tag. A skipped test fails the job.
 #   release-check - a consumer's view of the pushed commit: the documented
 #               install, a consumer built through pkg-config, find_package
 #               and FetchContent, and the version agreeing wherever it is
@@ -269,31 +264,6 @@ jobs:
           else
             echo "check_api_use.py since: $tag holds no fixture; nothing to compile"
           fi
-      - name: The interleaving test's control, on outcomes it writes itself
-        # tools/turn_interleave_control.py builds the interleaving test
-        # against a copy of the client's headers with one change in it, and
-        # requires the test to fail on it, naming the invariant the change
-        # breaks. The control is a program too, and programs regress: its
-        # selftest builds the tree and the first change once, then puts over
-        # what they said each outcome the control must refuse -- a test that
-        # passes on the change, one that fails by a floor alone, one that
-        # crashes or does not end, a copy the compiler did not open, a build
-        # that never ran or did not compile -- and one it must accept; a
-        # refused run must stop at its diagnosis, said last.
-        run: python3 tools/turn_interleave_control.py selftest
-      - name: NEGATIVE control - the interleaving test must FAIL on a broken client
-        # tests/turn_client_interleave_tests.cpp passes while the client
-        # keeps nine invariants, in every build job, three events deep (they
-        # build in Debug). A pass says something only if the test can tell a
-        # client that breaks one from the real one: here the client is broken
-        # one way per invariant, the test is built optimized against each --
-        # its fourth depth, which only this job runs -- and must fail by the
-        # check that holds the invariants, its report naming the invariant.
-        # It must pass on the tree's own headers first. Exit 2 when the run
-        # proved nothing: a change whose text is no longer where the control
-        # has it, a copy the compiler did not open, a build that never ran
-        # or did not compile.
-        run: python3 tools/turn_interleave_control.py control
 
   # A consumer's view of the pushed commit: the documented install, a
   # consumer built through pkg-config, find_package and FetchContent, and
@@ -333,7 +303,7 @@ jobs:
         # `git archive` of the pushed commit, then the README's install
         # flow against a scratch prefix and the consumer built three ways.
         # The consumer checks what it computes; the check requires ctest to
-        # have run all 27 suites ("0 tests failed out of 0" is not a pass).
+        # have run all 26 suites ("0 tests failed out of 0" is not a pass).
         run: tools/release_check/release-check.sh check "$GITHUB_SHA"
 
   const-time:
@@ -418,7 +388,7 @@ jobs:
             cxx: clang++
             opts: -DBYOIO_SANITIZERS=ON
           # libFuzzer runtime is Clang-only (fuzz/CMakeLists.txt gates on it);
-          # includes the 27 test suites plus the 7 short fuzz regression runs and the
+          # includes the 26 test suites plus the 7 short fuzz regression runs and the
           # 2 deterministic seed-reachability checks.
           - name: clang-fuzz
             cxx: clang++

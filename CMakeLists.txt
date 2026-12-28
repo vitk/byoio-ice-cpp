@@ -17,6 +17,7 @@ option(BYOIO_BUILD_EXAMPLES "Build blocking-UDP examples + loopback test (M2)" O
 option(BYOIO_BUILD_ASIO_TESTS "Build real TCP/TLS Boost.Asio and coturn integration tests" OFF)
 option(BYOIO_BUILD_ASIO_EXAMPLES "Build asynchronous Boost.Asio UDP examples" OFF)
 option(BYOIO_BUILD_NETNS_TESTS "Enable Linux namespace NAT tests using async examples" OFF)
+option(BYOIO_BUILD_INTERLEAVE_TESTS "Build the TURN client's interleaving test (one slow case; CI leaves it off)" OFF)
 option(BYOIO_BUILD_FUZZ "Build fuzz targets (M5, Clang only)" OFF)
 option(BYOIO_SANITIZERS "Build with Address+Undefined sanitizers" OFF)
 option(BYOIO_COVERAGE "Build with code coverage instrumentation" OFF)
@@ -43,6 +44,9 @@ if(BYOIO_BUILD_ASIO_TESTS AND NOT BYOIO_BUILD_TESTS)
 endif()
 if(BYOIO_BUILD_NETNS_TESTS AND NOT BYOIO_BUILD_ASIO_EXAMPLES)
     message(FATAL_ERROR "BYOIO_BUILD_NETNS_TESTS requires BYOIO_BUILD_ASIO_EXAMPLES=ON")
+endif()
+if(BYOIO_BUILD_INTERLEAVE_TESTS AND NOT BYOIO_BUILD_TESTS)
+    message(FATAL_ERROR "BYOIO_BUILD_INTERLEAVE_TESTS requires BYOIO_BUILD_TESTS=ON")
 endif()
 
 # ---- Windows/MSVC portability ----

@@ -11,11 +11,8 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-That builds the 27 doctest suites (all deterministic: virtual clocks, no
-real sockets, no wall-clock waits). The slowest is
-`byoio_turn_client_interleave_tests`, a few seconds in Debug: it explores
-three events deep there, and four where `NDEBUG` is defined, as a Release
-build does. Useful additional configurations:
+That builds the 26 doctest suites (all deterministic: virtual clocks, no
+real sockets, no wall-clock waits). Useful additional configurations:
 
 | What | Configure with |
 | --- | --- |
@@ -24,6 +21,7 @@ build does. Useful additional configurations:
 | libFuzzer targets (Clang only) | `-DBYOIO_BUILD_FUZZ=ON` |
 | Coverage (`byoio-coverage` target) | `-DCMAKE_CXX_COMPILER=clang++ -DBYOIO_COVERAGE=ON` |
 | Real TCP/TLS + coturn interop | `-DBYOIO_BUILD_ASIO_TESTS=ON` (needs Boost; self-provisions coturn) |
+| The TURN client's interleaving test (one slow case; CI leaves it off) | `-DBYOIO_BUILD_INTERLEAVE_TESTS=ON` (three events deep in Debug, four where `NDEBUG` is defined; `tools/README.md`) |
 
 Full option table: README's "Options" section. `BYOIO_WARNINGS_AS_ERRORS`
 is on by default — new warnings break the build.

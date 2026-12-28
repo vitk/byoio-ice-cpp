@@ -34,17 +34,19 @@ people reading the history -- not a compatibility promise.
 
 ### Added
 
-- **An interleaving test of the TURN client is a gate of the build**:
-  `byoio_turn_client_interleave_tests`, the base build's 27th doctest suite,
-  explores every sequence of answers and ticks on a client with a Refresh, a
-  `CreatePermission`, a `ChannelBind` and a `Delete` in flight together, and
-  holds it against nine invariants -- three events deep in a Debug build,
-  four where `NDEBUG` is defined -- with floors on what a run explored and
-  delivered, so that a run of too little fails on its own.
-  `tools/turn_interleave_control.py` breaks the client one way per invariant
-  and requires the test to fail on each, naming the invariant; CI runs it and
-  its selftest in the `tools` job. As a probe, the test found the two defects
-  fixed below and the one v0.25.0 fixed; on this tree it finds nothing.
+- **An interleaving test of the TURN client, opt-in.**
+  `byoio_turn_client_interleave_tests` explores every sequence of answers and
+  ticks on a client with a Refresh, a `CreatePermission`, a `ChannelBind` and
+  a `Delete` in flight together, and holds it against nine invariants -- three
+  events deep in a Debug build, four where `NDEBUG` is defined -- with floors
+  on what a run explored and delivered, so that a run of too little fails on
+  its own. `tools/turn_interleave_control.py` breaks the client one way per
+  invariant and requires the test to fail on each, naming the invariant.
+  Neither is run by CI: with the control and its selftest in the `tools` job,
+  that job took six minutes and a half longer. The suite is built only with
+  the new CMake option `BYOIO_BUILD_INTERLEAVE_TESTS=ON`; the control is run
+  by hand. As a probe, the test found the two defects fixed below and the one
+  v0.25.0 fixed; on this tree it finds nothing.
 
 ### Fixed
 

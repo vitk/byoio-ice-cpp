@@ -194,14 +194,14 @@ ChannelBind and a Delete in flight together, held against nine invariants
 (one end per run, and it is the Delete's own or the allocation's; each
 request answered for itself, by peer, by channel and by the kind of event;
 nothing installed on an allocation the server has said is over; no wedge;
-and the rest, listed at the top of the test). It is a suite of the build,
-`byoio_turn_client_interleave_tests`, run by every build job: three events
-deep in a Debug build, four where `NDEBUG` is defined (`BYOIO_INTERLEAVE_DEPTH`
-names another depth at compile time). A pass of it says something only if it
-can tell a broken client from the real one, and only if it looked at enough:
-the runs it explored, every answer it delivered and every situation the
-invariants are about are held to floors of its depth, so a build that
-explored too little fails on its own.
+and the rest, listed at the top of the test). It is an opt-in suite,
+`byoio_turn_client_interleave_tests` (`BYOIO_BUILD_INTERLEAVE_TESTS=ON`), which
+CI leaves off: three events deep in a Debug build, four where `NDEBUG` is
+defined (`BYOIO_INTERLEAVE_DEPTH` names another depth at compile time). A pass
+of it says something only if it can tell a broken client from the real one,
+and only if it looked at enough: the runs it explored, every answer it
+delivered and every situation the invariants are about are held to floors of
+its depth, so a build that explored too little fails on its own.
 
 `tools/turn_interleave_control.py` is the proof that it can fail:
 
@@ -215,12 +215,14 @@ python3 tools/turn_interleave_control.py selftest
 python3 tools/turn_interleave_control.py control
 ```
 
-CI runs both in the `tools` job on every push. The control's baseline is
-the only place CI runs the fourth depth; the build jobs, in Debug, run the
-third. GCC and Clang only (the flags are theirs). Unlike the tools above,
-this one has no mutation test of its selftest in CI: each scenario is one of
-the control's own checks, broken by hand when the control was written, and
-not by a test that stays in the tree.
+CI runs neither, and the default build does not have the suite: with the
+control and its selftest in the `tools` job, that job took six minutes and a
+half longer on a runner, and the whole run half again as long. Both are run by
+hand -- the control before a commit that touches the TURN client's four
+headers, its selftest before one that touches the control. GCC and Clang only
+(the flags are theirs). The control has no mutation test of its selftest: each
+scenario is one of the control's own checks, broken by hand when the control
+was written, and not by a test that stays in the tree.
 
 # The release check
 
@@ -240,7 +242,7 @@ gitignored comes along) and follows the README's "Install + pkg-config" and
 ctest, install, then a consumer built three ways -- through pkg-config,
 through `find_package`, and through FetchContent pinned to that commit. The
 consumer checks what it computes and exits non-zero when an expectation
-fails. ctest must report all 27 suites passed: "0 tests failed out of 0" is
+fails. ctest must report all 26 suites passed: "0 tests failed out of 0" is
 a run that registered nothing. A compiler warning anywhere fails the run.
 
 The version must also agree wherever it is written: the three sites in the

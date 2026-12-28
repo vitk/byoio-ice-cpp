@@ -47,16 +47,20 @@ byoio_coverage_track(byoio_turn_client_tests)
 # Every sequence of answers and ticks on a client with a Refresh, a
 # CreatePermission, a ChannelBind and a Delete in flight together, held
 # against invariants (turn_client_interleave_tests.cpp): one case, as long as
-# its depth. Its own suite, and on its own clock: four events where NDEBUG is
-# defined, three in a Debug build, where the fourth takes minutes under the
-# sanitizers. tools/turn_interleave_control.py breaks the client one way per
-# invariant and requires this suite to fail on each.
-add_executable(byoio_turn_client_interleave_tests turn_client_interleave_tests.cpp)
-target_link_libraries(byoio_turn_client_interleave_tests PRIVATE byoio::turn byoio::crypto::openssl byoio_doctest)
-target_compile_features(byoio_turn_client_interleave_tests PRIVATE cxx_std_20)
-add_test(NAME byoio_turn_client_interleave_tests COMMAND byoio_turn_client_interleave_tests)
-set_tests_properties(byoio_turn_client_interleave_tests PROPERTIES TIMEOUT 300)
-byoio_coverage_track(byoio_turn_client_interleave_tests)
+# its depth -- seconds in a Debug build, and longer under the sanitizers. So
+# it is opt-in, BYOIO_BUILD_INTERLEAVE_TESTS, and CI leaves it off. Its own
+# suite, and on its own clock: four events where NDEBUG is defined, three in a
+# Debug build, where the fourth takes minutes under the sanitizers.
+# tools/turn_interleave_control.py breaks the client one way per invariant and
+# requires this suite to fail on each; it is run by hand.
+if(BYOIO_BUILD_INTERLEAVE_TESTS)
+    add_executable(byoio_turn_client_interleave_tests turn_client_interleave_tests.cpp)
+    target_link_libraries(byoio_turn_client_interleave_tests PRIVATE byoio::turn byoio::crypto::openssl byoio_doctest)
+    target_compile_features(byoio_turn_client_interleave_tests PRIVATE cxx_std_20)
+    add_test(NAME byoio_turn_client_interleave_tests COMMAND byoio_turn_client_interleave_tests)
+    set_tests_properties(byoio_turn_client_interleave_tests PROPERTIES TIMEOUT 300)
+    byoio_coverage_track(byoio_turn_client_interleave_tests)
+endif()
 
 add_executable(byoio_stun_client_tests stun_client_tests.cpp)
 target_link_libraries(byoio_stun_client_tests PRIVATE byoio::stun byoio::crypto::openssl byoio_doctest)

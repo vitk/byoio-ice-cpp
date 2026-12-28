@@ -41,7 +41,8 @@
 // said.
 //
 // The depth is four events where NDEBUG is defined and three in a Debug
-// build, which is what CI's matrix builds (BYOIO_INTERLEAVE_DEPTH, below).
+// build (BYOIO_INTERLEAVE_DEPTH, below). The suite is opt-in,
+// BYOIO_BUILD_INTERLEAVE_TESTS, and CI leaves it off.
 // tools/turn_interleave_control.py breaks the client one way per invariant
 // and requires this test to fail on each, naming the invariant.
 
@@ -75,11 +76,11 @@ using namespace byoio::turn;
 
 using namespace byoio::test;
 
-// How many events a run explores at most. In a Debug build the fourth depth
-// takes minutes under the sanitizers on a CI runner, past the 180 s the
-// thread sanitizer job gives one test (measured on 2026-12-28, on one
-// machine: 40 s unoptimized, 135 s under the thread sanitizer, for the
-// fourth; 3 s and 13 s for the third). A build may name another depth.
+// How many events a run explores at most. The runs grow about thirteenfold
+// per event, and a Debug build is the slow one: the fourth depth took 40 s
+// unoptimized there and 135 s under the thread sanitizer, on one machine
+// (measured on 2026-12-28; 3 s and 13 s for the third), so a Debug build
+// stops at the third. A build may name another depth.
 #ifndef BYOIO_INTERLEAVE_DEPTH
 #ifdef NDEBUG
 #define BYOIO_INTERLEAVE_DEPTH 4
