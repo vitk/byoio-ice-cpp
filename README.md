@@ -803,8 +803,10 @@ with no sockets under a fake clock:
   `ice_check_transaction_tests` and indirectly via `IceAgent` in `ice_agent_tests`),
   not untested behavior.
 
-The base build has 26 doctest unit/integration suites, including two stream
-transport suites, and two programs with no test of their own in the build,
+The base build has 27 doctest unit/integration suites, including two stream
+transport suites and the TURN client's interleaving suite
+(`byoio_turn_client_interleave_tests`: one case, as long as its depth -- three
+events in a Debug build, four where `NDEBUG` is defined), and two programs with no test of their own in the build,
 `byoio_interop_auth_client` and `byoio_interop_auth_server` (they need nothing
 beyond the headers, so they build wherever tests do, except with MSVC).
 `BYOIO_BUILD_ASIO_TESTS=ON` adds four real-socket/coturn checks: one Boost.Asio

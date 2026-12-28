@@ -186,6 +186,42 @@ the phrase; `rfc_tool.py section` does that by hand. By convention a phrase
 the gate should not read as a quotation -- a test's name, what an old comment
 said, a term, ABNF -- is in backticks or single quotes.
 
+# The interleaving test's control
+
+`tests/turn_client_interleave_tests.cpp` is one case: every sequence of
+answers and ticks on a `TurnClient` with a Refresh, a CreatePermission, a
+ChannelBind and a Delete in flight together, held against nine invariants
+(one end per run, and it is the Delete's own or the allocation's; each
+request answered for itself, by peer, by channel and by the kind of event;
+nothing installed on an allocation the server has said is over; no wedge;
+and the rest, listed at the top of the test). It is a suite of the build,
+`byoio_turn_client_interleave_tests`, run by every build job: three events
+deep in a Debug build, four where `NDEBUG` is defined (`BYOIO_INTERLEAVE_DEPTH`
+names another depth at compile time). A pass of it says something only if it
+can tell a broken client from the real one, and only if it looked at enough:
+the runs it explored, every answer it delivered and every situation the
+invariants are about are held to floors of its depth, so a build that
+explored too little fails on its own.
+
+`tools/turn_interleave_control.py` is the proof that it can fail:
+
+| Command | Role |
+|---|---|
+| `control [--cxx CXX] [-j N]` | Builds the test optimized, so at its fourth depth, against the tree -- it must pass there first -- and against ten copies of the client's four headers, each with one change in one of them: one per invariant, and the kind of a request's failure twice (the rule itself, and a 300 that names no request). Against each, the test must fail by the check that holds the invariants, and its report must name the invariant the change breaks. Which copy the compiler opened is read from the dependency file: a test built on the real headers is no evidence. Exit 0: every change detected. Exit 1: one was not told from the real tree. Exit 2: the run proved nothing -- a change whose text is no longer in its header exactly once (the header moved: the control needs rewriting, and this is not a pass), a build the compiler never ran or refused, a copy it did not open, or a test that does not pass on the tree itself. |
+| `selftest` | Builds the tree and the first change once, then gives the control outcomes it must refuse, each over what they really said: a test that passes on the change; one that fails by a floor while its report names the invariant; one that crashes, or does not end; a dependency file that names the tree's header and not the copy; a build the compiler never ran, or refused, the change's and the tree's own; a tree whose own test fails; a change looked for under another invariant. And outcomes written whole: a depth of 0, a change whose text is in no header, a compiler that is not there, a dependency file's three verdicts. A refused run must stop at its diagnosis -- its message is the last line said -- since one refused further on, by another check, has the exit status without the reason. And one it must accept: the tree and the change as they are. 16 cases. |
+
+```sh
+python3 tools/turn_interleave_control.py selftest
+python3 tools/turn_interleave_control.py control
+```
+
+CI runs both in the `tools` job on every push. The control's baseline is
+the only place CI runs the fourth depth; the build jobs, in Debug, run the
+third. GCC and Clang only (the flags are theirs). Unlike the tools above,
+this one has no mutation test of its selftest in CI: each scenario is one of
+the control's own checks, broken by hand when the control was written, and
+not by a test that stays in the tree.
+
 # The release check
 
 `tools/release_check/release-check.sh` looks at a commit the way a consumer
@@ -204,7 +240,7 @@ gitignored comes along) and follows the README's "Install + pkg-config" and
 ctest, install, then a consumer built three ways -- through pkg-config,
 through `find_package`, and through FetchContent pinned to that commit. The
 consumer checks what it computes and exits non-zero when an expectation
-fails. ctest must report all 26 suites passed: "0 tests failed out of 0" is
+fails. ctest must report all 27 suites passed: "0 tests failed out of 0" is
 a run that registered nothing. A compiler warning anywhere fails the run.
 
 The version must also agree wherever it is written: the three sites in the

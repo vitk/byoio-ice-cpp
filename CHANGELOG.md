@@ -32,6 +32,20 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+### Added
+
+- **An interleaving test of the TURN client is a gate of the build**:
+  `byoio_turn_client_interleave_tests`, the base build's 27th doctest suite,
+  explores every sequence of answers and ticks on a client with a Refresh, a
+  `CreatePermission`, a `ChannelBind` and a `Delete` in flight together, and
+  holds it against nine invariants -- three events deep in a Debug build,
+  four where `NDEBUG` is defined -- with floors on what a run explored and
+  delivered, so that a run of too little fails on its own.
+  `tools/turn_interleave_control.py` breaks the client one way per invariant
+  and requires the test to fail on each, naming the invariant; CI runs it and
+  its selftest in the `tools` job. As a probe, the test found the two defects
+  fixed below and the one v0.25.0 fixed; on this tree it finds nothing.
+
 ### Fixed
 
 - **Every failure of a `CreatePermission` is reported as a `PermissionError`

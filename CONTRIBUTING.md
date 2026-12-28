@@ -11,8 +11,11 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-That builds the 26 doctest suites (all deterministic: virtual clocks, no
-real sockets, no wall-clock waits). Useful additional configurations:
+That builds the 27 doctest suites (all deterministic: virtual clocks, no
+real sockets, no wall-clock waits). The slowest is
+`byoio_turn_client_interleave_tests`, a few seconds in Debug: it explores
+three events deep there, and four where `NDEBUG` is defined, as a Release
+build does. Useful additional configurations:
 
 | What | Configure with |
 | --- | --- |
