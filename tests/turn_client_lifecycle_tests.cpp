@@ -108,12 +108,29 @@ TEST_CASE("reliable connection failure fails all requests and invalidates alloca
     REQUIRE(client.handle_write(make_cmd(TurnClientCmd::Kind::CreatePermission, peer)));
     REQUIRE(client.handle_write(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, 0x4100)));
     REQUIRE(client.handle_event({TurnClientSignal::Kind::ConnectionFailed}));
+    // Each pending request's own failure, said for it by the kind of its
+    // failure: the permission's by a PermissionError, the binding's by an
+    // Error with its channel on it. Until this change both came as an Error.
+    // The order is the pending map's, by transaction id, so each event is
+    // read by its channel.
+    int permission_errors = 0;
+    int errors = 0;
     for (int i = 0; i < 2; ++i) {
         auto event = client.poll_read();
         REQUIRE(event);
-        CHECK(event->kind == TurnClientEvent::Kind::Error);
         CHECK(event->peer == peer);
+        CHECK(event->error.message == std::optional<std::string>{"connection failed"});
+        if (event->channel == 0x4100) {
+            CHECK(event->kind == TurnClientEvent::Kind::Error);
+            ++errors;
+        } else {
+            CHECK(event->channel == 0);
+            CHECK(event->kind == TurnClientEvent::Kind::PermissionError);
+            ++permission_errors;
+        }
     }
+    CHECK(permission_errors == 1);
+    CHECK(errors == 1);
     CHECK_FALSE(client.poll_read());
     CHECK_FALSE(client.poll_write());
     CHECK_FALSE(client.poll_timeout());

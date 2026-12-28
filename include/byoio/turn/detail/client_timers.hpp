@@ -141,15 +141,7 @@ inline void TurnClient<CP>::maintenance_not_started(Error error, std::uint16_t m
             cit->second.refresh_at = maintenance_retry_at(now, *cit->second.expiry_at);
         }
     }
-    emit(TurnClientEvent{method == kMethodCreatePermission ? TurnClientEvent::Kind::PermissionError
-                                                           : TurnClientEvent::Kind::Error,
-                         {},
-                         {},
-                         0,
-                         peer,
-                         channel,
-                         {},
-                         std::move(error)});
+    emit(TurnClientEvent{failure_kind(method), {}, {}, 0, peer, channel, {}, std::move(error)});
 }
 
 template <class CP>
@@ -262,11 +254,9 @@ inline void TurnClient<CP>::drop_given_up() {
             }
             // RFC 8489 §9.2.5: a transaction whose every response failed
             // integrity verification reports the violation rather than a
-            // plain timeout. A timed-out CreatePermission is a
-            // PermissionError, matching the error-response paths.
-            emit(TurnClientEvent{method == kMethodCreatePermission
-                                     ? TurnClientEvent::Kind::PermissionError
-                                     : TurnClientEvent::Kind::Error,
+            // plain timeout. Said for the request, by the kind of its
+            // failure.
+            emit(TurnClientEvent{failure_kind(method),
                                  {},
                                  {},
                                  0,

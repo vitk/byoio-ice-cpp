@@ -535,9 +535,12 @@ TEST_SUITE("TurnClient sans-IO: a request that cannot be built") {
     // Leaves the client allocated with `channel` bound and signing with a
     // 65,470-byte realm, with the clock at 60 s. The allocation's refresh is
     // answered with a 401 carrying that realm. It fits the re-issued Refresh
-    // (48 bytes besides the realm) but not a ChannelBind (68 bytes): a signed
-    // message must stay within 65531 bytes. The binding's own refresh falls
-    // due at 540 s and the allocation's next one at 600 s.
+    // (48 bytes besides the realm, before MESSAGE-INTEGRITY is appended) but
+    // not a CreatePermission (60) nor a ChannelBind (68): the message may be
+    // at most 65531 bytes when the attribute is appended to it. The binding's
+    // own refresh falls due at 540 s and the allocation's next one at 600 s;
+    // the permission the binding installed is refreshed at 240 s and expires
+    // at 300 s.
     void adopt_large_realm(Harness & h) {
         const std::string large(large_realm_size, 'r');
         allocate_ok(h, 120);
@@ -655,6 +658,50 @@ TEST_SUITE("TurnClient sans-IO: a request that cannot be built") {
         const auto* again = report_about(second);
         REQUIRE(again != nullptr);
         CHECK(again->error.message == signed_message_limit);
+        CHECK(h.tc.poll_write() == std::nullopt);
+    }
+
+    TEST_CASE(
+        "A permission's refresh a timer fires that cannot be signed is a PermissionError, and is "
+        "retried") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        adopt_large_realm(h);
+
+        // The binding installed a permission for its peer too (RFC 8656
+        // §12.1): 300 s long, its refresh due at 240 s, the earliest timer
+        // there is. A signed CreatePermission is 12 bytes longer than the
+        // Refresh that did fit under the adopted realm, so the timer that
+        // fires the request consumes itself and the request is reported as
+        // not started: by the failure of its own kind. The peer it names is
+        // the permission's, an IP-wide address with no port
+        // (permission_key()), as a `PermissionExpired` names it.
+        CHECK(h.tc.poll_timeout() == TimePoint{} + std::chrono::seconds(240));
+        h.advance(std::chrono::seconds(180));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::PermissionError);
+        CHECK(ev->peer == permission_key(peer));
+        CHECK(ev->channel == 0);
+        CHECK(ev->error.message == signed_message_limit);
+        CHECK(h.poll_event() == std::nullopt);
+        CHECK(h.tc.poll_write() == std::nullopt);
+
+        // As for a binding's refresh that could not be signed: a retry is
+        // armed inside the permission's remaining lifetime, and the retry
+        // comes to the same report.
+        const auto retry = h.tc.poll_timeout();
+        REQUIRE(retry.has_value());
+        CHECK(*retry > test_now);
+        CHECK(*retry < TimePoint{} + std::chrono::seconds(300));
+        h.advance(*retry - test_now);
+        const auto again = h.poll_event();
+        REQUIRE(again.has_value());
+        CHECK(again->kind == TurnClientEvent::Kind::PermissionError);
+        CHECK(again->peer == permission_key(peer));
+        CHECK(again->channel == 0);
+        CHECK(again->error.message == signed_message_limit);
+        CHECK(h.poll_event() == std::nullopt);
         CHECK(h.tc.poll_write() == std::nullopt);
     }
 }

@@ -32,7 +32,21 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **Every failure of a `CreatePermission` is reported as a `PermissionError`
+  naming the peer (a behaviour change).** Four paths said it as a plain
+  `Error`: a 437 answering it, a 300 answering it, a connection that failed
+  while it was pending, and, on a reliable transport, an answer that failed
+  its integrity check. A 300 named no request at all, for a `ChannelBind` as
+  for a `CreatePermission`. How a pending request's failure is said is read
+  in one place now (`failure_kind()`): a `CreatePermission`'s by a
+  `PermissionError`, any other request's by an `Error`, each with the
+  request's peer and its channel. Four existing tests asserted the old kind,
+  three for a permission's 437 and one for a failed connection; they assert
+  the new one, the peer still on the event. A permission's refresh that a
+  timer could not start was already said by a `PermissionError`, but no test
+  reached it; one does now.
 
 ## [0.25.0] — 2026-12-28
 

@@ -1477,7 +1477,8 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         // the client is neither closed nor allocated.
         const auto said = all_events(h);
         REQUIRE(said.size() == 1);
-        CHECK(said[0].kind == TurnClientEvent::Kind::Error);
+        // By a PermissionError, as every failure of a CreatePermission is.
+        CHECK(said[0].kind == TurnClientEvent::Kind::PermissionError);
         CHECK(said[0].peer == peer);
         CHECK(said[0].error.category == ErrorCategory::Transaction);
         CHECK(said[0].error.code == 437);
@@ -1659,7 +1660,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
                   "Refresh success not applied: the allocation was granted no lifetime"});
         h.deliver(mismatch(permission, kMethodCreatePermission));
         const auto refused = one_event(h);
-        CHECK(refused.kind == TurnClientEvent::Kind::Error);
+        CHECK(refused.kind == TurnClientEvent::Kind::PermissionError);
         CHECK(refused.peer == peer);
         CHECK(refused.error.code == 437);
         check_still_deleting(h);
@@ -1721,7 +1722,8 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
 
     // With no Delete in flight, a 437 to a request other than the Delete
     // ends the allocation on the response, as it always did: the request's
-    // failure is the one event, and the allocation is closed.
+    // failure is the one event -- by a PermissionError, as every failure of
+    // a CreatePermission is -- and the allocation is closed.
     TEST_CASE("A 437 on a CreatePermission with no Delete in flight closes the allocation") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness h;
@@ -1732,7 +1734,7 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         h.deliver(mismatch(permission, kMethodCreatePermission));
         const auto events = all_events(h);
         REQUIRE(events.size() == 1);
-        CHECK(events[0].kind == TurnClientEvent::Kind::Error);
+        CHECK(events[0].kind == TurnClientEvent::Kind::PermissionError);
         CHECK(events[0].peer == peer);
         CHECK(events[0].error.category == ErrorCategory::Transaction);
         CHECK(events[0].error.code == 437);

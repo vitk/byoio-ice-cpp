@@ -271,7 +271,7 @@ and is said as an `Error`, and so is a success for a pending
 `CreatePermission` or `ChannelBind`, by a `PermissionError` with the peer or
 an `Error` with the peer and the channel, saying why the allocation is over;
 and no `Send` is taken. A 437 answering a request other than the `Delete` (§5)
-is handled the same way: the request fails by an `Error` of its own, with its
+is handled the same way: the request fails by an event of its own, with its
 peer and the server's reason, and the allocation is gone from then on, the
 `Delete` reporting the end. A `Delete` that succeeds, or is answered 437,
 closes the allocation; one that fails or gives up closes it after the `Error`
@@ -301,8 +301,15 @@ subsequent `ChannelBind` checks, and when the allocation closes. Send indication
 zero-length DATA attribute is relayed as an empty UDP datagram.
 
 A 300 response terminates the transaction and restores a failed Allocate to an
-idle, reusable state, and is reported as an `Error` event with code 300. The
-server it names is read with `alternate_server()`: the first ALTERNATE-SERVER
+idle, reusable state, and is reported as an `Error` event with code 300.
+Answering a request on a live allocation, it is that request's failure as any
+other is. Every failure of a request is said for the request it was: a
+`CreatePermission`'s by a `PermissionError` naming the peer, any other
+request's by an `Error`, a `ChannelBind`'s naming the peer and the channel --
+an error response of any code, a 300, a challenge refused or too large to
+re-issue under, a timeout, a connection that failed, and a success not applied
+on an allocation the server has said is over. The
+server a 300 names is read with `alternate_server()`: the first ALTERNATE-SERVER
 of the response, held until the next Allocate goes out, and empty when the 300
 carried none. RFC 8489 §10 has a server that offers a second address, of the
 other family, put it after the one of the request's own family, so the first

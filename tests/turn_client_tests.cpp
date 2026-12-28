@@ -27,6 +27,17 @@ using namespace byoio::turn;
 
 using namespace byoio::test;
 
+namespace {
+
+// Every event queued, in order.
+std::vector<TurnClientEvent> queued_events(Harness& h) {
+    std::vector<TurnClientEvent> out;
+    while (const auto ev = h.poll_event()) out.push_back(*ev);
+    return out;
+}
+
+}  // namespace
+
 TEST_SUITE("TurnClient sans-IO: Allocate flow") {
     TEST_CASE("Allocate success emits Allocated with relayed/srflx/lifetime") {
         TurnClientTestAccess::set_now(TimePoint{});
@@ -240,6 +251,222 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         REQUIRE(ok.has_value());
         CHECK(ok->kind == TurnClientEvent::Kind::PermissionOk);
         CHECK(h.tc.alternate_server() == alt);
+    }
+
+    // A 300 answering a request on a live allocation is that request's
+    // failure as every other is: said for it by the kind of its failure,
+    // with what identifies it on the event. It was an Error naming no
+    // request, a CreatePermission's too.
+    TEST_CASE("A 300 answering a CreatePermission is a PermissionError naming the peer") {
+        bool deleting = false;
+        SUBCASE("with no Delete in flight") {}
+        SUBCASE("while the Delete is in flight") {
+            deleting = true;
+        }
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 30}, 4000);
+        allocate_ok(h);
+        h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+        const auto perm = turn_txn_of(to_span(h.drain_one().bytes));
+        TxnId deleting_txn{};
+        if (deleting) {
+            h.send(make_cmd(TurnClientCmd::Kind::Delete));
+            deleting_txn = turn_txn_of(to_span(h.drain_one().bytes));
+        }
+        TransportAddress alt = TransportAddress::ipv4({203, 0, 113, 9}, 3478);
+        h.deliver(sign(make_alternate(kMethodCreatePermission, perm, alt)));
+        const auto events = queued_events(h);
+        REQUIRE(events.size() == 1);
+        CHECK(events[0].kind == TurnClientEvent::Kind::PermissionError);
+        CHECK(events[0].peer == peer);
+        CHECK(events[0].channel == 0);
+        CHECK(events[0].error.category == ErrorCategory::Transaction);
+        CHECK(events[0].error.code == 300);
+        CHECK(events[0].error.message == std::optional<std::string>{"Try Alternate"});
+        CHECK(h.tc.alternate_server() == alt);
+        if (deleting) {
+            // The allocation still waits on its Delete, which ends it by its
+            // own outcome.
+            CHECK(!h.tc.allocated());
+            CHECK(!h.tc.closed());
+            h.deliver(sign(make_error(deleting_txn, kMethodRefresh, 437, "Allocation Mismatch")));
+            const auto rest = queued_events(h);
+            REQUIRE(rest.size() == 1);
+            CHECK(rest[0].kind == TurnClientEvent::Kind::AllocationClosed);
+        } else {
+            CHECK(h.tc.allocated());
+        }
+    }
+
+    TEST_CASE("A 300 answering a ChannelBind is an Error naming the peer and the channel") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 30}, 4000);
+        allocate_ok(h);
+        h.send(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, 0x4100));
+        const auto binding = turn_txn_of(to_span(h.drain_one().bytes));
+        TransportAddress alt = TransportAddress::ipv4({203, 0, 113, 9}, 3478);
+        h.deliver(sign(make_alternate(kMethodChannelBind, binding, alt)));
+        const auto events = queued_events(h);
+        REQUIRE(events.size() == 1);
+        CHECK(events[0].kind == TurnClientEvent::Kind::Error);
+        CHECK(events[0].peer == peer);
+        CHECK(events[0].channel == 0x4100);
+        CHECK(events[0].error.category == ErrorCategory::Transaction);
+        CHECK(events[0].error.code == 300);
+        CHECK(events[0].error.message == std::optional<std::string>{"Try Alternate"});
+        CHECK(h.tc.alternate_server() == alt);
+        CHECK(h.tc.allocated());
+    }
+
+    // The rule, held over every way a CreatePermission can fail: one event,
+    // a PermissionError with the peer on it. Four of these came as an Error
+    // before -- a 437, a 300, a connection failed, and an answer failing
+    // its integrity check on a reliable transport.
+    TEST_CASE("Every failure of a CreatePermission is a PermissionError with its peer") {
+        enum class How {
+            BadRequest,
+            Mismatch,
+            Alternate,
+            ChallengeRepeated,
+            Timeout,
+            ConnectionFailed,
+            IntegrityViolated
+        };
+        How how = How::BadRequest;
+        SUBCASE("a 400") {}
+        SUBCASE("a 437, with no Delete in flight") {
+            how = How::Mismatch;
+        }
+        SUBCASE("a 300") {
+            how = How::Alternate;
+        }
+        SUBCASE("a challenge repeated") {
+            how = How::ChallengeRepeated;
+        }
+        SUBCASE("a timeout") {
+            how = How::Timeout;
+        }
+        SUBCASE("the connection failed") {
+            how = How::ConnectionFailed;
+        }
+        SUBCASE("an answer failing its integrity check, on a reliable transport") {
+            how = How::IntegrityViolated;
+        }
+        TurnClientTestAccess::set_now(TimePoint{});
+        RetxPolicy rp{};
+        rp.max_total_time = std::chrono::seconds(10);
+        const bool reliable = how == How::ConnectionFailed || how == How::IntegrityViolated;
+        Harness h = reliable ? Harness{ReliableTransport{}} : Harness{rp};
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 30}, 4000);
+        allocate_ok(h);
+        h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+        const auto perm = turn_txn_of(to_span(h.drain_one().bytes));
+        ErrorCategory category = ErrorCategory::Transaction;
+        std::uint16_t code = 0;
+        const char* message = "request timeout";
+        switch (how) {
+            case How::BadRequest:
+                h.deliver(sign(make_error(perm, kMethodCreatePermission, 400, "Bad Request")));
+                code = 400;
+                message = "Bad Request";
+                break;
+            case How::Mismatch:
+                h.deliver(
+                    sign(make_error(perm, kMethodCreatePermission, 437, "Allocation Mismatch")));
+                code = 437;
+                message = "Allocation Mismatch";
+                break;
+            case How::Alternate:
+                h.deliver(sign(make_alternate(kMethodCreatePermission, perm,
+                                              TransportAddress::ipv4({203, 0, 113, 9}, 3478))));
+                code = 300;
+                message = "Try Alternate";
+                break;
+            case How::ChallengeRepeated:
+                // The realm and the nonce the request was signed with, again.
+                // Challenges may be unsigned (RFC 8489 §9.2.4).
+                h.deliver(make_error(perm, kMethodCreatePermission, 401, "Unauthorized",
+                                     "example.org", "nonce123"));
+                category = ErrorCategory::Auth;
+                code = 401;
+                message = "invalid or repeated authentication challenge";
+                break;
+            case How::Timeout:
+                h.advance(std::chrono::seconds(11));
+                break;
+            case How::ConnectionFailed:
+                (void)h.tc.handle_event({TurnClientSignal::Kind::ConnectionFailed});
+                message = "connection failed";
+                break;
+            case How::IntegrityViolated:
+                // A signed request's success, unsigned: on a reliable
+                // transport it ends the transaction at once (RFC 8489
+                // §9.2.5).
+                h.deliver(make_createperm_success(perm));
+                category = ErrorCategory::Auth;
+                message = "response integrity violated";
+                break;
+        }
+        const auto events = queued_events(h);
+        REQUIRE(events.size() == 1);
+        CHECK(events[0].kind == TurnClientEvent::Kind::PermissionError);
+        CHECK(events[0].peer == peer);
+        CHECK(events[0].channel == 0);
+        CHECK(events[0].error.category == category);
+        CHECK(events[0].error.code == code);
+        CHECK(events[0].error.message == std::optional<std::string>{message});
+    }
+
+    // The other side of the rule: any other request fails by an Error, with
+    // what identifies it on the event -- a ChannelBind's with its peer and
+    // its channel.
+    TEST_CASE("A ChannelBind fails by an Error with its peer and its channel") {
+        enum class How { BadRequest, Mismatch, Alternate };
+        How how = How::BadRequest;
+        SUBCASE("a 400") {}
+        SUBCASE("a 437, with no Delete in flight") {
+            how = How::Mismatch;
+        }
+        SUBCASE("a 300") {
+            how = How::Alternate;
+        }
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 30}, 4000);
+        allocate_ok(h);
+        h.send(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, 0x4100));
+        const auto binding = turn_txn_of(to_span(h.drain_one().bytes));
+        std::uint16_t code = 400;
+        const char* message = "Bad Request";
+        switch (how) {
+            case How::BadRequest:
+                h.deliver(sign(make_error(binding, kMethodChannelBind, 400, "Bad Request")));
+                break;
+            case How::Mismatch:
+                h.deliver(
+                    sign(make_error(binding, kMethodChannelBind, 437, "Allocation Mismatch")));
+                code = 437;
+                message = "Allocation Mismatch";
+                break;
+            case How::Alternate:
+                h.deliver(sign(make_alternate(kMethodChannelBind, binding,
+                                              TransportAddress::ipv4({203, 0, 113, 9}, 3478))));
+                code = 300;
+                message = "Try Alternate";
+                break;
+        }
+        const auto events = queued_events(h);
+        REQUIRE(events.size() == 1);
+        CHECK(events[0].kind == TurnClientEvent::Kind::Error);
+        CHECK(events[0].peer == peer);
+        CHECK(events[0].channel == 0x4100);
+        CHECK(events[0].error.category == ErrorCategory::Transaction);
+        CHECK(events[0].error.code == code);
+        CHECK(events[0].error.message == std::optional<std::string>{message});
+        // A 437 says the allocation is over; the others leave it.
+        CHECK(h.tc.closed() == (how == How::Mismatch));
     }
 
     TEST_CASE("Allocate timeout gives up and emits Error") {

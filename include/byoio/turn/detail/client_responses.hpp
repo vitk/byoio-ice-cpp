@@ -66,8 +66,9 @@ inline result<void, Error> TurnClient<CP>::handle_response(Pending& p, const Tur
         // transport as on UDP, and the transaction ends in a timeout.
         p.saw_integrity_violation = true;
         if (reliable_) {
+            // The request's own failure, said for it as every failure is.
             TurnClientEvent ev{};
-            ev.kind = TurnClientEvent::Kind::Error;
+            ev.kind = failure_kind(p.method);
             ev.peer = p.peer;
             ev.channel = p.channel;
             ev.error = Error{ErrorCategory::Auth, 0, "response integrity violated"};
@@ -355,13 +356,12 @@ inline result<void, Error> TurnClient<CP>::handle_permission_success(Pending& p,
     // The server has said this allocation is over (allocation_gone_), and the
     // Delete in flight has not reported its outcome: there is no allocation
     // to install a permission on. Reported PermissionOk, it said there was
-    // one. Not installed, and said as it was said to be over: by a
-    // PermissionError with the peer, the kind handle_error()'s default
-    // branch, fail_reissue() and a timeout report a CreatePermission's
-    // failure by.
+    // one. Not installed, and said as it was said to be over: by the failure
+    // of its own request, the kind every failure of one takes
+    // (failure_kind()), with its peer.
     if (allocation_gone_ != GoneBy::None) {
         emit(
-            TurnClientEvent{TurnClientEvent::Kind::PermissionError,
+            TurnClientEvent{failure_kind(p.method),
                             {},
                             {},
                             0,
@@ -386,12 +386,11 @@ template <class CP>
 inline result<void, Error> TurnClient<CP>::handle_channel_bind_success(Pending& p,
                                                                        const TurnMessage& /*msg*/) {
     // The same for a channel, and for the permission a ChannelBind installs
-    // (§12.2): not bound, and said as it was said to be over, by an Error
-    // with the peer and the channel, as the same three report a
-    // ChannelBind's failure.
+    // (§12.2): not bound, and said as it was said to be over, by the failure
+    // of its own request (failure_kind()), with the peer and the channel.
     if (allocation_gone_ != GoneBy::None) {
         emit(TurnClientEvent{
-            TurnClientEvent::Kind::Error,
+            failure_kind(p.method),
             {},
             {},
             0,
@@ -472,8 +471,9 @@ inline result<void, Error> TurnClient<CP>::handle_error(Pending& p, const TurnMe
             }
             // Copy what the event needs before cancel_all() clears the
             // pending map `p` lives in (the caller only re-erases by key,
-            // which is a safe no-op once emptied).
-            auto failure = TurnClientEvent{TurnClientEvent::Kind::Error,
+            // which is a safe no-op once emptied). Said for the request it
+            // answers, by the kind of its own failure.
+            auto failure = TurnClientEvent{failure_kind(p.method),
                                            {},
                                            {},
                                            0,
@@ -501,10 +501,8 @@ inline result<void, Error> TurnClient<CP>::handle_error(Pending& p, const TurnMe
             // failed after the server said the allocation was over
             // closes it instead, once this Error is reported.
             const bool closes = terminal_recover(p.method, p.lifetime);
-            // Pick the event kind from the request method: CreatePermission
-            // failures surface as PermissionError; others as generic Error.
-            auto ek = (p.method == kMethodCreatePermission) ? TurnClientEvent::Kind::PermissionError
-                                                            : TurnClientEvent::Kind::Error;
+            // Said for the request, by the kind of its failure.
+            auto ek = failure_kind(p.method);
             emit(TurnClientEvent{
                 ek,
                 {},
@@ -630,15 +628,7 @@ inline void TurnClient<CP>::fail_reissue(Pending& p, Error error) {
     const auto peer = p.peer;
     const auto channel = p.channel;
     const bool closes = terminal_recover(method, lifetime);
-    emit(TurnClientEvent{method == kMethodCreatePermission ? TurnClientEvent::Kind::PermissionError
-                                                           : TurnClientEvent::Kind::Error,
-                         {},
-                         {},
-                         0,
-                         peer,
-                         channel,
-                         {},
-                         std::move(error)});
+    emit(TurnClientEvent{failure_kind(method), {}, {}, 0, peer, channel, {}, std::move(error)});
     if (closes) close_gone();
 }
 
@@ -672,14 +662,20 @@ inline result<void, Error> TurnClient<CP>::handle_300(Pending& p, const TurnMess
             }
         }
     }
+    // The request's own failure, said for it as every failure is, with its
+    // peer and its channel. Copy what the event needs before the node `p`
+    // lives in is erased.
+    const auto method = p.method;
+    const auto peer = p.peer;
+    const auto channel = p.channel;
     const bool closes = terminal_recover(p.method, p.lifetime);
     pending_.erase(msg.txn_id);
-    emit(TurnClientEvent{TurnClientEvent::Kind::Error,
+    emit(TurnClientEvent{failure_kind(method),
                          {},
                          {},
                          0,
-                         {},
-                         0,
+                         peer,
+                         channel,
                          {},
                          Error{ErrorCategory::Transaction, 300, "Try Alternate"}});
     if (closes) close_gone();

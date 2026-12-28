@@ -335,8 +335,10 @@ public:
             }
             for (const auto& [id, p] : pending_) {
                 (void)id;
+                // Each request's own failure, said for it as every failure
+                // is (failure_kind()).
                 TurnClientEvent ev{};
-                ev.kind = TurnClientEvent::Kind::Error;
+                ev.kind = failure_kind(p.method);
                 ev.peer = p.peer;
                 ev.channel = p.channel;
                 ev.error = Error{ErrorCategory::Transaction, 0, "connection failed"};
@@ -567,6 +569,20 @@ private:
     [[nodiscard]] const char* gone_cause() const noexcept {
         return allocation_gone_ == GoneBy::AnotherRequest437 ? kGoneBy437Cause
                                                              : kGoneNoLifetimeCause;
+    }
+
+    // The kind a request's failure is said by: a CreatePermission's by a
+    // PermissionError, any other request's by an Error. What fails a pending
+    // request, whatever its method, is said by it, with the request's peer
+    // and channel -- an error response of any code, a 300, a challenge
+    // refused or too large to re-issue under, a timeout, a connection failed,
+    // a refresh a timer could not start, and a success not applied. (An
+    // Allocate's or a Refresh's success that lacks what it must carry fails
+    // by an Error of its own kind, the answer this gives for them.)
+    [[nodiscard]] static constexpr TurnClientEvent::Kind failure_kind(
+        std::uint16_t method) noexcept {
+        return method == kMethodCreatePermission ? TurnClientEvent::Kind::PermissionError
+                                                 : TurnClientEvent::Kind::Error;
     }
     std::map<TxnId, Pending> pending_;
     std::map<TransportAddress, Permission> permissions_;
