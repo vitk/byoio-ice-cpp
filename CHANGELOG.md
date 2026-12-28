@@ -32,6 +32,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.25.1] — 2026-12-28
+
 ### Added
 
 - **An interleaving test of the TURN client, opt-in.**
@@ -63,6 +67,15 @@ people reading the history -- not a compatibility promise.
   the new one, the peer still on the event. A permission's refresh that a
   timer could not start was already said by a `PermissionError`, but no test
   reached it; one does now.
+
+### Changed (breaking while 0.x)
+
+No public declaration changed since 0.25.0. One behaviour did, told in full
+under Fixed above:
+
+- Every failure of a `CreatePermission` is a `PermissionError` naming the
+  peer; four ways of its failing were said by a plain `Error`, and a 300
+  named no request at all, for a `ChannelBind` as for a `CreatePermission`.
 
 ## [0.25.0] — 2026-12-28
 
