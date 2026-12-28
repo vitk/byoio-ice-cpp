@@ -65,6 +65,20 @@ people reading the history -- not a compatibility promise.
   `address in use`, and names any other error by its value and the system's
   text; the driver refuses a try said otherwise, by the server's own line.
   In the tests alone: no line of the library changes.
+- **A `CreatePermission` or a `ChannelBind` answered with a success after the
+  server has said the allocation is over, while the `Delete` is in flight, is
+  no longer reported as installed (a behaviour change).** Once a Refresh was
+  granted no lifetime, or a 437 answered another request (RFC 8656 §5, §8.3),
+  the allocation is over and the `Delete` in flight reports the end by its
+  own outcome. A success that arrived meanwhile for a pending
+  `CreatePermission` or `ChannelBind` was still applied and reported, as
+  `PermissionOk` or `ChannelBound`: a permission and a channel on an
+  allocation the server had said was over. It is not applied now, and is said
+  as a grant to another Refresh is: by a `PermissionError` with the peer, or
+  an `Error` with the peer and the channel, whose message says why the
+  allocation is over -- a 437 answered another request, or the allocation was
+  granted no lifetime -- the first of the two to be said, as the
+  `AllocationClosed` after the `Delete` does.
 
 ## [0.24.0] — 2026-12-27
 

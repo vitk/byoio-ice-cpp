@@ -1742,4 +1742,160 @@ TEST_SUITE("TurnClient sans-IO: Refresh and Delete") {
         CHECK(!h.tc.poll_timeout().has_value());
         CHECK(send_refused(h));
     }
+
+    // A success for a request still in flight after the server has said the
+    // allocation is over, with the Delete in flight too. Reported as
+    // installed, it said a permission on an allocation the server had said
+    // was over. Not applied, and said as a grant to another Refresh is: by
+    // the failure of its own request, naming the cause. The Delete then
+    // reports the end, saying the same cause.
+    TEST_CASE(
+        "A CreatePermission answered success after the server said the allocation was over is said "
+        "as not "
+        "applied") {
+        bool by_437 = false;
+        SUBCASE("after a Refresh was granted no lifetime") {}
+        SUBCASE("after a 437 answered another request") {
+            by_437 = true;
+        }
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 9}, 4000);
+        allocate_ok(h, 600);
+        // The CreatePermission under test goes out first, then the request
+        // whose reply will say the allocation is over, then the Delete.
+        h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+        const auto permission = turn_txn_of(to_span(h.drain_one().bytes));
+        TxnId other{};
+        if (by_437) {
+            h.send(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, 0x4100));
+            other = turn_txn_of(to_span(h.drain_one().bytes));
+        } else {
+            other = sent(h, TurnClientCmd::Kind::Refresh);
+        }
+        const auto deleting = sent(h, TurnClientCmd::Kind::Delete);
+        const std::string cause =
+            by_437 ? "a 437 answered another request" : "the allocation was granted no lifetime";
+        if (by_437) {
+            h.deliver(mismatch(other, kMethodChannelBind));
+            const auto refused = one_event(h);
+            CHECK(refused.peer == peer);
+            CHECK(refused.error.code == 437);
+        } else {
+            zero_said(h, other);
+        }
+        check_still_deleting(h);
+
+        // The success, the server having said the allocation is over: no
+        // PermissionOk, one PermissionError for the peer that says so.
+        h.deliver(sign(make_createperm_success(permission)));
+        const auto events = all_events(h);
+        REQUIRE(events.size() == 1);
+        CHECK(events[0].kind == TurnClientEvent::Kind::PermissionError);
+        CHECK(events[0].peer == peer);
+        CHECK(events[0].channel == 0);
+        CHECK(events[0].error.category == ErrorCategory::Transaction);
+        CHECK(events[0].error.code == 0);
+        CHECK(events[0].error.message ==
+              std::optional<std::string>{"Permission success not applied: " + cause});
+        // The allocation still waits on its Delete.
+        check_still_deleting(h);
+
+        // The Delete fails: its Error, then the end, saying what first said
+        // the allocation was over.
+        h.deliver(sign(make_error(deleting, kMethodRefresh, 400, "Bad Request")));
+        const auto failed = next_event(h);
+        CHECK(failed.kind == TurnClientEvent::Kind::Error);
+        CHECK(failed.error.code == 400);
+        const auto ended = next_event(h);
+        CHECK(ended.kind == TurnClientEvent::Kind::AllocationClosed);
+        CHECK(ended.error.category == ErrorCategory::Transaction);
+        CHECK(ended.error.code == 0);
+        // The end's own words for the cause: not the clause an outcome not
+        // applied ends with.
+        const std::string closed_words = by_437
+                                             ? "allocation gone: a 437 answered another request"
+                                             : "allocation gone: a Refresh was granted no lifetime";
+        CHECK(ended.error.message == std::optional<std::string>{closed_words});
+        CHECK(h.tc.closed());
+        CHECK(!h.tc.poll_timeout().has_value());
+        CHECK(send_refused(h));
+        // Nothing is said of a permission afterwards.
+        h.advance(Seconds{1});
+        CHECK(!h.tc.poll_event().has_value());
+        CHECK(!h.tc.poll_write().has_value());
+    }
+
+    // The same for a ChannelBind: not bound, and said by an Error with the
+    // peer and the channel, as handle_error()'s default branch, fail_reissue()
+    // and a timeout report a ChannelBind's failure.
+    TEST_CASE(
+        "A ChannelBind answered success after the server said the allocation was over is said as "
+        "not applied") {
+        bool by_437 = false;
+        SUBCASE("after a Refresh was granted no lifetime") {}
+        SUBCASE("after a 437 answered another request") {
+            by_437 = true;
+        }
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const auto peer = TransportAddress::ipv4({203, 0, 113, 9}, 4000);
+        allocate_ok(h, 600);
+        h.send(make_cmd(TurnClientCmd::Kind::ChannelBind, peer, 0x4100));
+        const auto binding = turn_txn_of(to_span(h.drain_one().bytes));
+        TxnId other{};
+        if (by_437) {
+            h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+            other = turn_txn_of(to_span(h.drain_one().bytes));
+        } else {
+            other = sent(h, TurnClientCmd::Kind::Refresh);
+        }
+        const auto deleting = sent(h, TurnClientCmd::Kind::Delete);
+        const std::string cause =
+            by_437 ? "a 437 answered another request" : "the allocation was granted no lifetime";
+        if (by_437) {
+            h.deliver(mismatch(other, kMethodCreatePermission));
+            const auto refused = one_event(h);
+            CHECK(refused.peer == peer);
+            CHECK(refused.error.code == 437);
+        } else {
+            zero_said(h, other);
+        }
+        check_still_deleting(h);
+
+        // The success, the server having said the allocation is over: no
+        // ChannelBound, one Error for the peer and the channel that says so.
+        h.deliver(sign(make_channelbind_success(binding)));
+        const auto events = all_events(h);
+        REQUIRE(events.size() == 1);
+        CHECK(events[0].kind == TurnClientEvent::Kind::Error);
+        CHECK(events[0].peer == peer);
+        CHECK(events[0].channel == 0x4100);
+        CHECK(events[0].error.category == ErrorCategory::Transaction);
+        CHECK(events[0].error.code == 0);
+        CHECK(events[0].error.message ==
+              std::optional<std::string>{"ChannelBind success not applied: " + cause});
+        check_still_deleting(h);
+
+        h.deliver(sign(make_error(deleting, kMethodRefresh, 400, "Bad Request")));
+        const auto failed = next_event(h);
+        CHECK(failed.kind == TurnClientEvent::Kind::Error);
+        CHECK(failed.error.code == 400);
+        const auto ended = next_event(h);
+        CHECK(ended.kind == TurnClientEvent::Kind::AllocationClosed);
+        CHECK(ended.error.category == ErrorCategory::Transaction);
+        CHECK(ended.error.code == 0);
+        // The end's own words for the cause: not the clause an outcome not
+        // applied ends with.
+        const std::string closed_words = by_437
+                                             ? "allocation gone: a 437 answered another request"
+                                             : "allocation gone: a Refresh was granted no lifetime";
+        CHECK(ended.error.message == std::optional<std::string>{closed_words});
+        CHECK(h.tc.closed());
+        CHECK(!h.tc.poll_timeout().has_value());
+        CHECK(send_refused(h));
+        h.advance(Seconds{1});
+        CHECK(!h.tc.poll_event().has_value());
+        CHECK(!h.tc.poll_write().has_value());
+    }
 }

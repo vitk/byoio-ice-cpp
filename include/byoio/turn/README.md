@@ -266,19 +266,21 @@ renewal: the allocation closes on the response, with an `AllocationClosed`
 whose `error` says that a Refresh was granted no lifetime. While a `Delete`
 is in flight an `Error` says it instead, and the `Delete`'s own outcome
 reports the end, whatever comes meanwhile: no timer tick ends the allocation
-or wakes for its deadline, a grant to another pending Refresh is not applied
-and is said as an `Error`, and no `Send` is taken. A 437 answering a request
-other than the `Delete` (§5) is handled the same way: the request fails by an
-`Error` of its own, with its peer and the server's reason, and the allocation
-is gone from then on, the `Delete` reporting the end. A `Delete` that
-succeeds, or is answered 437, closes the allocation; one that fails or gives
-up closes it after the `Error` that says so, with an `AllocationClosed` whose
-`error` says which said the allocation was over, a Refresh granted no
-lifetime or a 437 to another request, the first of the two; an `Error` for a
-grant to another Refresh meanwhile says the same. With no `Delete` in flight,
-another request's 437 closes the allocation on the response. The `Delete`'s
-own success needs no LIFETIME, and closes the allocation whatever LIFETIME it
-carries.
+or wakes for its deadline; a grant to another pending Refresh is not applied
+and is said as an `Error`, and so is a success for a pending
+`CreatePermission` or `ChannelBind`, by a `PermissionError` with the peer or
+an `Error` with the peer and the channel, saying why the allocation is over;
+and no `Send` is taken. A 437 answering a request other than the `Delete` (§5)
+is handled the same way: the request fails by an `Error` of its own, with its
+peer and the server's reason, and the allocation is gone from then on, the
+`Delete` reporting the end. A `Delete` that succeeds, or is answered 437,
+closes the allocation; one that fails or gives up closes it after the `Error`
+that says so, with an `AllocationClosed` whose `error` says which said the
+allocation was over, a Refresh granted no lifetime or a 437 to another
+request, the first of the two; what says a success was not applied meanwhile
+names the same cause. With no `Delete` in flight, another request's 437
+closes the allocation on the response. The `Delete`'s own success needs no
+LIFETIME, and closes the allocation whatever LIFETIME it carries.
 
 A response the server must sign or fingerprint but has no room for (a
 challenge whose realm puts it within a few bytes of the message limit) is

@@ -315,20 +315,18 @@ inline result<void, Error> TurnClient<CP>::handle_refresh_success(Pending& p,
     // The server has said this allocation is over (allocation_gone_), and
     // the Delete in flight has not reported its outcome: a grant to another
     // Refresh does not bring the allocation back. It is not applied, and said
-    // as it was said to be over.
+    // as it was said to be over. A success for a CreatePermission or a
+    // ChannelBind in flight is not applied either, and is said the same way.
     if (allocation_gone_ != GoneBy::None) {
-        emit(TurnClientEvent{
-            TurnClientEvent::Kind::Error,
-            {},
-            {},
-            0,
-            {},
-            0,
-            {},
-            Error{ErrorCategory::Transaction, 0,
-                  allocation_gone_ == GoneBy::AnotherRequest437
-                      ? "Refresh success not applied: a 437 answered another request"
-                      : "Refresh success not applied: the allocation was granted no lifetime"}});
+        emit(TurnClientEvent{TurnClientEvent::Kind::Error,
+                             {},
+                             {},
+                             0,
+                             {},
+                             0,
+                             {},
+                             Error{ErrorCategory::Transaction, 0,
+                                   std::string{"Refresh success not applied: "} + gone_cause()}});
         return {};
     }
     alloc_.lifetime = *lifetime;
@@ -354,6 +352,26 @@ inline result<void, Error> TurnClient<CP>::handle_refresh_success(Pending& p,
 template <class CP>
 inline result<void, Error> TurnClient<CP>::handle_permission_success(Pending& p,
                                                                      const TurnMessage& /*msg*/) {
+    // The server has said this allocation is over (allocation_gone_), and the
+    // Delete in flight has not reported its outcome: there is no allocation
+    // to install a permission on. Reported PermissionOk, it said there was
+    // one. Not installed, and said as it was said to be over: by a
+    // PermissionError with the peer, the kind handle_error()'s default
+    // branch, fail_reissue() and a timeout report a CreatePermission's
+    // failure by.
+    if (allocation_gone_ != GoneBy::None) {
+        emit(
+            TurnClientEvent{TurnClientEvent::Kind::PermissionError,
+                            {},
+                            {},
+                            0,
+                            p.peer,
+                            0,
+                            {},
+                            Error{ErrorCategory::Transaction, 0,
+                                  std::string{"Permission success not applied: "} + gone_cause()}});
+        return {};
+    }
     // Permission installed/refreshed: expiry = now + 300s (RFC 8656 §9).
     const auto now = TurnClient::now();
     permissions_[permission_key(p.peer)] =
@@ -367,6 +385,23 @@ inline result<void, Error> TurnClient<CP>::handle_permission_success(Pending& p,
 template <class CP>
 inline result<void, Error> TurnClient<CP>::handle_channel_bind_success(Pending& p,
                                                                        const TurnMessage& /*msg*/) {
+    // The same for a channel, and for the permission a ChannelBind installs
+    // (§12.2): not bound, and said as it was said to be over, by an Error
+    // with the peer and the channel, as the same three report a
+    // ChannelBind's failure.
+    if (allocation_gone_ != GoneBy::None) {
+        emit(TurnClientEvent{
+            TurnClientEvent::Kind::Error,
+            {},
+            {},
+            0,
+            p.peer,
+            p.channel,
+            {},
+            Error{ErrorCategory::Transaction, 0,
+                  std::string{"ChannelBind success not applied: "} + gone_cause()}});
+        return {};
+    }
     const auto now = TurnClient::now();
     channels_[p.channel] =
         Channel{p.peer,

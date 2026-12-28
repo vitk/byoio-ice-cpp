@@ -542,12 +542,14 @@ private:
     // §5). Of the two, the first to say so is kept. The Delete reports the
     // end by its own outcome. Until it does the client stays Deleting: no
     // Send is taken, no tick expires the allocation or wakes for its
-    // deadline, and no grant to another Refresh brings it back. A Delete
-    // that then succeeds, or is answered 437, closes the allocation as
-    // ever; one that fails or gives up closes it after its Error
-    // (terminal_recover(), close_gone()), saying which of the two had said
-    // so. Nothing leaves Deleting for a live state while it is set: only
-    // terminal_recover() could, to Allocated, and it refuses to.
+    // deadline, and nothing another pending request is granted is applied --
+    // no grant to another Refresh brings it back, and no permission or
+    // channel is installed on it. A Delete that then succeeds, or is
+    // answered 437, closes the allocation as ever; one that fails or gives
+    // up closes it after its Error (terminal_recover(), close_gone()),
+    // saying which of the two had said so. Nothing leaves Deleting for a
+    // live state while it is set: only terminal_recover() could, to
+    // Allocated, and it refuses to.
     enum class GoneBy { None, NoLifetime, AnotherRequest437 };
     GoneBy allocation_gone_ = GoneBy::None;
     // What each says of an allocation closed after it.
@@ -555,6 +557,17 @@ private:
         "allocation gone: a Refresh was granted no lifetime";
     static constexpr const char* kAllocationGoneBy437 =
         "allocation gone: a 437 answered another request";
+    // The same two, as a success not applied because of one of them says so.
+    static constexpr const char* kGoneBy437Cause = "a 437 answered another request";
+    static constexpr const char* kGoneNoLifetimeCause = "the allocation was granted no lifetime";
+
+    // Why the server said this allocation is over, for what a success that
+    // arrives for another request meanwhile is not applied: the cause, as
+    // the event's message ends. Called only with allocation_gone_ set.
+    [[nodiscard]] const char* gone_cause() const noexcept {
+        return allocation_gone_ == GoneBy::AnotherRequest437 ? kGoneBy437Cause
+                                                             : kGoneNoLifetimeCause;
+    }
     std::map<TxnId, Pending> pending_;
     std::map<TransportAddress, Permission> permissions_;
     std::map<std::uint16_t, Channel> channels_;
