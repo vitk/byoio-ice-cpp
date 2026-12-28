@@ -32,6 +32,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.25.0] — 2026-12-28
+
 ### Fixed
 
 - **A 437 answering a request other than the `Delete` no longer reports the
@@ -79,6 +83,18 @@ people reading the history -- not a compatibility promise.
   allocation is over -- a 437 answered another request, or the allocation was
   granted no lifetime -- the first of the two to be said, as the
   `AllocationClosed` after the `Delete` does.
+
+### Changed (breaking while 0.x)
+
+No public declaration changed since 0.24.0. Two behaviours did, each told in
+full under Fixed above:
+
+- A 437 answering a request other than the `Delete`, while the `Delete` is in
+  flight, fails that request and leaves the end to the `Delete`; it reported
+  the `Delete` complete (RFC 8656 §5).
+- A `CreatePermission` or a `ChannelBind` answered with a success after the
+  server has said the allocation is over, while the `Delete` is in flight, is
+  not applied and is said as not applied; it was reported as installed.
 
 ## [0.24.0] — 2026-12-27
 
