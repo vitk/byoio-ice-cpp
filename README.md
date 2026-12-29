@@ -363,7 +363,7 @@ ctest --test-dir build --output-on-failure
 | `BYOIO_BUILD_TESTS` | `ON` | doctest unit + integration suites |
 | `BYOIO_BUILD_EXAMPLES` | `OFF` | blocking-UDP STUN client/server + loopback test |
 | `BYOIO_BUILD_ASIO_TESTS` | `OFF` | real TCP/TLS stream tests via Boost.Asio and the coturn interop tests; requires `BYOIO_BUILD_TESTS` |
-| `BYOIO_BUILD_INTERLEAVE_TESTS` | `OFF` | the TURN client's interleaving test: one case, seconds in Debug and longer under the sanitizers; requires `BYOIO_BUILD_TESTS` |
+| `BYOIO_BUILD_INTERLEAVE_TESTS` | `OFF` | the TURN client's interleaving test: one case, about twenty seconds in Debug and about seventy seconds under the sanitizers; requires `BYOIO_BUILD_TESTS` |
 | `BYOIO_BUILD_ASIO_EXAMPLES` | `OFF` | asynchronous Boost.Asio STUN client/server + loopback test |
 | `BYOIO_BUILD_NETNS_TESTS` | `OFF` | Linux namespace NAT/netem integration; requires ASIO examples |
 | `BYOIO_BUILD_FUZZ` | `OFF` | libFuzzer targets (Clang only; ASan+UBSan folded in) |
@@ -812,8 +812,9 @@ beyond the headers, so they build wherever tests do, except with MSVC).
 stream suite and three coturn interop tests.
 `BYOIO_BUILD_INTERLEAVE_TESTS=ON` adds a 27th suite,
 `byoio_turn_client_interleave_tests`: one case, as long as its depth -- three
-events in a Debug build, four where `NDEBUG` is defined. CI leaves it off, for
-its time; tools/README.md says how it is run instead. M11 added `byoio_ice_gather_tests` and `byoio_ice_mdns_tests`; M12
+events in a Debug build (about twenty seconds, about seventy seconds under
+the sanitizers), four where `NDEBUG` is defined. CI leaves it off, for its time;
+tools/README.md says how it is run instead. M11 added `byoio_ice_gather_tests` and `byoio_ice_mdns_tests`; M12
 added `byoio_netsim_network_tests`, `byoio_netsim_nat_tests`, `byoio_netsim_stun_tests`,
 `byoio_netsim_turn_tests`, and `byoio_ice_nat_sim_tests`; M13 added
 `byoio_stun_auth_tests`. The Clang build adds 7

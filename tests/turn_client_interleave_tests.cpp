@@ -1,47 +1,80 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 
-// An interleaving test of TurnClient. With an allocation granted for 20
-// seconds, every set of requests is sent -- an ordinary Refresh, a
-// CreatePermission, a ChannelBind and a Delete, the Delete last when it is
-// there, in every subset -- and then every sequence of a bounded length of
-// the things a server and a clock can do is applied to it: each request
-// answered in each way (a success, and errors 400, 401, 300, 437 and 438), a
-// response for a transaction the client no longer holds, and three ticks (a
-// second on, to the allocation's deadline, and on to a request's giving up).
-// After each, what the client said and where it stands are held against nine
-// invariants:
+// An interleaving test of TurnClient. With an allocation granted for 600
+// seconds -- the lifetime a server grants by default (RFC 8656 §6) -- on a
+// datagram transport and on a reliable one, every set of requests is sent: an
+// ordinary Refresh, a CreatePermission, a ChannelBind and a Delete, the Delete
+// last when it is there, in every subset. Then every sequence of a bounded
+// length of the things a server, the application and a clock can do is applied
+// to it: each request answered in each way (a success, errors 400, 401, 300,
+// 437 and 438, a success with no MESSAGE-INTEGRITY, and a 401 naming a realm
+// of 65,470 bytes), a response for a transaction the client no longer holds,
+// the connection failing, and four ticks (a second on, to the allocation's
+// deadline, to the client's next wake-up, and on to a request's giving up).
+// After each, what the client said and where it stands are held against
+// thirteen invariants:
 //
-//   A  after the end -- the client closing --, nothing: one AllocationClosed
-//      per run, the last thing said, and no event after it;
-//   B  the end is the Delete's own, or an allocation's with no Delete in
-//      flight; a tick ends no allocation the server has said is over, but by
-//      the Delete giving up;
+//   A  after the end -- the client closing --, nothing: one end per run, the
+//      last thing said, and no event after it but the one Error a connection's
+//      failing says on a client with nothing in flight;
+//   B  the end is the Delete's own -- its success or its 437, or any outcome
+//      of its once the server has said the allocation is over --, or what says
+//      it is over with no Delete in flight, or a connection's whatever is in
+//      flight, or the deadline's, at the tick that reaches it and no tick
+//      before; and a tick ends no allocation the server has said is over, but
+//      by the Delete giving up;
 //   D  no wedge: a client neither closed nor allocated has something to
 //      wait for;
 //   E  a response is said for the request it answered -- by peer, by channel
 //      and by the kind of event a request's outcome takes -- and said at
-//      least once; a response for no transaction of the client's is nothing;
+//      least once, but a success with no integrity on a datagram transport,
+//      which is discarded as if never received; a response for no transaction
+//      of the client's is nothing;
 //   F  nothing is installed or renewed on an allocation the server has said
 //      is over;
 //   G  no Send is taken while a Delete is in flight;
-//   H  a request's giving up is said for a request that gave up;
+//   H  what a tick says is of what happened in it: a request's giving up, said
+//      for it, with 'response integrity violated' where an answer to it
+//      failed integrity and 'request timeout' otherwise; a resource's expiry
+//      once it fell due; and nothing else;
 //   I  an allocation the server has said is over is never allocated again;
 //   J  what says the allocation is over ends it at once when no Delete is in
-//      flight.
+//      flight;
+//   K  a connection that fails ends everything in flight: each live request is
+//      said failed once, by its kind, with 'connection failed', and the client
+//      is closed; with nothing in flight, one Error says it and names no
+//      request;
+//   L  a resource's refresh by timer is sent or is said, never neither: under
+//      a realm the request fits, a request goes out for the resource and
+//      nothing is said; where the realm leaves no room, nothing is sent, the
+//      failure is said by the resource's kind with the message of the limit,
+//      and a retry is armed inside the resource's remaining lifetime;
+//   M  an answer that fails its integrity check ends its transaction at once
+//      on a reliable transport, said by kind with 'response integrity
+//      violated'; on a datagram transport it is discarded, nothing is said,
+//      and the request stays in flight;
+//   N  a challenge naming a realm of 65,470 bytes has a Refresh re-issued
+//      under it, and a CreatePermission, a ChannelBind or a Delete said failed
+//      by its kind with the message of the limit; and every request the client
+//      builds is built under the realm it holds.
 //
 // The server says an allocation is over by a 437 to a request other than the
-// Delete (RFC 8656 §5), or by a Refresh granted no lifetime (§8.3).
+// Delete (RFC 8656 §5), or by a Refresh granted no lifetime (§8.3). An answer
+// that fails its integrity check is treated as RFC 8489 §9.2.5 has it, one way
+// per transport.
 //
 // A run stops at its first violation, so that nothing is built on a state
-// that should not exist. What a run of the whole tree says is counted and
-// printed -- the runs by subset, what was answered and what was said -- and
-// held to floors: a test that found nothing because it explored nothing, or
-// because no answer of a kind was ever delivered, fails on its own. A
-// violating run is reported with what was done to the client and what it
-// said.
+// that should not exist. After the end, one event of every kind is applied to
+// the closed client and the run ends there: every one of them is nothing to it
+// but a connection's failing, so a longer sequence of them would explore
+// nothing. What a run of the whole tree says is counted and printed -- the
+// runs by subset, what was answered and what was said -- and held to floors: a
+// test that found nothing because it explored nothing, or because no answer of
+// a kind was ever delivered, fails on its own. A violating run is reported
+// with what was done to the client and what it said.
 //
-// The depth is four events where NDEBUG is defined and three in a Debug
-// build (BYOIO_INTERLEAVE_DEPTH, below). The suite is opt-in,
+// The depth is four events where NDEBUG is defined and three in a Debug build
+// (BYOIO_INTERLEAVE_DEPTH, below). The suite is opt-in,
 // BYOIO_BUILD_INTERLEAVE_TESTS, and CI leaves it off.
 // tools/turn_interleave_control.py breaks the client one way per invariant
 // and requires this test to fail on each, naming the invariant.
@@ -76,11 +109,13 @@ using namespace byoio::turn;
 
 using namespace byoio::test;
 
-// How many events a run explores at most. The runs grow about thirteenfold
-// per event, and a Debug build is the slow one: the fourth depth took 40 s
-// unoptimized there and 135 s under the thread sanitizer, on one machine
-// (measured on 2026-12-28; 3 s and 13 s for the third), so a Debug build
-// stops at the third. A build may name another depth.
+// How many events a run explores at most. The runs grow twelve- to
+// eighteenfold per event (1,799, 32,041, 453,841 and 5,557,715 at depths 1 to
+// 4, on both transports together), and a Debug build is the slow one: the fourth depth
+// took 209 s unoptimized on one machine, the third 19 s and, under the
+// address and undefined-behavior sanitizers, 70 s (measured on 2026-12-29), so
+// a Debug build stops at the third. Optimized, with NDEBUG, the fourth takes
+// 18 s. A build may name another depth.
 #ifndef BYOIO_INTERLEAVE_DEPTH
 #ifdef NDEBUG
 #define BYOIO_INTERLEAVE_DEPTH 4
@@ -98,8 +133,37 @@ constexpr std::uint16_t kChannel = 0x4100;
 const TransportAddress kRelayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
 const TransportAddress kSrflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
 const TransportAddress kAlternate = TransportAddress::ipv4({198, 51, 100, 2}, 3478);
-constexpr auto kGrant = Seconds{20};   // the allocation: refreshed at 10 s, its deadline at 20 s
-constexpr auto kGiveUp = Seconds{30};  // a request gives up this long after it was sent
+
+// The clocks of the model, each the client's own (client.hpp). The allocation
+// is granted 600 seconds: refreshed at 540 s, its deadline at 600 s. A
+// permission installed at the start is refreshed at 240 s and expires at 300 s;
+// a channel binding is refreshed at 540 s and expires at 600 s: each falls due
+// within the allocation's life.
+constexpr std::uint32_t kGrant = 600;
+constexpr auto kPermissionRefresh = Seconds{240};
+constexpr auto kPermissionLifetime = Seconds{300};
+constexpr auto kChannelRefresh = Seconds{540};
+constexpr auto kChannelLifetime = Seconds{600};
+
+// A request gives up this long after it was sent, on a reliable transport as
+// on a datagram one: the reliable one is built below with that for its
+// deadline, and its wait is that alone.
+constexpr auto kGiveUp = Seconds{30};
+
+// A realm of 65,470 bytes: a Refresh fits under it, and a CreatePermission, a
+// ChannelBind or a Delete does not -- measured with a probe, not derived. What
+// is said of each that does not is the message of the limit.
+constexpr std::size_t kLargeRealm = 65470;
+constexpr char kLimit[] = "security attribute would exceed message length";
+constexpr char kViolated[] = "response integrity violated";
+constexpr char kTimeout[] = "request timeout";
+constexpr char kRepeated[] = "invalid or repeated authentication challenge";
+constexpr char kConnectionFailed[] = "connection failed";
+
+// Whether a request the client built is signed with the large realm: its
+// message is tens of kilobytes, and no other request of the model's is a
+// quarter of that.
+constexpr std::size_t kLargeMessage = 16000;
 
 // Nothing retransmits: a request is sent once and gives up 30 s later, so a
 // request among the writes after a tick is one the client started itself.
@@ -154,23 +218,36 @@ struct Req {
     // permission's refresh by timer is sent for the permission's key, its
     // address alone (port 0), and names that.
     TransportAddress named = kPeer;
+    // An answer to it failed its integrity check. On a datagram transport the
+    // request stays in flight, and its giving up says the violation rather
+    // than a timeout (RFC 8489 §9.2.5). It is the request's across a re-issue.
+    bool violated = false;
+    unsigned rounds = 0;  // the challenges it was re-issued under
+    bool large = false;   // signed with the realm of 65,470 bytes: a 401 naming it is a repeat
+    bool stale_checked = false;  // a response for its transaction said nothing once it was done
     TransportAddress peer() const { return names_a_peer(kind) ? named : TransportAddress{}; }
     std::uint16_t channel() const { return kind == Kind::Bind ? kChannel : 0; }
     std::string name() const { return std::string{kind_name(kind)} + (ours ? "" : "(timer)"); }
 };
 
 // The answers to a request, by kind and by number.
-const std::vector<std::string> kWithLifetime = {"LIFETIME 0", "LIFETIME 600", "400", "401",
-                                                "300",        "437",          "438"};
-const std::vector<std::string> kPlain = {"success", "400", "401", "300", "437", "438"};
+const std::vector<std::string> kWithLifetime = {
+    "LIFETIME 0", "LIFETIME 600", "400", "401", "300", "437", "438", "unsigned", "401 big"};
+const std::vector<std::string> kPlain = {"success", "400", "401",      "300",
+                                         "437",     "438", "unsigned", "401 big"};
 const std::vector<std::string>& variants(Kind k) {
     return k == Kind::Refresh || k == Kind::Delete ? kWithLifetime : kPlain;
+}
+
+// The name of answer number `v` to a request.
+const std::string& answer_name(const Req& req, int v) {
+    return variants(req.kind).at(static_cast<std::size_t>(v));
 }
 
 // Whether the answer says the allocation is over: a Refresh granted no
 // lifetime, or a 437.
 bool says_gone(Kind k, int v) {
-    return (k == Kind::Refresh && v == 0) || variants(k)[v] == "437";
+    return (k == Kind::Refresh && v == 0) || variants(k).at(static_cast<std::size_t>(v)) == "437";
 }
 
 Bytes refresh_success(TxnId txn, std::optional<std::uint32_t> lifetime) {
@@ -185,8 +262,10 @@ Bytes refresh_success(TxnId txn, std::optional<std::uint32_t> lifetime) {
 // The answer number `v` to `req`, signed as a server signs it.
 Bytes answer(const Req& req, int v) {
     const auto method = method_of(req.kind);
+    const bool with_lifetime = req.kind == Kind::Refresh || req.kind == Kind::Delete;
+    const int n = static_cast<int>(variants(req.kind).size());
     int code_index = 0;
-    if (req.kind == Kind::Refresh || req.kind == Kind::Delete) {
+    if (with_lifetime) {
         if (v == 0) return sign(refresh_success(req.txn, 0));
         if (v == 1) return sign(refresh_success(req.txn, 600));
         code_index = v - 2;
@@ -196,6 +275,20 @@ Bytes answer(const Req& req, int v) {
                                                 : sign(make_channelbind_success(req.txn));
         }
         code_index = v - 1;
+    }
+    if (v == n - 2) {
+        // A success with no MESSAGE-INTEGRITY: all it lacks is the attribute,
+        // every signature NullCrypto makes being accepted. A Refresh's would
+        // renew the allocation and a Delete's would end it, were it taken.
+        if (with_lifetime) return refresh_success(req.txn, req.kind == Kind::Refresh ? 600 : 0);
+        return req.kind == Kind::Permission ? make_createperm_success(req.txn)
+                                            : make_channelbind_success(req.txn);
+    }
+    if (v == n - 1) {
+        // A challenge naming a realm of 65,470 bytes, under a nonce the client
+        // has not seen.
+        return sign(make_error(req.txn, method, 401, "Unauthenticated",
+                               std::string(kLargeRealm, 'r'), "nonce-big"));
     }
     static const std::uint16_t codes[] = {400, 401, 300, 437, 438};
     const auto code = codes[code_index];
@@ -216,9 +309,17 @@ Bytes answer(const Req& req, int v) {
     }
 }
 
-// One thing the server, or the clock, does.
+// One thing the server, the application, or the clock, does.
 struct Event {
-    enum class Type { Respond, Stale, TickSecond, TickDeadline, TickGiveUp } type;
+    enum class Type {
+        Respond,
+        Stale,
+        TickSecond,
+        TickDeadline,
+        TickGiveUp,
+        TickWake,
+        ConnFail
+    } type;
     int request = -1;
     int variant = 0;
 };
@@ -269,6 +370,41 @@ std::string said(const std::vector<TurnClientEvent>& evs) {
     return out;
 }
 
+bool names_request(const TurnClientEvent& ev, const Req& req) {
+    return ev.peer == req.peer() && ev.channel == req.channel();
+}
+
+// Whether an event's error carries `message`.
+bool says(const TurnClientEvent& ev, const char* message) {
+    return ev.error.message == std::optional<std::string>{message};
+}
+
+// A request's giving up, said by a tick: an Error, or a permission's
+// PermissionError, with the timeout's message or the violation's.
+bool is_give_up(const TurnClientEvent& ev) {
+    return (ev.kind == TurnClientEvent::Kind::Error ||
+            ev.kind == TurnClientEvent::Kind::PermissionError) &&
+           (says(ev, kTimeout) || says(ev, kViolated));
+}
+
+// A connection's failing, said for a request or for none.
+bool is_connection_failed(const TurnClientEvent& ev) {
+    return (ev.kind == TurnClientEvent::Kind::Error ||
+            ev.kind == TurnClientEvent::Kind::PermissionError) &&
+           ev.error.code == 0 && says(ev, kConnectionFailed);
+}
+
+// A refresh by timer that could not be signed, said for its resource.
+bool is_limit_for_a_permission(const TurnClientEvent& ev) {
+    return ev.kind == TurnClientEvent::Kind::PermissionError && ev.channel == 0 &&
+           ev.peer == permission_key(kPeer) && says(ev, kLimit);
+}
+
+bool is_limit_for_a_channel(const TurnClientEvent& ev) {
+    return ev.kind == TurnClientEvent::Kind::Error && ev.channel == kChannel && ev.peer == kPeer &&
+           says(ev, kLimit);
+}
+
 struct Violation {
     std::string invariant;
     std::string detail;
@@ -284,8 +420,17 @@ struct Looked {
     std::map<std::string, std::size_t> ticked;  // by tick
     std::size_t on_gone_with_delete =
         0;  // events applied to an allocation said over, its Delete in flight
-    std::size_t sends_refused = 0;  // a Send while the Delete was in flight
-    std::size_t sends_taken = 0;    // a Send while allocated, no Delete in flight
+    std::size_t sends_refused = 0;                 // a Send while the Delete was in flight
+    std::size_t sends_taken = 0;                   // a Send while allocated, no Delete in flight
+    std::size_t unsigned_discarded = 0;            // an unsigned success on a datagram transport
+    std::size_t unsigned_failed = 0;               // ... on a reliable transport
+    std::size_t violations_reported = 0;           // give-ups that said the violation
+    std::size_t large_reissued = 0;                // a Refresh re-issued under the large realm
+    std::size_t large_refused = 0;                 // another request said failed by the limit
+    std::size_t connections_failed = 0;            // the connection failed
+    std::size_t connections_failed_in_flight = 0;  // ... with a request in flight
+    std::size_t refreshes_sent = 0;                // a resource's refresh by timer, sent
+    std::size_t refreshes_refused = 0;             // ... not sent, said with the limit's message
 };
 
 Looked looked;
@@ -298,22 +443,67 @@ void note_said(const std::vector<TurnClientEvent>& evs) {
     }
 }
 
+Harness make_harness(bool reliable) {
+    // A reliable client waits the same 30 s for an answer as a datagram one.
+    return reliable ? Harness(ReliableTransport{Seconds{30}}) : Harness(quiet());
+}
+
 struct Run {
     Harness h;
     std::vector<Req> reqs;
-    bool gone = false;   // the server has said the allocation is over
-    bool ended = false;  // the client closed: the end of the allocation
+    bool gone = false;                       // the server has said the allocation is over
+    bool ended = false;                      // the client closed: the end of the allocation
+    bool reliable = false;                   // on a reliable transport
+    bool big_realm = false;                  // the client signs with the realm of 65,470 bytes
+    bool has_delete = false;                 // a Delete was sent: no refresh timer is armed again
+    std::optional<TimePoint> permission_at;  // when the permission was installed last
+    std::optional<TimePoint> channel_at;     // when the channel was bound last
+    // What fell due by the model's clock, over the run and in the current event.
+    bool permission_refreshed = false;  // the permission's first refresh fell due
+    bool permission_expired = false;    // the permission's expiry fell due
+    bool channel_refreshed = false;     // the channel's first refresh fell due
+    bool channel_expired = false;       // the channel's expiry fell due
+    bool permission_refresh_due_now = false;
+    bool permission_expired_now = false;
+    bool channel_refresh_due_now = false;
+    bool channel_expired_now = false;
+    bool permission_refresh_sent_now = false;  // a CreatePermission by timer was queued
+    bool channel_refresh_sent_now = false;     // a ChannelBind by timer was queued
+    bool realm_off = false;  // a request was built under another realm than the model's
+    // The allocation's deadline: the grant, then each lifetime a Refresh was
+    // granted, from when it was granted (arm_allocation_timers()).
+    TimePoint alloc_expiry_at = TimePoint{} + Seconds{kGrant};
     TimePoint now{};
     std::vector<std::size_t> gave_up_now;  // the requests that gave up in the current event
     bool delete_gave_up = false;           // and whether the Delete is one of them
     std::vector<std::string> trace;
     std::optional<Violation> violation;
-    Run() : h(quiet()) {}
+    explicit Run(bool on_reliable) : h(make_harness(on_reliable)), reliable(on_reliable) {}
 };
 
+// What the client said since; the model's resources are dated by what
+// installed them.
 std::vector<TurnClientEvent> collect(Run& r) {
     std::vector<TurnClientEvent> out;
-    while (auto ev = r.h.tc.poll_event()) out.push_back(std::move(*ev));
+    while (auto ev = r.h.tc.poll_event()) {
+        // A ChannelBind installs the peer's permission too (RFC 8656 §12.2).
+        if (ev->kind == TurnClientEvent::Kind::PermissionOk) {
+            r.permission_at = r.now;
+            r.permission_refreshed = false;
+            r.permission_expired = false;
+        }
+        if (ev->kind == TurnClientEvent::Kind::ChannelBound) {
+            r.channel_at = r.now;
+            r.channel_refreshed = false;
+            r.channel_expired = false;
+            r.permission_at = r.now;
+            r.permission_refreshed = false;
+            r.permission_expired = false;
+        }
+        if (ev->kind == TurnClientEvent::Kind::AllocationRefreshed)
+            r.alloc_expiry_at = r.now + Seconds{ev->lifetime};
+        out.push_back(std::move(*ev));
+    }
     note_said(out);
     return out;
 }
@@ -323,10 +513,21 @@ bool delete_live(const Run& r) {
                        [](const Req& req) { return req.kind == Kind::Delete && req.live; });
 }
 
-// A request the client started itself, found in what it queued to send.
-void join(Run& r, const Outbound& out) {
+// The request an event names. Its number is the event's, an int that is none
+// by default; the vectors are indexed by size.
+const Req& request(const Run& r, const Event& e) {
+    return r.reqs.at(static_cast<std::size_t>(e.request));
+}
+
+Req& request(Run& r, const Event& e) {
+    return r.reqs.at(static_cast<std::size_t>(e.request));
+}
+
+// A request the client started itself, found in what it queued to send: false
+// for a Send, or something that is not a request.
+bool join(Run& r, const Outbound& out) {
     const auto decoded = byoio::turn::decode(to_span(out.bytes));
-    if (!decoded) return;
+    if (!decoded) return false;
     Kind kind = Kind::Refresh;
     switch (decoded.value().method) {
         case kMethodRefresh:
@@ -339,12 +540,16 @@ void join(Run& r, const Outbound& out) {
             kind = Kind::Bind;
             break;
         default:
-            return;  // a Send, or something that is not a request
+            return false;
     }
+    // Built under the realm the model says the client holds.
+    if ((out.bytes.size() > kLargeMessage) != r.big_realm) r.realm_off = true;
     // A permission's refresh by timer is sent for the permission's key.
     const auto named = kind == Kind::Permission ? permission_key(kPeer) : kPeer;
     r.reqs.push_back(Req{kind, turn_txn_of(to_span(out.bytes)), r.now, true, false, named});
+    r.reqs.back().large = r.big_realm;
     r.trace.push_back(std::string("the client sent a ") + r.reqs.back().name());
+    return true;
 }
 
 // The clock goes to `at`, at the least a second on; what the client queued
@@ -353,8 +558,38 @@ void tick(Run& r, TimePoint at) {
     if (at <= r.now) at = r.now + Seconds{1};
     r.now = at;
     TurnClientTestAccess::set_now(at);
+    // What falls due at this tick. A Delete in flight consumes the refresh
+    // timers, and none is armed again (start_delete()); the expiry timers
+    // stay armed. A resource whose expiry the tick has reached is expired
+    // before any refresh is tried (fire_timers()), so its refresh is not due.
+    if (r.permission_at && at >= *r.permission_at + kPermissionLifetime && !r.permission_expired) {
+        r.permission_expired = true;
+        r.permission_expired_now = true;
+    }
+    if (r.channel_at && at >= *r.channel_at + kChannelLifetime && !r.channel_expired) {
+        r.channel_expired = true;
+        r.channel_expired_now = true;
+    }
+    if (!r.has_delete) {
+        if (r.permission_at && !r.permission_refreshed && !r.permission_expired &&
+            at >= *r.permission_at + kPermissionRefresh) {
+            r.permission_refreshed = true;
+            r.permission_refresh_due_now = true;
+        }
+        if (r.channel_at && !r.channel_refreshed && !r.channel_expired &&
+            at >= *r.channel_at + kChannelRefresh) {
+            r.channel_refreshed = true;
+            r.channel_refresh_due_now = true;
+        }
+    }
     (void)r.h.tc.handle_timeout(at);
-    while (auto out = r.h.tc.poll_write()) join(r, *out);
+    while (auto out = r.h.tc.poll_write()) {
+        if (!join(r, *out)) continue;
+        const Req& sent = r.reqs.back();
+        if (sent.kind == Kind::Permission) r.permission_refresh_sent_now = true;
+        if (sent.kind == Kind::Bind) r.channel_refresh_sent_now = true;
+        ++looked.refreshes_sent;
+    }
     for (std::size_t i = 0; i < r.reqs.size(); ++i) {
         auto& req = r.reqs[i];
         if (!req.live || r.now < req.sent_at + kGiveUp) continue;
@@ -372,18 +607,25 @@ const char* tick_name(Event::Type type) {
             return "to the deadline";
         case Event::Type::TickGiveUp:
             return "on to a give-up";
+        case Event::Type::TickWake:
+            return "to its next wake-up";
         case Event::Type::Respond:
             return "a response";
         case Event::Type::Stale:
             return "a stale response";
+        case Event::Type::ConnFail:
+            return "the connection failing";
     }
     return "?";
 }
 
-// What one event made the client say.
+// What one event made the client say and do.
 struct Outcome {
     std::vector<TurnClientEvent> evs;
-    bool reissued = false;
+    bool reissued = false;               // a challenge had the request sent again
+    bool reissued_large = false;         // ... under the realm of 65,470 bytes
+    bool wrote = false;                  // the client queued something to send
+    std::vector<std::size_t> in_flight;  // a connection's failing: what was in flight
 };
 
 Outcome apply(Run& r, const Event& e) {
@@ -391,36 +633,70 @@ Outcome apply(Run& r, const Event& e) {
     auto& tc = r.h.tc;
     r.gave_up_now.clear();
     r.delete_gave_up = false;
+    r.permission_refresh_due_now = false;
+    r.permission_expired_now = false;
+    r.channel_refresh_due_now = false;
+    r.channel_expired_now = false;
+    r.permission_refresh_sent_now = false;
+    r.channel_refresh_sent_now = false;
+    r.realm_off = false;
     if (r.gone && delete_live(r)) ++looked.on_gone_with_delete;
     switch (e.type) {
         case Event::Type::Respond:
         case Event::Type::Stale: {
-            Req& req = r.reqs[e.request];
+            Req& req = request(r, e);
+            const auto& what = answer_name(req, e.variant);
             const bool gone_now = e.type == Event::Type::Respond && says_gone(req.kind, e.variant);
-            if (e.type == Event::Type::Respond)
-                ++looked.answered[req.name() + " " + variants(req.kind)[e.variant]];
+            if (e.type == Event::Type::Respond) ++looked.answered[req.name() + " " + what];
             if (e.type == Event::Type::Stale) ++looked.stale;
             r.h.deliver(answer(req, e.variant));
-            // A challenge has the request sent again, under a new id.
+            // A challenge has the request sent again, under a new id and the
+            // challenge's realm.
             if (auto again = tc.poll_write()) {
-                req.txn = turn_txn_of(to_span(again->bytes));
-                req.sent_at = r.now;
-                out.reissued = true;
+                out.wrote = true;
+                if (e.type == Event::Type::Respond) {
+                    req.txn = turn_txn_of(to_span(again->bytes));
+                    req.sent_at = r.now;
+                    ++req.rounds;
+                    out.reissued = true;
+                    out.reissued_large = again->bytes.size() > kLargeMessage;
+                    req.large = out.reissued_large;
+                    if (out.reissued_large) ++looked.large_reissued;
+                }
             }
             if (e.type == Event::Type::Respond) {
                 if (gone_now) r.gone = true;
-                if (!out.reissued) req.live = false;
+                if (out.reissued) r.big_realm = out.reissued_large;
+                if (what == "unsigned") req.violated = true;
+                // An unsigned success on a datagram transport is discarded, as
+                // if never received: the request stays in flight.
+                const bool discarded = what == "unsigned" && !r.reliable;
+                if (!out.reissued && !discarded) req.live = false;
             }
             break;
         }
+        case Event::Type::ConnFail:
+            ++looked.connections_failed;
+            for (std::size_t i = 0; i < r.reqs.size(); ++i)
+                if (r.reqs[i].live) out.in_flight.push_back(i);
+            (void)tc.handle_event({TurnClientSignal::Kind::ConnectionFailed});
+            break;
         case Event::Type::TickSecond:
             ++looked.ticked[tick_name(e.type)];
             tick(r, r.now + Seconds{1});
             break;
         case Event::Type::TickDeadline:
+            // To the deadline; a second on, once past it.
             ++looked.ticked[tick_name(e.type)];
-            tick(r, TimePoint{} + kGrant);
+            tick(r, TimePoint{} + Seconds{kGrant});
             break;
+        case Event::Type::TickWake: {
+            // The client's next wake-up, one step: a request a timer fired
+            // stays in flight, to be answered.
+            ++looked.ticked[tick_name(e.type)];
+            if (const auto wake = tc.poll_timeout(); wake && *wake > r.now) tick(r, *wake);
+            break;
+        }
         case Event::Type::TickGiveUp: {
             // Every wake-up the client names, until it says something or closes.
             ++looked.ticked[tick_name(e.type)];
@@ -441,26 +717,25 @@ Outcome apply(Run& r, const Event& e) {
 std::string describe(const Run& r, const Event& e) {
     switch (e.type) {
         case Event::Type::Respond:
-            return r.reqs[e.request].name() + " answered " +
-                   variants(r.reqs[e.request].kind)[e.variant];
+            return request(r, e).name() + " answered " + answer_name(request(r, e), e.variant);
         case Event::Type::Stale:
-            return "a stale " + variants(r.reqs[e.request].kind)[e.variant] + " for " +
-                   r.reqs[e.request].name();
+            return "a stale " + answer_name(request(r, e), e.variant) + " for " +
+                   request(r, e).name();
         case Event::Type::TickSecond:
             return "a tick, a second on";
         case Event::Type::TickDeadline:
             return "a tick to the deadline";
         case Event::Type::TickGiveUp:
             return "a tick on to a give-up";
+        case Event::Type::TickWake:
+            return "a tick to the client's next wake-up";
+        case Event::Type::ConnFail:
+            return "the connection failed";
     }
     return "?";
 }
 
-bool names_request(const TurnClientEvent& ev, const Req& req) {
-    return ev.peer == req.peer() && ev.channel == req.channel();
-}
-
-// The kinds a request's own outcome is said by: a permission's is a
+// The kinds a request's own outcome is said by: a permission's a
 // PermissionOk or a PermissionError, a channel binding's a ChannelBound or an
 // Error, a Refresh's or a Delete's an Error, an AllocationRefreshed or an
 // AllocationClosed.
@@ -481,16 +756,25 @@ bool kind_names_request(TurnClientEvent::Kind kind, Kind request) {
     return false;
 }
 
-// A give-up said by a tick: an Error, or a permission's PermissionError.
-bool is_timeout(const TurnClientEvent& ev) {
-    return (ev.kind == TurnClientEvent::Kind::Error ||
-            ev.kind == TurnClientEvent::Kind::PermissionError) &&
-           ev.error.message == std::optional<std::string>{"request timeout"};
-}
+// The state before an event, for what is checked against it.
+struct Before {
+    bool delete_was_live = false;
+    bool gone = false;
+    bool big_realm = false;      // the client's credentials hold the realm of 65,470 bytes
+    bool request_large = false;  // the request answered was signed with it
+
+    Before(const Run& r, const Event& e)
+        : delete_was_live(delete_live(r)),
+          gone(r.gone),
+          big_realm(r.big_realm),
+          request_large(e.request >= 0 && e.request < static_cast<int>(r.reqs.size()) &&
+                        request(r, e).large) {}
+    Before() = default;
+};
 
 // The invariants, on what one event made the client say and do. The state
 // before it is passed in: the harness's model is changed by apply().
-void check(Run& r, const Event& e, const Outcome& out, bool delete_was_live, bool gone_before) {
+void check(Run& r, const Event& e, const Outcome& out, const Before& before) {
     if (r.violation) return;
     auto& tc = r.h.tc;
     const auto& evs = out.evs;
@@ -503,11 +787,11 @@ void check(Run& r, const Event& e, const Outcome& out, bool delete_was_live, boo
             seen += kind_of(ev.kind);
             if (ev.error.code) seen += " " + std::to_string(ev.error.code);
         }
-        std::string on = "a tick";
+        std::string on = tick_name(e.type);
         if (e.type == Event::Type::Respond)
-            on = std::string{"a response to a "} + kind_name(r.reqs[e.request].kind);
+            on = std::string{"a response to a "} + kind_name(request(r, e).kind);
         if (e.type == Event::Type::Stale)
-            on = std::string{"a stale response for a "} + kind_name(r.reqs[e.request].kind);
+            on = std::string{"a stale response for a "} + kind_name(request(r, e).kind);
         return "on " + on + ", said [" + seen + "]";
     };
     const auto fail = [&](const char* invariant, const std::string& detail) {
@@ -516,53 +800,138 @@ void check(Run& r, const Event& e, const Outcome& out, bool delete_was_live, boo
     const bool closed = tc.closed();
     const bool allocated = tc.allocated();
     const bool responded = e.type == Event::Type::Respond || e.type == Event::Type::Stale;
+    const auto secs = [](TimePoint t) {
+        return std::to_string(std::chrono::duration_cast<Seconds>(t.time_since_epoch()).count());
+    };
 
-    // A: after the end, nothing.
+    // A: after the end, nothing -- but the one Error a connection's failing
+    // says on a client with nothing in flight.
     if (r.ended) {
-        if (!evs.empty() || !closed || allocated)
+        const bool its_own = e.type == Event::Type::ConnFail && evs.size() == 1 &&
+                             is_connection_failed(evs[0]) && evs[0].channel == 0 &&
+                             evs[0].peer == TransportAddress{};
+        if (!closed || allocated || (!evs.empty() && !its_own))
             fail("A", "after the end: " + said(evs) + " (closed " + std::to_string(closed ? 1 : 0) +
                           ", allocated " + std::to_string(allocated ? 1 : 0) + ")");
         return;
     }
-    // H: what a tick says of a request is of one that gave up in it.
-    if (!responded) {
+    // K: a connection that fails.
+    if (e.type == Event::Type::ConnFail) {
+        if (out.in_flight.empty()) {
+            const bool bare = evs.size() == 1 && evs[0].kind == TurnClientEvent::Kind::Error &&
+                              is_connection_failed(evs[0]) && evs[0].channel == 0 &&
+                              evs[0].peer == TransportAddress{};
+            if (!bare)
+                fail("K", "the connection failed with nothing in flight, and said " + said(evs));
+        } else {
+            // What the requests in flight are named by -- a Refresh's and a
+            // Delete's events name the same, no peer and no channel -- and how
+            // many events were said for each.
+            std::vector<std::pair<std::pair<TransportAddress, std::uint16_t>,
+                                  std::pair<std::size_t, std::size_t>>>
+                named;
+            for (const auto i : out.in_flight) {
+                const Req& req = r.reqs[i];
+                const auto key = std::pair{req.peer(), req.channel()};
+                const auto found = std::find_if(named.begin(), named.end(),
+                                                [&](const auto& n) { return n.first == key; });
+                if (found == named.end())
+                    named.emplace_back(key, std::pair<std::size_t, std::size_t>{1, 0});
+                else
+                    ++found->second.first;
+            }
+            for (const auto& ev : evs) {
+                if (!is_connection_failed(ev)) {
+                    fail("K", "the connection failing said " + describe(ev) +
+                                  ", which is not a request's failing by it");
+                    continue;
+                }
+                const auto key = std::pair{ev.peer, ev.channel};
+                const auto found = std::find_if(named.begin(), named.end(),
+                                                [&](const auto& n) { return n.first == key; });
+                if (found == named.end()) {
+                    fail("K", "the connection failing said " + describe(ev) +
+                                  ", for no request that was in flight");
+                    continue;
+                }
+                ++found->second.second;
+                for (const auto i : out.in_flight) {
+                    const Req& req = r.reqs[i];
+                    if (names_request(ev, req) && !kind_names_request(ev.kind, req.kind))
+                        fail("K", "the connection failing said " + describe(ev) +
+                                      ", by the kind of another request");
+                }
+            }
+            for (const auto& n : named) {
+                if (n.second.first == n.second.second) continue;
+                std::string what =
+                    n.first.first == TransportAddress{} ? "with no peer" : "to the peer";
+                if (n.first.second) what += " on the channel";
+                fail("K", std::to_string(n.second.first) + " request(s) in flight " + what +
+                              ", and the connection failing said " +
+                              std::to_string(n.second.second) + " event(s) for them: " + said(evs));
+            }
+            looked.connections_failed_in_flight += out.in_flight.size();
+        }
+    }
+    // H and L: what a tick says is of what happened in it.
+    std::size_t permission_refused = 0;
+    std::size_t channel_refused = 0;
+    if (!responded && e.type != Event::Type::ConnFail) {
         // The requests and the clock, for a report: what each is, when it was
         // sent, whether it is live, and whether it gave up in this event.
         const auto state = [&] {
-            std::string out =
-                " [now " +
-                std::to_string(
-                    std::chrono::duration_cast<Seconds>(r.now.time_since_epoch()).count()) +
-                "s:";
+            std::string text = " [now " + secs(r.now) + "s:";
             for (std::size_t i = 0; i < r.reqs.size(); ++i) {
                 const auto& req = r.reqs[i];
-                out +=
-                    " " + std::to_string(i) + "=" + req.name() + "@" +
-                    std::to_string(
-                        std::chrono::duration_cast<Seconds>(req.sent_at.time_since_epoch())
-                            .count()) +
+                text +=
+                    " " + std::to_string(i) + "=" + req.name() + "@" + secs(req.sent_at) +
                     (req.live ? " live" : " done") +
                     (std::find(r.gave_up_now.begin(), r.gave_up_now.end(), i) != r.gave_up_now.end()
                          ? " gave-up"
                          : "");
             }
-            return out + "]";
+            return text + "]";
         }();
-        std::size_t timeouts = 0;
+        // The requests that gave up in this event, each to be named by one
+        // give-up. A Refresh's and a Delete's name the same, no peer and no
+        // channel: they are told apart by count.
+        auto left = r.gave_up_now;
         for (const auto& ev : evs) {
-            if (!is_timeout(ev)) continue;
-            ++timeouts;
-            const bool known =
-                std::any_of(r.gave_up_now.begin(), r.gave_up_now.end(),
-                            [&](std::size_t i) { return names_request(ev, r.reqs[i]); });
-            if (!known)
-                fail("H",
-                     "a tick said " + describe(ev) + ", for no request that gave up in it" + state);
+            if (ev.kind == TurnClientEvent::Kind::AllocationClosed) continue;
+            if (is_give_up(ev)) {
+                const auto found = std::find_if(left.begin(), left.end(), [&](std::size_t i) {
+                    const Req& req = r.reqs[i];
+                    return names_request(ev, req) && says(ev, kViolated) == req.violated;
+                });
+                if (found == left.end())
+                    fail("H", "a tick said " + describe(ev) +
+                                  ", for no request that gave up in it" + state);
+                else {
+                    if (r.reqs[*found].violated) ++looked.violations_reported;
+                    left.erase(found);
+                }
+                continue;
+            }
+            if (ev.kind == TurnClientEvent::Kind::PermissionExpired ||
+                ev.kind == TurnClientEvent::Kind::ChannelExpired) {
+                const bool due = ev.kind == TurnClientEvent::Kind::PermissionExpired
+                                     ? r.permission_expired_now
+                                     : r.channel_expired_now;
+                if (!due) fail("H", "a tick said " + describe(ev) + ", none being due" + state);
+                continue;
+            }
+            if (is_limit_for_a_permission(ev) || is_limit_for_a_channel(ev)) {
+                // L: a resource's refresh by timer that could not be signed.
+                if (!before.big_realm)
+                    fail("L", "a tick said " + describe(ev) +
+                                  ", no refresh being due that could not be signed" + state);
+                if (is_limit_for_a_permission(ev)) ++permission_refused;
+                if (is_limit_for_a_channel(ev)) ++channel_refused;
+                continue;
+            }
+            fail("H", "a tick said " + describe(ev) + ", for nothing that happened in it" + state);
         }
-        if (timeouts > r.gave_up_now.size())
-            fail("H", "a tick said " + std::to_string(timeouts) + " give-ups, " +
-                          std::to_string(r.gave_up_now.size()) +
-                          " request(s) having given up in it: " + said(evs) + state);
     }
     // A: one end per run, and it is the last thing said.
     std::size_t ends = 0;
@@ -576,34 +945,115 @@ void check(Run& r, const Event& e, const Outcome& out, bool delete_was_live, boo
     if (closed) {
         r.ended = true;
         for (auto& req : r.reqs) req.live = false;  // nothing is pending on a closed client
-        // B: whose it is.
+        // B: whose it is. On a response, three things may end the allocation:
+        // the Delete's own success, whatever lifetime it carries, or its 437;
+        // any outcome of the Delete once the server has said the allocation is
+        // over, its failure said before the end; and what says it is over,
+        // with no Delete in flight.
         if (e.type == Event::Type::Respond) {
-            const Req& req = r.reqs[e.request];
-            if (req.kind != Kind::Delete && delete_was_live)
-                fail("B", "the allocation ended on " + describe(r, e) +
-                              ", the Delete still in flight: " + said(evs));
+            const Req& req = request(r, e);
+            const auto& what = answer_name(req, e.variant);
+            const bool its_own =
+                req.kind == Kind::Delete &&
+                (before.gone || what == "LIFETIME 0" || what == "LIFETIME 600" || what == "437");
+            const bool said_over = says_gone(req.kind, e.variant) && !before.delete_was_live;
+            if (!its_own && !said_over)
+                fail("B", "the allocation ended on " + describe(r, e) + ", which does not end it" +
+                              (before.delete_was_live ? ", the Delete still in flight" : "") +
+                              ": " + said(evs));
         } else if (e.type == Event::Type::Stale) {
             fail("B", "the allocation ended on " + describe(r, e) + ": " + said(evs));
-        } else if (gone_before) {
+        } else if (e.type == Event::Type::ConnFail) {
+            // A connection's failing ends it whatever is in flight (K above).
+        } else if (before.gone) {
             // A latched allocation ends by one thing alone: the Delete giving
             // up, its Error said before the end: its own among the give-ups
-            // of that tick, each said, the end last.
-            const bool by_the_delete = r.delete_gave_up && evs.size() >= 2 &&
-                                       evs.back().kind == TurnClientEvent::Kind::AllocationClosed &&
-                                       is_timeout(evs[evs.size() - 2]) &&
-                                       evs[evs.size() - 2].peer == TransportAddress{} &&
-                                       std::all_of(evs.begin(), evs.end() - 1, is_timeout);
+            // of that tick, each said, the end last. A resource's expiry may
+            // be said in the same tick, before them.
+            const bool by_the_delete =
+                r.delete_gave_up && evs.size() >= 2 &&
+                evs.back().kind == TurnClientEvent::Kind::AllocationClosed &&
+                is_give_up(evs[evs.size() - 2]) && evs[evs.size() - 2].peer == TransportAddress{} &&
+                std::all_of(evs.begin(), evs.end() - 1, [](const TurnClientEvent& ev) {
+                    return is_give_up(ev) || ev.kind == TurnClientEvent::Kind::PermissionExpired ||
+                           ev.kind == TurnClientEvent::Kind::ChannelExpired;
+                });
             if (!by_the_delete)
                 fail("B",
                      "a tick ended an allocation the server had said was over, otherwise than by "
                      "the "
                      "Delete giving up: " +
                          said(evs));
+        } else if (r.now < r.alloc_expiry_at) {
+            // A live allocation ends by its deadline: at the tick that reaches it.
+            fail("B", "a tick ended the allocation at " + secs(r.now) +
+                          " s, before its deadline at " + secs(r.alloc_expiry_at) +
+                          " s: " + said(evs));
         }
         return;
     }
     // Not ended.
+    if (e.type == Event::Type::ConnFail)
+        fail("K", "the connection failed, and the client is not closed");
+    // B: the deadline ends a live allocation at the tick that reaches it.
+    if (!responded && e.type != Event::Type::ConnFail && !r.gone && r.now >= r.alloc_expiry_at)
+        fail("B", "the allocation's deadline passed at " + secs(r.alloc_expiry_at) +
+                      " s, and the tick at " + secs(r.now) + " s did not end it: " + said(evs));
+    // H: an expiry that fell due is said, once.
+    const auto expiry = [&](bool due, TurnClientEvent::Kind kind, const char* what) {
+        if (!due) return;
+        const auto n = static_cast<std::size_t>(std::count_if(
+            evs.begin(), evs.end(), [&](const TurnClientEvent& ev) { return ev.kind == kind; }));
+        if (n != 1)
+            fail("H", "the " + std::string{what} + "'s expiry fell due, and the tick said it " +
+                          std::to_string(n) + " times: " + said(evs));
+    };
+    expiry(r.permission_expired_now, TurnClientEvent::Kind::PermissionExpired, "permission");
+    expiry(r.channel_expired_now, TurnClientEvent::Kind::ChannelExpired, "channel binding");
+    // L: a resource's first refresh by timer.
+    const auto first_refresh = [&](bool due, bool sent, std::size_t refused, bool expired,
+                                   const std::optional<TimePoint>& installed, Seconds lifetime,
+                                   const char* what) {
+        if (!due || expired) return;
+        if (before.big_realm) {
+            if (refused == 0 || sent)
+                fail("L", std::string{"the "} + what +
+                              "'s refresh fell due under a realm it does not fit, and it was " +
+                              (sent ? "sent" : "not said"));
+            // A retry is armed inside the resource's remaining lifetime: while
+            // a request sent at the next wake-up could still be answered in
+            // time (the 30 s a request waits, and a second, before the expiry),
+            // that wake-up comes before the expiry; within that margin the
+            // retry is a second on, which may be the expiry itself.
+            const auto wake = tc.poll_timeout();
+            if (!wake || *wake <= r.now || !installed)
+                fail("L", std::string{"the "} + what +
+                              "'s refresh fell due under a realm it does not fit, and nothing is "
+                              "waited for");
+            else if (*installed + lifetime - r.now > kGiveUp + Seconds{1} &&
+                     *wake >= *installed + lifetime)
+                fail("L", std::string{"the "} + what +
+                              "'s refresh fell due under a realm it does not fit, and no retry is "
+                              "armed before its expiry");
+            ++looked.refreshes_refused;
+        } else if (!sent) {
+            fail("L",
+                 std::string{"the "} + what + "'s refresh fell due, and nothing was sent for it");
+        }
+    };
+    first_refresh(r.permission_refresh_due_now, r.permission_refresh_sent_now, permission_refused,
+                  r.permission_expired_now, r.permission_at, kPermissionLifetime, "permission");
+    first_refresh(r.channel_refresh_due_now, r.channel_refresh_sent_now, channel_refused,
+                  r.channel_expired_now, r.channel_at, kChannelLifetime, "channel binding");
     if (r.gone) {
+        // J: a 437 ends the allocation at once when no Delete is in flight.
+        // Said before I, which the same event would fail: the specific failure
+        // is the one to name.
+        if (e.type == Event::Type::Respond && says_gone(request(r, e).kind, e.variant) &&
+            !before.delete_was_live) {
+            fail("J", "on " + describe(r, e) + " the client is still not closed: " + said(evs));
+            return;
+        }
         // I: never allocated again.
         if (allocated)
             fail("I", "allocated again after the server said the allocation was over, on " +
@@ -616,19 +1066,54 @@ void check(Run& r, const Event& e, const Outcome& out, bool delete_was_live, boo
                 fail("F", "on " + describe(r, e) + ": " + describe(ev) +
                               ", the server having said the allocation was over");
         }
-        // J: a 437 ends the allocation at once when no Delete is in flight.
-        if (e.type == Event::Type::Respond && says_gone(r.reqs[e.request].kind, e.variant) &&
-            !delete_was_live)
-            fail("J", "on " + describe(r, e) + " the client is still not closed: " + said(evs));
     }
     // E: said for the request it answered: by the peer and the channel, and
     // by the kind.
     if (e.type == Event::Type::Respond) {
-        const Req& req = r.reqs[e.request];
+        const Req& req = request(r, e);
+        const auto& what = answer_name(req, e.variant);
+        // The challenges the request was re-issued under before this one.
+        const unsigned rounds = req.rounds - (out.reissued ? 1u : 0u);
+        const bool large = what == "401 big";
+        const bool challenge = what == "401" || large;
+        // N: a 401 is repeated for the request it answers by that request's
+        // own realm, and any challenge is past the request's third: not
+        // re-issued, said as refused. Otherwise a Refresh is re-issued under
+        // the realm the challenge names, the 65,470 bytes of the large one
+        // included, and so is any request under the small one; while a
+        // CreatePermission, a ChannelBind or a Delete does not fit under the
+        // large one, and fails by the limit.
+        const bool repeated = rounds >= 3 || (large ? before.request_large : !before.request_large);
+        const bool fits = large ? (req.kind == Kind::Refresh && !repeated) : !repeated;
         if (out.reissued) {
             if (!evs.empty())
                 fail("E", "a challenge had the request sent again, and also said " + said(evs));
+            if (large && !out.reissued_large)
+                fail("N",
+                     describe(r, e) + ", and re-issued under another realm than the one named");
+            if (!large && out.reissued_large)
+                fail("N", describe(r, e) + ", and re-issued under a realm it names not");
+            if (challenge && !fits)
+                fail("N", describe(r, e) +
+                              ", and was re-issued: a challenge on a realm the request was signed "
+                              "with, or past its third, is a repeated one");
+        } else if (what == "unsigned" && !r.reliable) {
+            // M: on a datagram transport, discarded as if never received.
+            if (!evs.empty()) fail("M", describe(r, e) + ", and said " + said(evs));
+            if (!req.live) fail("M", describe(r, e) + ", and the request is no longer in flight");
+            ++looked.unsigned_discarded;
         } else {
+            // M: on a reliable transport, the transaction ends at once. Said
+            // before E, which nothing said would fail too: the specific
+            // failure is the one to name.
+            if (what == "unsigned") {
+                ++looked.unsigned_failed;
+                const bool at_once = evs.size() == 1 && says(evs[0], kViolated) && !req.live;
+                if (!at_once) {
+                    fail("M", describe(r, e) + ", and said " + said(evs));
+                    return;
+                }
+            }
             if (evs.empty()) fail("E", describe(r, e) + ", and nothing was said");
             for (const auto& ev : evs) {
                 if (!names_request(ev, req))
@@ -638,10 +1123,32 @@ void check(Run& r, const Event& e, const Outcome& out, bool delete_was_live, boo
                     fail("E", "on " + describe(r, e) +
                                   ", said by the kind of another request: " + describe(ev));
             }
+            if (challenge) {
+                // N: re-issued where it fits (above); refused as repeated, once;
+                // or failed by the limit, once.
+                if (fits) {
+                    fail("N", describe(r, e) + ", and was not re-issued: " + said(evs));
+                } else if (repeated) {
+                    const bool as_repeated = evs.size() == 1 && says(evs[0], kRepeated);
+                    if (!as_repeated) fail("N", describe(r, e) + ": " + said(evs));
+                } else {
+                    const bool by_the_limit = evs.size() == 1 && says(evs[0], kLimit);
+                    if (!by_the_limit) fail("N", describe(r, e) + ": " + said(evs));
+                    ++looked.large_refused;
+                }
+                // The credentials the client holds are the last realm adopted.
+            }
         }
     }
-    if (e.type == Event::Type::Stale && !evs.empty())
-        fail("E", "a response for no transaction of the client's said " + said(evs));
+    if (e.type == Event::Type::Stale && (!evs.empty() || out.wrote))
+        fail("E", "a response for no transaction of the client's " +
+                      std::string{out.wrote ? "had a request sent again" : "said something"} +
+                      (evs.empty() ? "" : ": " + said(evs)));
+    // N: every request the client built this event was built under the realm
+    // the model says it holds.
+    if (r.realm_off)
+        fail("N", "a request the client built after " + describe(r, e) +
+                      " is signed under another realm than the one it holds");
     // D: no wedge.
     if (!closed && !allocated && !tc.poll_timeout().has_value())
         fail("D", "neither closed nor allocated with nothing to wait for, after " + describe(r, e) +
@@ -678,7 +1185,7 @@ void start(Run& r, const std::vector<Kind>& subset) {
         make_error(asked, kMethodAllocate, 401, "Unauthenticated", "example.org", "nonce123"));
     const auto second = tc.poll_write();
     const auto signed_id = turn_txn_of(to_span(second->bytes));
-    r.h.deliver(sign(make_alloc_success(signed_id, kRelayed, kSrflx, 20)));
+    r.h.deliver(sign(make_alloc_success(signed_id, kRelayed, kSrflx, kGrant)));
     (void)collect(r);
     for (const auto kind : subset) {
         TurnClientCmd cmd{};
@@ -694,6 +1201,7 @@ void start(Run& r, const std::vector<Kind>& subset) {
                 break;
             case Kind::Delete:
                 cmd = make_cmd(TurnClientCmd::Kind::Delete);
+                r.has_delete = true;
                 break;
         }
         (void)tc.handle_write(std::move(cmd));
@@ -708,20 +1216,15 @@ std::vector<Event> next_events(const Run& r) {
     for (std::size_t i = 0; i < r.reqs.size(); ++i) {
         const Req& req = r.reqs[i];
         const auto n = static_cast<int>(variants(req.kind).size());
-        if (req.live) {
+        if (req.live)
             for (int v = 0; v < n; ++v)
                 out.push_back(Event{Event::Type::Respond, static_cast<int>(i), v});
-        } else {
-            // A response for a transaction the client no longer holds: a
-            // success, and a 437 (which would end an allocation it were read
-            // as answering).
-            out.push_back(Event{Event::Type::Stale, static_cast<int>(i), 0});
-            out.push_back(Event{Event::Type::Stale, static_cast<int>(i), n - 1});
-        }
     }
     out.push_back(Event{Event::Type::TickSecond});
     out.push_back(Event{Event::Type::TickDeadline});
     out.push_back(Event{Event::Type::TickGiveUp});
+    out.push_back(Event{Event::Type::TickWake});
+    out.push_back(Event{Event::Type::ConnFail});
     return out;
 }
 
@@ -730,10 +1233,11 @@ struct Shape {
     std::string detail;
 };
 
-const char* const kInvariants[] = {"A", "B", "D", "E", "F", "G", "H", "I", "J"};
-constexpr std::size_t kKept = 2000;   // shapes kept per invariant
-constexpr std::size_t kPrinted = 6;   // shapes printed per invariant
-constexpr std::size_t kSubsets = 16;  // every subset of the four kinds, 2^4
+const char* const kInvariants[] = {"A", "B", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N"};
+constexpr std::size_t kKept = 2000;     // shapes kept per invariant
+constexpr std::size_t kPrinted = 6;     // shapes printed per invariant
+constexpr std::size_t kSubsets = 16;    // every subset of the four kinds, 2^4
+constexpr std::size_t kTransports = 2;  // a datagram transport, and a reliable one
 
 std::map<std::string, std::vector<Shape>> shapes;
 std::map<std::string, std::map<std::string, std::size_t>> sights;  // per invariant, what was seen
@@ -742,15 +1246,15 @@ std::map<std::string, std::size_t> runs_of_subset;
 std::map<std::string, std::size_t> violations_of_subset;
 std::size_t runs = 0;
 
-std::string subset_name(const std::vector<Kind>& subset) {
-    std::string out;
+std::string subset_name(const std::vector<Kind>& subset, bool reliable) {
+    std::string out = reliable ? "reliable " : "datagram ";
     for (const auto kind : subset) {
         out += kind == Kind::Refresh      ? "R"
                : kind == Kind::Permission ? "P"
                : kind == Kind::Bind       ? "B"
                                           : "D";
     }
-    return out.empty() ? "-" : out;
+    return out;
 }
 
 std::string joined(const std::vector<std::string>& parts) {
@@ -762,8 +1266,13 @@ std::string joined(const std::vector<std::string>& parts) {
     return out;
 }
 
+void count_run(const Run& r, const std::vector<Kind>& subset) {
+    ++runs;
+    ++runs_of_subset[subset_name(subset, r.reliable)];
+}
+
 void record(const Run& r, const std::vector<Kind>& subset) {
-    const std::string name = subset_name(subset);
+    const std::string name = subset_name(subset, r.reliable);
     ++violating_runs[r.violation->invariant];
     ++violations_of_subset[name];
     ++sights[r.violation->invariant][r.violation->sight];
@@ -775,28 +1284,59 @@ void record(const Run& r, const std::vector<Kind>& subset) {
         kept.push_back(shape);
 }
 
-// One more event, then on: every run ends with a give-up driven and a
-// response for each transaction the client no longer holds.
-void finish(Run r, const std::vector<Kind>& subset) {
-    ++runs;
-    ++runs_of_subset[subset_name(subset)];
-    if (r.ended) return;
-    const Event flush{Event::Type::TickGiveUp};
-    const bool delete_was_live = delete_live(r);
-    const bool gone_before = r.gone;
-    r.trace.push_back(describe(r, flush));
-    check(r, flush, apply(r, flush), delete_was_live, gone_before);
-    if (r.violation) return record(r, subset);
-    for (std::size_t i = 0; i < r.reqs.size() && !r.violation; ++i) {
-        if (r.reqs[i].live) continue;
-        const auto n = static_cast<int>(variants(r.reqs[i].kind).size());
-        for (const int v : {0, n - 1}) {
+// A response for a transaction the client no longer holds says nothing. For
+// each request, one is delivered in the event it was done in, wherever on the
+// run that is -- a success, and a 438, which would have the request sent again
+// were it read as answering. What the client does with such a response does
+// not depend on its state, and it changes nothing: so it is not a branch of
+// the enumeration, where every run below a node was repeated once more per
+// request done there and explored nothing new, nor delivered again after
+// every later event, which cost more than the runs did. A false return has
+// recorded the violation; the caller says whether the run was counted.
+bool stale_responses_say_nothing(Run& r, const std::vector<Kind>& subset) {
+    for (std::size_t i = 0; i < r.reqs.size(); ++i) {
+        Req& req = r.reqs[i];
+        if (req.live || req.stale_checked) continue;
+        req.stale_checked = true;
+        const auto n = static_cast<int>(variants(req.kind).size());
+        for (const int v : {0, n - 3}) {
             const Event stale{Event::Type::Stale, static_cast<int>(i), v};
             r.trace.push_back(describe(r, stale));
-            check(r, stale, apply(r, stale), delete_was_live, r.gone);
+            const Before before{r, stale};  // taken before the response is applied
+            check(r, stale, apply(r, stale), before);
+            if (r.violation) {
+                record(r, subset);
+                return false;
+            }
         }
     }
+    return true;
+}
+
+// After the end, one event of every kind is applied to the closed client:
+// each must say nothing, but a connection's failing, which says one Error.
+void after_the_end(Run r, const std::vector<Kind>& subset) {
+    if (!stale_responses_say_nothing(r, subset)) return;
+    for (const auto& e : next_events(r)) {
+        r.trace.push_back(describe(r, e));
+        check(r, e, apply(r, e), Before{});
+        count_run(r, subset);
+        if (r.violation) record(r, subset);
+    }
+}
+
+// One more event, then on: every run ends with a give-up driven, and the end,
+// when it comes, with one of every event after it.
+void finish(Run r, const std::vector<Kind>& subset) {
+    count_run(r, subset);
+    if (r.ended) return after_the_end(std::move(r), subset);
+    const Event flush{Event::Type::TickGiveUp};
+    const Before before{r, flush};
+    r.trace.push_back(describe(r, flush));
+    check(r, flush, apply(r, flush), before);
     if (r.violation) return record(r, subset);
+    if (r.ended) return after_the_end(std::move(r), subset);
+    if (!stale_responses_say_nothing(r, subset)) return;
     if (!r.h.tc.closed() && !r.h.tc.allocated() && !r.h.tc.poll_timeout().has_value()) {
         r.violation = Violation{
             "D", "at the end of the run: neither closed nor allocated, with nothing to wait for",
@@ -807,16 +1347,19 @@ void finish(Run r, const std::vector<Kind>& subset) {
 
 void walk(const Run& r, const std::vector<Kind>& subset, int depth, int max_depth) {
     if (depth == max_depth) return finish(r, subset);
+    if (r.ended) return after_the_end(r, subset);
     for (const auto& e : next_events(r)) {
         Run next = r;
-        const bool delete_was_live = delete_live(next);
-        const bool gone_before = next.gone;
+        const Before before{next, e};
         next.trace.push_back(describe(next, e));
-        check(next, e, apply(next, e), delete_was_live, gone_before);
+        check(next, e, apply(next, e), before);
         if (next.violation) {
-            ++runs;
-            ++runs_of_subset[subset_name(subset)];
+            count_run(next, subset);
             record(next, subset);
+            continue;
+        }
+        if (!stale_responses_say_nothing(next, subset)) {
+            count_run(next, subset);
             continue;
         }
         walk(next, subset, depth + 1, max_depth);
@@ -824,20 +1367,20 @@ void walk(const Run& r, const std::vector<Kind>& subset, int depth, int max_dept
 }
 
 // What a run of each depth explores at the least on a client that keeps
-// every invariant, to within ten per cent: depth 1 has 256 runs, depth 2
-// 3,480, depth 3 44,664 and depth 4 556,126. A run is cut at its first
-// violation, so a client that breaks one explores fewer: which is the
-// report's to say, not this floor's.
+// every invariant: depth 1 has 1,799 runs, depth 2 32,041, depth 3 453,841
+// and depth 4 5,557,715; each floor is a tenth under the least measured. A run
+// is cut at its first violation, so a client that breaks one explores fewer:
+// which is the report's to say, not this floor's.
 std::size_t runs_at_least(int depth) {
     switch (depth) {
         case 1:
-            return 200;
+            return 1600;
         case 2:
-            return 3000;
+            return 28000;
         case 3:
-            return 40000;
+            return 400000;
         default:
-            return 500000;
+            return 5000000;
     }
 }
 
@@ -845,21 +1388,43 @@ std::size_t runs_at_least(int depth) {
 // every answer to every kind of request is delivered, each tick is driven, a
 // Send is refused with the Delete in flight, a response comes for a
 // transaction the client no longer holds, an event is applied to an
-// allocation said over with its Delete in flight, and the client says an
-// event of each kind -- on a client that keeps every invariant the least of
-// all these is 8, 80, 740 and 6,826 at depths 1 to 4. A depth that never
-// reaches a situation cannot say the client stands it.
+// allocation said over with its Delete in flight, the connection fails, an
+// answer fails its integrity check, a challenge names the large realm, and the
+// client says an event of each kind -- on a client that keeps every invariant
+// the least of all these is 16, 216, 2,480 and 26,260 at depths 1 to 4, and
+// each floor is a tenth under it. A depth that never reaches a situation
+// cannot say the client stands it.
 std::size_t times_at_least(int depth) {
     switch (depth) {
         case 1:
-            return 5;
+            return 14;
         case 2:
-            return 50;
+            return 190;
         case 3:
-            return 500;
+            return 2200;
         default:
-            return 5000;
+            return 23000;
     }
+}
+
+// What takes more than one event to come to, in four groups by the depth that
+// first reaches each, every floor a tenth under the least measured. The first: a request a timer
+// fired, sent, and a give-up that says a violated integrity (a datagram transport's, which gives up
+// after the answer) -- the least of them is 32, 953, 10,620 and 97,140 at depths 1 to 4. The
+// second: an answer to a Refresh a timer fired, and a permission expiring -- 2, 70 and 1,095 from
+// the second depth on. The third: an answer to a CreatePermission a timer fired, a refresh by timer
+// refused by the limit, and a channel binding expiring -- 4 and 128 from the third depth on. The
+// fourth: a challenge past a request's third, refused as a repeated one (said as an Error or a
+// PermissionError with the challenge's code) -- 16 from the fourth depth on, three re-issues being
+// what brings a request to its third. A ChannelBind a timer fired is not reached within four
+// events: its refresh falls due at 540 s, with the allocation's own, and a tick to the deadline
+// ends the allocation first.
+std::size_t late_at_least(int depth, int group) {
+    static const std::size_t least[5][5] = {
+        {0, 0, 0, 0, 0},   {0, 28, 850, 9500, 87000}, {0, 0, 1, 63, 985},
+        {0, 0, 0, 3, 115}, {0, 0, 0, 0, 14},
+    };
+    return least[group][depth];
 }
 
 }  // namespace
@@ -867,20 +1432,22 @@ std::size_t times_at_least(int depth) {
 // The test helpers this test uses (turn_txn_of, the builders' unwrap) hold
 // doctest's REQUIRE, which needs a context: so the enumeration is one case.
 TEST_SUITE("TurnClient sans-IO: interleavings") {
-    TEST_CASE("every sequence of answers and ticks holds the invariants") {
+    TEST_CASE("every sequence of answers, ticks and a failed connection holds the invariants") {
         constexpr int max_depth = BYOIO_INTERLEAVE_DEPTH;
         const std::vector<Kind> all = {Kind::Refresh, Kind::Permission, Kind::Bind, Kind::Delete};
         std::size_t subsets = 0;
-        for (std::uint32_t mask = 0; mask < kSubsets; ++mask) {
-            std::vector<Kind> subset;
-            for (std::uint32_t bit = 0; bit < 3; ++bit) {
-                if (mask & (1u << bit)) subset.push_back(all[bit]);
+        for (const bool reliable : {false, true}) {
+            for (std::uint32_t mask = 0; mask < kSubsets; ++mask) {
+                std::vector<Kind> subset;
+                for (std::uint32_t bit = 0; bit < 3; ++bit) {
+                    if (mask & (1u << bit)) subset.push_back(all[bit]);
+                }
+                if (mask & 8u) subset.push_back(Kind::Delete);  // the Delete last
+                Run r{reliable};
+                start(r, subset);
+                ++subsets;
+                walk(r, subset, 0, max_depth);
             }
-            if (mask & 8u) subset.push_back(Kind::Delete);  // the Delete last
-            Run r;
-            start(r, subset);
-            ++subsets;
-            walk(r, subset, 0, max_depth);
         }
         std::size_t violating = 0;
         for (const auto& run : violating_runs) violating += run.second;
@@ -888,7 +1455,7 @@ TEST_SUITE("TurnClient sans-IO: interleavings") {
                   << violating << " violating an invariant\n";
         std::cout << "runs per subset:";
         for (const auto& run : runs_of_subset) {
-            std::cout << "  " << run.first << " " << run.second << " ("
+            std::cout << "\n  " << run.first << " " << run.second << " ("
                       << violations_of_subset[run.first] << " violating)";
         }
         std::cout << "\n";
@@ -926,14 +1493,22 @@ TEST_SUITE("TurnClient sans-IO: interleavings") {
         std::cout << "\n  stale responses " << looked.stale
                   << ", events on an allocation said over with its Delete in "
                   << looked.on_gone_with_delete << ", Sends refused while the Delete was in flight "
-                  << looked.sends_refused << ", Sends taken " << looked.sends_taken << "\n";
+                  << looked.sends_refused << ", Sends taken " << looked.sends_taken
+                  << ", the connection failed " << looked.connections_failed << " ("
+                  << looked.connections_failed_in_flight << " requests in flight)"
+                  << ", an unsigned success discarded " << looked.unsigned_discarded << " and "
+                  << "failed at once " << looked.unsigned_failed << ", give-ups saying a violated "
+                  << "integrity " << looked.violations_reported << ", a Refresh re-issued under "
+                  << "the large realm " << looked.large_reissued << ", another request failed by "
+                  << "the limit " << looked.large_refused << ", refreshes by timer sent "
+                  << looked.refreshes_sent << " and refused " << looked.refreshes_refused << "\n";
 
         // What the run looked at, each held to a floor of its depth: every
         // answer to every kind of request, each situation the invariants are
         // about, and each kind of event the client may say for them.
         const std::size_t least = times_at_least(max_depth);
         CHECK(max_depth >= 1);
-        CHECK(subsets == kSubsets);
+        CHECK(subsets == kTransports * kSubsets);
         CHECK(runs >= runs_at_least(max_depth));
         for (const auto kind : {Kind::Refresh, Kind::Permission, Kind::Bind, Kind::Delete}) {
             for (const auto& variant : variants(kind)) {
@@ -942,14 +1517,42 @@ TEST_SUITE("TurnClient sans-IO: interleavings") {
             }
         }
         CHECK(looked.stale >= least);
-        CHECK(looked.ticked["a second on"] >= least);
-        CHECK(looked.ticked["to the deadline"] >= least);
-        CHECK(looked.ticked["on to a give-up"] >= least);
+        for (const auto* tick :
+             {"a second on", "to the deadline", "on to a give-up", "to its next wake-up"}) {
+            INFO(std::string{"ticked "} << tick);
+            CHECK(looked.ticked[tick] >= least);
+        }
         CHECK(looked.on_gone_with_delete >= least);
         CHECK(looked.sends_refused >= least);
         CHECK(looked.sends_taken >= least);
+        CHECK(looked.connections_failed >= least);
+        CHECK(looked.connections_failed_in_flight >= least);
+        CHECK(looked.unsigned_discarded >= least);
+        CHECK(looked.unsigned_failed >= least);
+        CHECK(looked.large_reissued >= least);
+        CHECK(looked.large_refused >= least);
+        // What takes more than one event to come to, each group held to the
+        // floor of its depth.
+        CHECK(looked.refreshes_sent >= late_at_least(max_depth, 1));
+        CHECK(looked.violations_reported >= late_at_least(max_depth, 1));
+        for (const auto kind : {Kind::Refresh, Kind::Permission}) {
+            const int group = kind == Kind::Refresh ? 2 : 3;
+            const Req timer{kind, {}, {}, true, false};
+            for (const auto& variant : variants(kind)) {
+                INFO(timer.name() << " answered " << variant);
+                CHECK(looked.answered[timer.name() + " " + variant] >=
+                      late_at_least(max_depth, group));
+            }
+        }
+        CHECK(looked.said["PermissionExpired"] >= late_at_least(max_depth, 2));
+        CHECK(looked.refreshes_refused >= late_at_least(max_depth, 3));
+        CHECK(looked.said["ChannelExpired"] >= late_at_least(max_depth, 3));
+        for (const auto* refused : {"Error 438", "PermissionError 438"}) {
+            INFO(std::string{"said "} << refused);
+            CHECK(looked.said[refused] >= late_at_least(max_depth, 4));
+        }
         // One allocation per subset, and nothing said of the peer's data.
-        CHECK(looked.said["Allocated"] == kSubsets);
+        CHECK(looked.said["Allocated"] == kTransports * kSubsets);
         CHECK(looked.said.count("DataFromPeer") == 0);
         for (const auto* event : {"AllocationClosed", "AllocationRefreshed", "ChannelBound",
                                   "Error", "PermissionError", "PermissionOk"}) {

@@ -10,7 +10,8 @@ deterministic. A 27th, `asio_turn_stream_tests.cpp`, is built only with
 loopback TCP and TLS sockets. A 28th, `turn_client_interleave_tests.cpp`, is
 built only with `-DBYOIO_BUILD_INTERLEAVE_TESTS=ON`: one case that explores
 every sequence three events deep in a Debug build and four deep where
-`NDEBUG` is defined, which CI leaves off for its time.
+`NDEBUG` is defined, on a datagram transport and on a reliable one, which CI
+leaves off for its time.
 
 ## Testing philosophy
 
@@ -52,7 +53,7 @@ change done.
 | `stun_uri_tests.cpp` | [`stun`](../include/byoio/stun/README.md) | `parse_stun_uri()`, `StunDiscovery` with a fake `DnsResolver` | M2.5 |
 | `turn_tests.cpp` | [`turn`](../include/byoio/turn/README.md) | TURN message/attribute codec, ChannelData framing | M3-prereq |
 | `turn_client_tests.cpp` (+6 files) | [`turn`](../include/byoio/turn/README.md) | `TurnClient`: Allocate/Refresh/Delete/CreatePermission/ChannelBind/Send/Data, timers, an even relayed port asked for | M3 |
-| `turn_client_interleave_tests.cpp` | [`turn`](../include/byoio/turn/README.md) | `TurnClient` under every interleaving: each set of a Refresh, a CreatePermission, a ChannelBind and a Delete in flight together, every sequence of answers and ticks -- three events deep in a Debug build, four where `NDEBUG` is defined -- held against nine invariants, with floors on what a run explored and delivered; `tools/turn_interleave_control.py` proves it fails on a broken client | — |
+| `turn_client_interleave_tests.cpp` | [`turn`](../include/byoio/turn/README.md) | `TurnClient` under every interleaving: each set of a Refresh, a CreatePermission, a ChannelBind and a Delete in flight together, every sequence of answers, ticks and a failed connection -- three events deep in a Debug build, four where `NDEBUG` is defined, on a datagram transport and on a reliable one -- held against thirteen invariants, with floors on what a run explored and delivered; `tools/turn_interleave_control.py` proves it fails on a broken client | — |
 | `turn_server_tests.cpp` (+6 files) | [`turn`](../include/byoio/turn/README.md) | `TurnServerAgent`: deferred relay bind, a relay socket on an even port, all error codes, relay/expiry | M4 |
 | `ice_candidate_tests.cpp` | [`ice`](../include/byoio/ice/README.md) | Candidate priority/foundation math, pairing/pruning | M6 |
 | `ice_check_tests.cpp` | [`ice`](../include/byoio/ice/README.md) | Connectivity-check message build/parse, role-conflict resolution | M7 |

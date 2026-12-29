@@ -44,13 +44,14 @@ target_compile_features(byoio_turn_client_tests PRIVATE cxx_std_20)
 add_test(NAME byoio_turn_client_tests COMMAND byoio_turn_client_tests)
 byoio_coverage_track(byoio_turn_client_tests)
 
-# Every sequence of answers and ticks on a client with a Refresh, a
-# CreatePermission, a ChannelBind and a Delete in flight together, held
-# against invariants (turn_client_interleave_tests.cpp): one case, as long as
-# its depth -- seconds in a Debug build, and longer under the sanitizers. So
+# Every sequence of answers, ticks and a failed connection on a client with a
+# Refresh, a CreatePermission, a ChannelBind and a Delete in flight together,
+# on a datagram transport and on a reliable one, held against invariants
+# (turn_client_interleave_tests.cpp): one case, as long as its depth -- about
+# twenty seconds in a Debug build, about seventy seconds under the sanitizers. So
 # it is opt-in, BYOIO_BUILD_INTERLEAVE_TESTS, and CI leaves it off. Its own
 # suite, and on its own clock: four events where NDEBUG is defined, three in a
-# Debug build, where the fourth takes minutes under the sanitizers.
+# Debug build, where the fourth takes minutes unoptimized.
 # tools/turn_interleave_control.py breaks the client one way per invariant and
 # requires this suite to fail on each; it is run by hand.
 if(BYOIO_BUILD_INTERLEAVE_TESTS)

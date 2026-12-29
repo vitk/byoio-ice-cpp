@@ -32,8 +32,35 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Added
 
+- **The interleaving test of the TURN client models four more things.**
+  `byoio_turn_client_interleave_tests` (opt-in, `BYOIO_BUILD_INTERLEAVE_TESTS`)
+  explores every sequence on a datagram transport and on a reliable one now: a
+  connection that fails, an answer with no `MESSAGE-INTEGRITY`, a 401 naming a
+  realm of 65,470 bytes, and a tick to the client's next wake-up, which brings a
+  permission's refresh by timer into reach. Four invariants are new beside the
+  nine: a connection that fails ends everything in flight, each request said
+  failed once by its kind; a resource's refresh by timer is sent or is said,
+  never neither; an answer that fails its integrity check ends its transaction
+  at once on a reliable transport and is discarded on a datagram one; and a
+  challenge naming a realm of 65,470 bytes has a `Refresh` re-issued under it
+  and any other request said failed by the limit, and every request the client
+  builds afterwards is built under the realm it holds. Two of the nine say more
+  than they did: on a response, only the `Delete`'s own success or 437, any
+  outcome of the `Delete` once the server has said the allocation is over, or
+  what says it is over with no `Delete` in flight may end the allocation, and a
+  live allocation ends at the tick that reaches its deadline and at no tick
+  before (B); each request that gave up is named by one give-up, a `Refresh`'s
+  and a `Delete`'s told apart by count (H). The allocation is granted 600
+  seconds now, the lifetime a server grants by default (RFC 8656 §6), so that a
+  permission's refresh falls due within it. The test takes about twenty seconds
+  in a Debug build where it took three, and about seventy seconds under the
+  address and undefined-behavior sanitizers; CI builds it no more than before.
+  `tools/turn_interleave_control.py` has nineteen changes where it had ten, and
+  builds its selftest at the test's first depth. Its test case is renamed:
+  `every sequence of answers, ticks and a failed connection holds the
+  invariants`. On this tree the test finds nothing.
 ## [0.25.1] — 2026-12-28
 
 ### Added

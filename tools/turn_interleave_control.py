@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """turn_interleave_control.py -- the interleaving test must FAIL on a broken client.
 
-tests/turn_client_interleave_tests.cpp holds every sequence of answers and
-ticks on a TurnClient with a Refresh, a CreatePermission, a ChannelBind and
-a Delete in flight against nine invariants, and passes while the client
-keeps them. A pass says something only if the test can tell a client that
-breaks one from the real one. So here the client is broken one way per
-invariant -- a copy of its headers with one change in one of them, compiled
-ahead of the tree's own -- and the test, built against that copy, must fail
-by its report, naming the invariant the change breaks.
+tests/turn_client_interleave_tests.cpp holds every sequence of answers, ticks
+and a failed connection on a TurnClient with a Refresh, a CreatePermission, a
+ChannelBind and a Delete in flight against thirteen invariants, and passes
+while the client keeps them. A pass says something only if the test can tell
+a client that breaks one from the real one. So here the client is broken one
+way per invariant -- a copy of its headers with one change in one of them,
+compiled ahead of the tree's own -- and the test, built against that copy,
+must fail by its report, naming the invariant the change breaks.
 
-    python3 tools/turn_interleave_control.py control    # the tree's headers, ten changes
+    python3 tools/turn_interleave_control.py control    # the tree's headers, nineteen changes
     python3 tools/turn_interleave_control.py selftest  # the control, on outcomes it writes itself
 
 `control` options: --cxx CXX (default: $CXX, else c++; GCC or Clang), -j N.
@@ -27,11 +27,13 @@ the tree itself, or a report the control could not read. A summary line
 ends a complete run.
 
 The test is built optimized, with NDEBUG: its fourth depth, which takes
-two seconds on a client that keeps the invariants, and less on one that
+eighteen seconds on a client that keeps the invariants, and less on one that
 breaks them, a run being cut at its first violation.
 
-The selftest builds the tree and the first change once and gives the
-control outcomes it must refuse, each over what they really said -- a gate
+The selftest builds the tree and the first change once, at the test's first
+depth (it proves the control, not the test, and the first change is told
+there in a tenth of a second), and gives the control outcomes it must
+refuse, each over what they really said -- a gate
 that passes on the change, one that fails by a floor while its report names
 the invariant, one that crashes or does not end, a dependency file that
 names the tree's header and not the copy, a build the compiler never ran or
@@ -71,16 +73,23 @@ REQUESTS = Path("include/byoio/turn/detail/client_requests.hpp")
 HEADERS = [CLIENT, RESPONSES, TIMERS, REQUESTS]
 FLAGS = ["-std=c++20", "-O2", "-DNDEBUG", "-Wall", "-Wextra"]
 DID_NOT_RUN = 126  # the exit status of a build the compiler never saw
-GATE_TIMEOUT = 600  # seconds the test is given; it takes two
+GATE_TIMEOUT = 600  # seconds the test is given; it takes eighteen
 # The assertion that holds the invariants: as the test writes it, and as
 # doctest prints it when it fails.
 THE_CHECK = "CHECK(violating == 0);"
+SELFTEST_DEPTH = 1  # the depth the selftest builds the test at
 THE_FAILURE = "CHECK( violating == 0 )"
 
 # What the client is broken by: a name, the header, the text changed, what it
 # becomes, and the invariant the test must name (they are listed at the top of
-# the test). One per invariant, and the first of them twice: the rule itself,
-# and the 300 that named no request before d4b72ce.
+# the test). One per invariant at the least, and the first of them twice: the
+# rule itself, and the 300 that named no request before d4b72ce. L three
+# times and N twice too: a refresh by timer not sent, one not said, and one
+# refused with no retry armed; a challenge naming a large realm re-issued
+# under the old one, and a request that does not fit under it re-issued all
+# the same. And B once more beside its own: a CreatePermission's success that
+# ends the allocation, which nothing but the clause on what a response may
+# end tells from the real client.
 ERROR = "TurnClientEvent::Kind::Error"
 END = ("        emit(TurnClientEvent{\n"
        "            TurnClientEvent::Kind::AllocationClosed, {}, {}, 0, {}, 0, {}, Error{}});\n")
@@ -138,6 +147,54 @@ CHANGES = [
      "    }\n"
      "    TurnMessage m;\n"
      "    m.method = kMethodSend;\n", "G"),
+    ("a_permissions_failure_by_a_connection_said_by_an_Error", CLIENT,
+     "                ev.kind = failure_kind(p.method);\n",
+     f"                ev.kind = {ERROR};  // the change\n", "K"),
+    ("a_refresh_that_cannot_be_signed_is_not_said", TIMERS,
+     "    emit(TurnClientEvent{failure_kind(method), {}, {}, 0, peer, channel, {}, std::move(error)});\n"
+     "}\n",
+     "    (void)error;  // the change\n"
+     "}\n", "L"),
+    ("a_permissions_refresh_never_fires", TIMERS,
+     "        if (p.refresh_at && now >= p.refresh_at) {\n",
+     "        if (false && p.refresh_at && now >= p.refresh_at) {  // the change\n", "L"),
+    ("a_refused_refresh_is_not_retried", TIMERS,
+     "            pit->second.refresh_at = maintenance_retry_at(now, *pit->second.expiry_at);\n"
+     "        }\n"
+     "    } else if (method == kMethodChannelBind) {\n",
+     "        }\n"
+     "    } else if (method == kMethodChannelBind) {  // the change: no retry armed\n", "L"),
+    ("the_deadline_never_ends_the_allocation", TIMERS,
+     "    if (alloc_expiry_at_ && allocation_gone_ == GoneBy::None && now >= *alloc_expiry_at_) {\n",
+     "    if (false) {  // the change\n", "B"),
+    ("a_permissions_success_ends_the_allocation", RESPONSES,
+     "    emit(TurnClientEvent{TurnClientEvent::Kind::PermissionOk, {}, {}, 0, p.peer, 0, {}, Error{}});\n"
+     "    return {};\n"
+     "}\n",
+     "    emit(TurnClientEvent{TurnClientEvent::Kind::PermissionOk, {}, {}, 0, p.peer, 0, {}, Error{}});\n"
+     "    state_ = State::Closed;  // the change\n"
+     "    cancel_all();\n"
+     "    emit(TurnClientEvent{TurnClientEvent::Kind::AllocationClosed, {}, {}, 0, {}, 0, {}, Error{}});\n"
+     "    return {};\n"
+     "}\n", "B"),
+    ("an_answer_failing_integrity_is_discarded_on_a_reliable_transport_too", RESPONSES,
+     "        if (reliable_) {\n",
+     "        if (false) {  // the change\n", "M"),
+    ("a_challenge_naming_a_large_realm_reissued_under_the_old_one", RESPONSES,
+     "    next.realm = std::move(realm);\n",
+     "    next.realm = creds_.realm;  // the change\n", "N"),
+    ("a_request_that_does_not_fit_reissued_under_the_credentials_it_had", RESPONSES,
+     "    auto built = build_request(m, next);\n"
+     "    if (!built) {\n"
+     "        fail_reissue(p, built.error());\n"
+     "        return {};\n"
+     "    }\n",
+     "    auto built = build_request(m, next);\n"
+     "    if (!built) built = build_request(m, creds_);  // the change\n"
+     "    if (!built) {\n"
+     "        fail_reissue(p, built.error());\n"
+     "        return {};\n"
+     "    }\n", "N"),
 ]
 
 
@@ -305,8 +362,8 @@ def selftest(cxx=DEFAULT_CXX, out=sys.stdout):
     cases = []
     kind = CHANGES[0]
     name = kind[0]
-    # The tree and the change are built once, and what they said is kept for
-    # the outcomes put over it.
+    # The tree and the change are built once, at the first depth, and what they
+    # said is kept for the outcomes put over it.
     cache = Path(tempfile.mkdtemp(prefix="turn-interleave-selftest-"))
     built = {}
     lock = threading.Lock()  # the control builds in parallel: a label is given once, under the lock
@@ -347,6 +404,7 @@ def selftest(cxx=DEFAULT_CXX, out=sys.stdout):
         buf = io.StringIO()
         kw.setdefault("build_test", once)
         kw.setdefault("changes", [kind])
+        kw.setdefault("gate_flags", [f"-DBYOIO_INTERLEAVE_DEPTH={SELFTEST_DEPTH}"])
         status = control(cxx_ or cxx, out=buf, **kw)
         verdict(title, want_status, status, buf.getvalue(), must, must_not, stops)
 
