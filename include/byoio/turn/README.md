@@ -326,4 +326,9 @@ nothing pending. A challenge too large to re-issue under ends its
 transaction with an `Error` (or `PermissionError`) event and is not adopted:
 the client keeps the credentials it had. A refresh that a timer fired and
 could not be built is reported the same way and retried, like one that timed
-out.
+out. One that is answered with a failure other than a timeout is reported the
+same way and is not sent again: no retry is armed, and the permission, the
+channel binding or the allocation lives to its expiry, which a later timer
+drive reports (`PermissionExpired`, `ChannelExpired` or `AllocationClosed`),
+unless the answer says the allocation is over, which closes it (above). An
+application that wants the resource kept sends the request again itself.

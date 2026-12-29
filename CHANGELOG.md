@@ -61,6 +61,16 @@ people reading the history -- not a compatibility promise.
   builds its selftest at the test's first depth. Its test case is renamed:
   `every sequence of answers, ticks and a failed connection holds the
   invariants`. On this tree the test finds nothing.
+
+### Changed
+
+- **Documentation only.** The `include/byoio/turn/README.md` says now what
+  becomes of a refresh that a timer fired and that is answered with a failure
+  other than a timeout: it is reported and not sent again, and the permission,
+  the channel binding or the allocation lives to its expiry, which a later
+  timer drive reports. The behaviour is as it was; a refresh that could not
+  be built and one that timed out are retried, as the README already said.
+
 ## [0.25.1] — 2026-12-28
 
 ### Added
