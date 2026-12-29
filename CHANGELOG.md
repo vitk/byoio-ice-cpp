@@ -32,6 +32,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.25.2] — 2026-12-29
+
 ### Added
 
 - **The interleaving test of the TURN client models four more things.**
@@ -70,6 +74,11 @@ people reading the history -- not a compatibility promise.
   the channel binding or the allocation lives to its expiry, which a later
   timer drive reports. The behaviour is as it was; a refresh that could not
   be built and one that timed out are retried, as the README already said.
+
+### Changed (breaking while 0.x)
+
+No public declaration changed since 0.25.1, and no behaviour did: this
+release is the interleaving test, its control and documentation.
 
 ## [0.25.1] — 2026-12-28
 
