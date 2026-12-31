@@ -1,0 +1,344 @@
+// What the TURN client lets in from the server: a Data indication and a
+// ChannelData (RFC 8656 §11.4, §12.6). Each is delivered as data from the
+// peer exactly while the client believes there is an active permission for
+// that peer -- installed by a CreatePermission's or a ChannelBind's success,
+// its lifetime not past, on an allocation the server has not said is over --
+// and a ChannelData also while its binding stands. The cases are the states a
+// client can be in, each with the messages let into it.
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "byoio/core/bytes.hpp"
+#include "byoio/core/transport_address.hpp"
+#include "byoio/crypto/null_crypto.hpp"
+#include "byoio/stun/attr.hpp"
+#include "byoio/stun/auth.hpp"
+#include "byoio/stun/codec.hpp"
+#include "byoio/stun/integrity.hpp"
+#include "byoio/stun/message.hpp"
+#include "byoio/turn/attr.hpp"
+#include "byoio/turn/client.hpp"
+#include "byoio/turn/codec.hpp"
+#include "doctest.h"
+#include "turn_client_support.hpp"
+
+using namespace byoio::core;
+using namespace byoio::stun;
+using namespace byoio::turn;
+
+using namespace byoio::test;
+
+namespace {
+
+const TransportAddress kPeer = TransportAddress::ipv4({203, 0, 113, 10}, 4000);
+const TransportAddress kOther = TransportAddress::ipv4({203, 0, 113, 11}, 4000);
+constexpr std::uint16_t kChannel = 0x4100;
+const Bytes kPayload = from_hex("5254504f");  // "RRPO"
+
+// A Data indication: always XOR-PEER-ADDRESS, and DATA.
+Bytes indication(TransportAddress peer, Bytes data) {
+    TurnMessage m;
+    m.method = kMethodData;
+    m.cls = MsgClass::Indication;
+    m.txn_id = random_txn_id(test_id_crypto);
+    m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{peer}}});
+    m.attrs.push_back({kAttrData, TurnAttrValue{Data{std::move(data)}}});
+    return unwrap(byoio::turn::encode(m));
+}
+
+Bytes channel_data(Bytes data) {
+    return make_channel_data(kChannel, std::move(data));
+}
+
+// What letting one message in made the client say, drained.
+std::vector<TurnClientEvent> let_in(Harness& h, Bytes bytes) {
+    h.deliver(std::move(bytes));
+    std::vector<TurnClientEvent> out;
+    while (auto ev = h.poll_event()) out.push_back(std::move(*ev));
+    return out;
+}
+
+// A Refresh success, as answers the Delete and an ordinary Refresh.
+Bytes refresh_success(TxnId txn, std::uint32_t lifetime) {
+    TurnMessage m;
+    m.method = kMethodRefresh;
+    m.cls = MsgClass::Success;
+    m.txn_id = txn;
+    m.attrs.push_back({kAttrLifetime, TurnAttrValue{Lifetime{lifetime}}});
+    return unwrap(byoio::turn::encode(m));
+}
+
+// A client with an allocation, and a permission for the peer, said by its
+// request's success.
+Harness with_permission() {
+    Harness h;
+    allocate_ok(h, 3600);
+    h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, kPeer));
+    const auto out = h.drain_one();
+    h.deliver(sign(make_createperm_success(turn_txn_of(to_span(out.bytes)))));
+    const auto ev = h.poll_event();
+    REQUIRE(ev.has_value());
+    REQUIRE(ev->kind == TurnClientEvent::Kind::PermissionOk);
+    return h;
+}
+
+// The same, and a channel bound to the peer.
+Harness with_channel() {
+    Harness h = with_permission();
+    h.send(make_cmd(TurnClientCmd::Kind::ChannelBind, kPeer, kChannel));
+    const auto out = h.drain_one();
+    h.deliver(sign(make_channelbind_success(turn_txn_of(to_span(out.bytes)))));
+    const auto ev = h.poll_event();
+    REQUIRE(ev.has_value());
+    REQUIRE(ev->kind == TurnClientEvent::Kind::ChannelBound);
+    return h;
+}
+
+bool is_data_from(const TurnClientEvent& ev, TransportAddress peer, std::uint16_t channel,
+                  const Bytes& data) {
+    return ev.kind == TurnClientEvent::Kind::DataFromPeer && ev.peer == peer &&
+           ev.channel == channel && ev.data == data;
+}
+
+}  // namespace
+
+TEST_SUITE("TurnClient sans-IO: what is let in from the server") {
+    TEST_CASE(
+        "under a live permission, a Data indication and a ChannelData are data from the peer") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h = with_channel();
+        REQUIRE(h.tc.allocated());
+
+        const auto data = let_in(h, indication(kPeer, kPayload));
+        REQUIRE(data.size() == 1);
+        CHECK(is_data_from(data[0], kPeer, 0, kPayload));
+
+        const auto bound = let_in(h, channel_data(kPayload));
+        REQUIRE(bound.size() == 1);
+        CHECK(is_data_from(bound[0], kPeer, kChannel, kPayload));
+    }
+
+    TEST_CASE("a Data indication with a zero-length DATA is an empty datagram from the peer") {
+        // RFC 8656 §11.4: a DATA attribute is allowed to contain zero bytes.
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h = with_permission();
+        const auto data = let_in(h, indication(kPeer, Bytes{}));
+        REQUIRE(data.size() == 1);
+        CHECK(is_data_from(data[0], kPeer, 0, Bytes{}));
+    }
+
+    TEST_CASE("a Data indication for a peer with no permission is discarded") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        allocate_ok(h, 3600);
+        REQUIRE(h.tc.allocated());
+        CHECK(let_in(h, indication(kPeer, kPayload)).empty());
+    }
+
+    TEST_CASE("a Data indication for a peer whose CreatePermission is in flight is discarded") {
+        // The permission is the success's: until the server says so, none is
+        // installed.
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        allocate_ok(h, 3600);
+        h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, kPeer));
+        (void)h.drain_one();
+        CHECK(let_in(h, indication(kPeer, kPayload)).empty());
+    }
+
+    TEST_CASE("a Data indication for another address than the permitted one is discarded") {
+        // The permission is the address's, every port of it (RFC 8656 §9).
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h = with_permission();
+
+        auto other_port = kPeer;
+        other_port.port = 5000;
+        const auto data = let_in(h, indication(other_port, kPayload));
+        REQUIRE(data.size() == 1);
+        CHECK(is_data_from(data[0], other_port, 0, kPayload));
+
+        CHECK(let_in(h, indication(kOther, kPayload)).empty());
+    }
+
+    TEST_CASE(
+        "a Data indication for a peer whose permission has expired is discarded, before any "
+        "timer drive") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h = with_permission();  // installed at 0 s, to 300 s
+
+        // 299 s on: the refresh by timer went out at 240 s and was not answered.
+        const auto at_299 = TimePoint{} + std::chrono::seconds(299);
+        TurnClientTestAccess::set_now(at_299);
+        h.tc.set_now(at_299);
+        const auto data = let_in(h, indication(kPeer, kPayload));
+        REQUIRE(data.size() == 1);
+        CHECK(is_data_from(data[0], kPeer, 0, kPayload));
+
+        // 301 s on, and no drive has said the permission expired yet.
+        const auto at_301 = TimePoint{} + std::chrono::seconds(301);
+        TurnClientTestAccess::set_now(at_301);
+        h.tc.set_now(at_301);
+        CHECK(let_in(h, indication(kPeer, kPayload)).empty());
+
+        // The drive says it, and the same message is nothing after it too.
+        REQUIRE(h.tc.handle_timeout(at_301));
+        std::size_t expired = 0;
+        while (auto ev = h.poll_event()) {
+            if (ev->kind == TurnClientEvent::Kind::PermissionExpired) ++expired;
+        }
+        REQUIRE(expired == 1);
+        CHECK(let_in(h, indication(kPeer, kPayload)).empty());
+    }
+
+    TEST_CASE("a ChannelData on a bound channel is discarded once the permission is gone") {
+        // RFC 8656 §12.6: a binding lives to 600 s and the permission it was
+        // bound under to 300 s.
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h = with_channel();
+        const auto data = let_in(h, channel_data(kPayload));
+        REQUIRE(data.size() == 1);
+        CHECK(is_data_from(data[0], kPeer, kChannel, kPayload));
+
+        // The permission's refresh at 240 s is not answered: at 301 s the drive
+        // says PermissionExpired and drops it. The channel is bound to 600 s.
+        h.advance(std::chrono::seconds(301));
+        std::size_t expired = 0;
+        while (auto ev = h.poll_event()) {
+            if (ev->kind == TurnClientEvent::Kind::PermissionExpired) ++expired;
+        }
+        REQUIRE(expired == 1);
+        REQUIRE(h.tc.allocated());
+        CHECK(let_in(h, channel_data(kPayload)).empty());
+        CHECK(let_in(h, indication(kPeer, kPayload)).empty());
+    }
+
+    TEST_CASE("on a client that is not allocated, a Data indication is discarded") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness idle;
+        CHECK(let_in(idle, indication(kPeer, kPayload)).empty());
+
+        Harness allocating;
+        allocating.send(make_cmd(TurnClientCmd::Kind::Allocate));
+        (void)allocating.drain_one();
+        REQUIRE(!allocating.tc.allocated());
+        CHECK(let_in(allocating, indication(kPeer, kPayload)).empty());
+    }
+
+    TEST_CASE("while a Delete is in flight, data for a permitted peer is still delivered") {
+        // The allocation is the server's to end: until it does, the permission
+        // stands and the peer's data comes through.
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h = with_channel();
+        h.send(make_cmd(TurnClientCmd::Kind::Delete));
+        (void)h.drain_one();
+        REQUIRE(!h.tc.closed());
+
+        const auto data = let_in(h, indication(kPeer, kPayload));
+        REQUIRE(data.size() == 1);
+        CHECK(is_data_from(data[0], kPeer, 0, kPayload));
+        const auto bound = let_in(h, channel_data(kPayload));
+        REQUIRE(bound.size() == 1);
+        CHECK(is_data_from(bound[0], kPeer, kChannel, kPayload));
+    }
+
+    TEST_CASE(
+        "once the server has said the allocation is over, with its Delete in flight, nothing is "
+        "let in") {
+        // A 437 to a request other than the Delete (RFC 8656 §5) says the
+        // allocation is over; the request is said failed, and the Delete in
+        // flight reports the end.
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h = with_channel();
+        h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, kPeer));
+        const auto again = h.drain_one();
+        h.send(make_cmd(TurnClientCmd::Kind::Delete));
+        (void)h.drain_one();
+        std::vector<TurnClientEvent> said;
+        h.deliver(sign(make_error(turn_txn_of(to_span(again.bytes)), kMethodCreatePermission, 437,
+                                  "Allocation Mismatch")));
+        while (auto ev = h.poll_event()) said.push_back(std::move(*ev));
+        REQUIRE(said.size() == 1);
+        CHECK(said[0].kind == TurnClientEvent::Kind::PermissionError);
+        CHECK(said[0].error.code == 437);
+        CHECK(said[0].peer == kPeer);
+        // The Delete is in flight, and nothing has ended the allocation yet.
+        REQUIRE(!h.tc.closed());
+
+        CHECK(let_in(h, indication(kPeer, kPayload)).empty());
+        CHECK(let_in(h, channel_data(kPayload)).empty());
+    }
+
+    TEST_CASE("after the allocation has closed, nothing is let in") {
+        // Each way an allocation ends, with a permission and a channel bound
+        // when it does.
+        const auto ends = std::vector<std::pair<const char*, std::function<void(Harness&)>>>{
+            {"the Delete's success",
+             [](Harness& h) {
+                 h.send(make_cmd(TurnClientCmd::Kind::Delete));
+                 const auto out = h.drain_one();
+                 h.deliver(sign(refresh_success(turn_txn_of(to_span(out.bytes)), 0)));
+             }},
+            {"the Delete's 437",
+             [](Harness& h) {
+                 h.send(make_cmd(TurnClientCmd::Kind::Delete));
+                 const auto out = h.drain_one();
+                 h.deliver(sign(make_error(turn_txn_of(to_span(out.bytes)), kMethodRefresh, 437,
+                                           "Allocation Mismatch")));
+             }},
+            {"a Refresh granted no lifetime",
+             [](Harness& h) {
+                 h.send(make_cmd(TurnClientCmd::Kind::Refresh, {}, 0, {}, 600));
+                 const auto out = h.drain_one();
+                 h.deliver(sign(refresh_success(turn_txn_of(to_span(out.bytes)), 0)));
+             }},
+            {"a 437 to another request, no Delete in flight",
+             [](Harness& h) {
+                 h.send(make_cmd(TurnClientCmd::Kind::Refresh, {}, 0, {}, 600));
+                 const auto out = h.drain_one();
+                 h.deliver(sign(make_error(turn_txn_of(to_span(out.bytes)), kMethodRefresh, 437,
+                                           "Allocation Mismatch")));
+             }},
+            {"the allocation's deadline",
+             [](Harness& h) { h.advance(std::chrono::seconds(3601)); }},
+            {"a connection's failing",
+             [](Harness& h) {
+                 (void)h.tc.handle_event(
+                     TurnClientSignal{TurnClientSignal::Kind::ConnectionFailed});
+             }},
+            {"Cancel",
+             [](Harness& h) {
+                 (void)h.tc.handle_event(TurnClientSignal{TurnClientSignal::Kind::Cancel});
+             }},
+            {"close()", [](Harness& h) { (void)h.tc.close(); }},
+        };
+        for (const auto& [how, end] : ends) {
+            CAPTURE(how);
+            TurnClientTestAccess::set_now(TimePoint{});
+            Harness h = with_channel();
+            end(h);
+            // Where the end is said, it is said once, and it is the last thing.
+            std::size_t closed_events = 0;
+            bool last_was_the_end = false;
+            while (auto ev = h.poll_event()) {
+                last_was_the_end = ev->kind == TurnClientEvent::Kind::AllocationClosed;
+                if (last_was_the_end)
+                    ++closed_events;
+                else
+                    CHECK(closed_events == 0);  // nothing is said after the end
+            }
+            REQUIRE(h.tc.closed());
+            // Cancel, close() and a connection's failing say no AllocationClosed.
+            CHECK(closed_events <= 1);
+            CHECK(let_in(h, indication(kPeer, kPayload)).empty());
+            CHECK(let_in(h, channel_data(kPayload)).empty());
+            CHECK(h.tc.closed());
+        }
+    }
+}

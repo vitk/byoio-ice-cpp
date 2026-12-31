@@ -3,14 +3,14 @@
 
 tests/turn_client_interleave_tests.cpp holds every sequence of answers, ticks
 and a failed connection on a TurnClient with a Refresh, a CreatePermission, a
-ChannelBind and a Delete in flight against thirteen invariants, and passes
+ChannelBind and a Delete in flight against fourteen invariants, and passes
 while the client keeps them. A pass says something only if the test can tell
 a client that breaks one from the real one. So here the client is broken one
 way per invariant -- a copy of its headers with one change in one of them,
 compiled ahead of the tree's own -- and the test, built against that copy,
 must fail by its report, naming the invariant the change breaks.
 
-    python3 tools/turn_interleave_control.py control    # the tree's headers, nineteen changes
+    python3 tools/turn_interleave_control.py control    # the tree's headers, twenty-two changes
     python3 tools/turn_interleave_control.py selftest  # the control, on outcomes it writes itself
 
 `control` options: --cxx CXX (default: $CXX, else c++; GCC or Clang), -j N.
@@ -27,7 +27,7 @@ the tree itself, or a report the control could not read. A summary line
 ends a complete run.
 
 The test is built optimized, with NDEBUG: its fourth depth, which takes
-eighteen seconds on a client that keeps the invariants, and less on one that
+sixteen seconds on a client that keeps the invariants, and less on one that
 breaks them, a run being cut at its first violation.
 
 The selftest builds the tree and the first change once, at the test's first
@@ -89,7 +89,11 @@ THE_FAILURE = "CHECK( violating == 0 )"
 # under the old one, and a request that does not fit under it re-issued all
 # the same. And B once more beside its own: a CreatePermission's success that
 # ends the allocation, which nothing but the clause on what a response may
-# end tells from the real client.
+# end tells from the real client. O three times: peer data delivered with no
+# permission standing, a ChannelData delivered once its permission is gone and
+# its binding still stands, and peer data delivered on an allocation the
+# server has said is over, which only the latch on the maps tells from a live
+# one.
 ERROR = "TurnClientEvent::Kind::Error"
 END = ("        emit(TurnClientEvent{\n"
        "            TurnClientEvent::Kind::AllocationClosed, {}, {}, 0, {}, 0, {}, Error{}});\n")
@@ -195,6 +199,15 @@ CHANGES = [
      "        fail_reissue(p, built.error());\n"
      "        return {};\n"
      "    }\n", "N"),
+    ("data_without_a_permission", RESPONSES,
+     "    if (!permission_live_for(peer)) return {};\n",
+     "    // the change\n", "O"),
+    ("channel_data_without_a_permission", RESPONSES,
+     "    if (!permission_live_for(it->second.peer)) return {};\n",
+     "    // the change\n", "O"),
+    ("data_on_an_allocation_said_over", RESPONSES,
+     "    if (allocation_gone_ != GoneBy::None) return false;\n",
+     "    // the change\n", "O"),
 ]
 
 

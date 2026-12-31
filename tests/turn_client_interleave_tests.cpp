@@ -12,7 +12,7 @@
 // the connection failing, and four ticks (a second on, to the allocation's
 // deadline, to the client's next wake-up, and on to a request's giving up).
 // After each, what the client said and where it stands are held against
-// thirteen invariants:
+// fourteen invariants:
 //
 //   A  after the end -- the client closing --, nothing: one end per run, the
 //      last thing said, and no event after it but the one Error a connection's
@@ -57,6 +57,11 @@
 //      under it, and a CreatePermission, a ChannelBind or a Delete said failed
 //      by its kind with the message of the limit; and every request the client
 //      builds is built under the realm it holds.
+//   O  peer data is delivered under a live permission and then only: a Data
+//      indication and a ChannelData, wherever the run stands, are said as data
+//      from the peer exactly while a permission for it stands -- installed, not
+//      expired, on an allocation neither said over nor ended -- and a
+//      ChannelData also while its binding stands (RFC 8656 §11.4, §12.6);
 //
 // The server says an allocation is over by a 437 to a request other than the
 // Delete (RFC 8656 §5), or by a Refresh granted no lifetime (§8.3). An answer
@@ -64,8 +69,12 @@
 // per transport.
 //
 // A run stops at its first violation, so that nothing is built on a state
-// that should not exist. After the end, one event of every kind is applied to
-// the closed client and the run ends there: every one of them is nothing to it
+// that should not exist. Peer data is not a branch of the enumeration: after
+// each event, where the run stands, a Data indication for the peer and a
+// ChannelData on the channel go in, and O holds what is said of them to the
+// model's clock and to what installed the permission and the binding. After
+// the end, one event of every kind, those two included, is applied to the
+// closed client and the run ends there: every one of them is nothing to it
 // but a connection's failing, so a longer sequence of them would explore
 // nothing. What a run of the whole tree says is counted and printed -- the
 // runs by subset, what was answered and what was said -- and held to floors: a
@@ -85,6 +94,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <string>
@@ -110,12 +120,14 @@ using namespace byoio::turn;
 using namespace byoio::test;
 
 // How many events a run explores at most. The runs grow twelve- to
-// eighteenfold per event (1,799, 32,041, 453,841 and 5,557,715 at depths 1 to
-// 4, on both transports together), and a Debug build is the slow one: the fourth depth
-// took 209 s unoptimized on one machine, the third 19 s and, under the
-// address and undefined-behavior sanitizers, 70 s (measured on 2026-12-29), so
-// a Debug build stops at the third. Optimized, with NDEBUG, the fourth takes
-// 18 s. A build may name another depth, from 1 to 4.
+// eighteenfold per event (2,237, 40,703, 582,391 and 7,172,901 at depths 1 to
+// 4, on both transports together, an event after the end counted as a run),
+// and a Debug build is the slow one: the fourth depth takes minutes
+// unoptimized on one machine, the third 20 s and, under the address and
+// undefined-behavior sanitizers, 75 s (measured on 2026-12-31, with peer data
+// let in after each event), so a Debug build stops at the third. Optimized,
+// with NDEBUG, the fourth takes 16 s. A build may name another depth, from 1
+// to 4.
 #ifndef BYOIO_INTERLEAVE_DEPTH
 #ifdef NDEBUG
 #define BYOIO_INTERLEAVE_DEPTH 4
@@ -139,6 +151,31 @@ constexpr std::uint16_t kChannel = 0x4100;
 const TransportAddress kRelayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
 const TransportAddress kSrflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
 const TransportAddress kAlternate = TransportAddress::ipv4({198, 51, 100, 2}, 3478);
+
+// Inbound peer data (RFC 8656 §11.4, §12.6): a Data indication for the peer
+// and a ChannelData on the channel, built once, at first use: the builder
+// holds a REQUIRE, which is no static initialization's to call. What either
+// makes the client say changes nothing in it, so a run goes on from the state
+// it had.
+const Bytes kPayload{std::byte{0x52}, std::byte{0x50}};
+
+const Bytes& indication() {
+    static const Bytes bytes = [] {
+        TurnMessage m;
+        m.method = kMethodData;
+        m.cls = MsgClass::Indication;
+        m.txn_id = random_txn_id(test_id_crypto);
+        m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{kPeer}}});
+        m.attrs.push_back({kAttrData, TurnAttrValue{Data{kPayload}}});
+        return unwrap(encode(m));
+    }();
+    return bytes;
+}
+
+const Bytes& channel_data() {
+    static const Bytes bytes = make_channel_data(kChannel, kPayload);
+    return bytes;
+}
 
 // The clocks of the model, each the client's own (client.hpp). The allocation
 // is granted 600 seconds: refreshed at 540 s, its deadline at 600 s. A
@@ -324,7 +361,11 @@ struct Event {
         TickDeadline,
         TickGiveUp,
         TickWake,
-        ConnFail
+        ConnFail,
+        // Inbound peer data: applied after the end, and by O's side-check.
+        // Not a branch of the enumeration.
+        DataIn,
+        ChannelIn
     } type;
     int request = -1;
     int variant = 0;
@@ -437,6 +478,14 @@ struct Looked {
     std::size_t connections_failed_in_flight = 0;  // ... with a request in flight
     std::size_t refreshes_sent = 0;                // a resource's refresh by timer, sent
     std::size_t refreshes_refused = 0;             // ... not sent, said with the limit's message
+    // O: the peer data let in after each event, by what stood. A run's state
+    // repeats from event to event, so these count events, not situations.
+    std::size_t inbound_delivered = 0;        // a permission stood, the data delivered
+    std::size_t inbound_refused_none = 0;     // none was installed, nothing delivered
+    std::size_t inbound_refused_expired = 0;  // one was installed, and no longer stands
+    std::size_t inbound_refused_gone = 0;     // the allocation had been said over
+    std::size_t channel_delivered = 0;        // the binding and a permission stood
+    std::size_t channel_refused = 0;          // the binding stood and no permission did
 };
 
 Looked looked;
@@ -517,6 +566,39 @@ std::vector<TurnClientEvent> collect(Run& r) {
 bool delete_live(const Run& r) {
     return std::any_of(r.reqs.begin(), r.reqs.end(),
                        [](const Req& req) { return req.kind == Kind::Delete && req.live; });
+}
+
+// Whether, by the model's clock and by what installed it, a permission for the
+// peer stands: installed by a success, not expired by a tick, its lifetime not
+// past, on an allocation the server has not said is over. What the client
+// believes of it is what O holds it to (RFC 8656 §11.4).
+bool permission_stands(const Run& r) {
+    return r.permission_at && !r.permission_expired && !r.gone &&
+           r.now < *r.permission_at + kPermissionLifetime;
+}
+
+// The same of the channel's binding.
+bool channel_stands(const Run& r) {
+    return r.channel_at && !r.channel_expired && r.now < *r.channel_at + kChannelLifetime;
+}
+
+// Why no permission stands, for a report.
+const char* why_none(const Run& r) {
+    if (r.gone) return "the allocation said over";
+    if (!r.permission_at) return "no permission installed";
+    if (r.permission_expired) return "the permission expired";
+    return "the permission's lifetime past";
+}
+
+// What the client says for inbound peer data: the payload, from the peer, on
+// no channel or on `channel`.
+TurnClientEvent data_from_peer(TransportAddress peer, std::uint16_t channel) {
+    TurnClientEvent ev{};
+    ev.kind = TurnClientEvent::Kind::DataFromPeer;
+    ev.peer = peer;
+    ev.channel = channel;
+    ev.data = kPayload;
+    return ev;
 }
 
 // The request an event names. Its number is the event's, an int that is none
@@ -621,6 +703,10 @@ const char* tick_name(Event::Type type) {
             return "a stale response";
         case Event::Type::ConnFail:
             return "the connection failing";
+        case Event::Type::DataIn:
+            return "a Data indication";
+        case Event::Type::ChannelIn:
+            return "a ChannelData";
     }
     return "?";
 }
@@ -687,6 +773,12 @@ Outcome apply(Run& r, const Event& e) {
                 if (r.reqs[i].live) out.in_flight.push_back(i);
             (void)tc.handle_event({TurnClientSignal::Kind::ConnectionFailed});
             break;
+        case Event::Type::DataIn:
+            r.h.deliver(indication());
+            break;
+        case Event::Type::ChannelIn:
+            r.h.deliver(channel_data());
+            break;
         case Event::Type::TickSecond:
             ++looked.ticked[tick_name(e.type)];
             tick(r, r.now + Seconds{1});
@@ -737,6 +829,10 @@ std::string describe(const Run& r, const Event& e) {
             return "a tick to the client's next wake-up";
         case Event::Type::ConnFail:
             return "the connection failed";
+        case Event::Type::DataIn:
+            return "a Data indication for the peer";
+        case Event::Type::ChannelIn:
+            return "a ChannelData on the channel";
     }
     return "?";
 }
@@ -1175,6 +1271,46 @@ void check(Run& r, const Event& e, const Outcome& out, const Before& before) {
             ++looked.sends_taken;
         }
     }
+    // O: peer data is delivered under a live permission and then only. Once for
+    // each state: not for a stale response, which is let into the state after
+    // its event was checked.
+    if (e.type == Event::Type::Stale) return;
+    const bool permission = permission_stands(r);
+    const bool binding = channel_stands(r);
+    r.h.deliver(indication());
+    r.h.deliver(channel_data());
+    const auto inbound = collect(r);
+    std::vector<TurnClientEvent> expected;
+    if (permission) expected.push_back(data_from_peer(kPeer, 0));
+    if (permission && binding) expected.push_back(data_from_peer(kPeer, kChannel));
+    bool same = inbound.size() == expected.size();
+    for (std::size_t i = 0; same && i < inbound.size(); ++i) {
+        same = inbound[i].kind == expected[i].kind && inbound[i].peer == expected[i].peer &&
+               inbound[i].channel == expected[i].channel && inbound[i].data == expected[i].data;
+    }
+    if (!same) {
+        fail("O", std::string{"with "} + (permission ? "a permission standing" : why_none(r)) +
+                      " and " + (binding ? "the channel bound" : "no channel binding standing") +
+                      ", a Data indication and a ChannelData let in said " + said(inbound) +
+                      ", where " + said(expected) + " was looked for");
+        return;
+    }
+    if (permission) {
+        ++looked.inbound_delivered;
+    } else if (r.gone) {
+        ++looked.inbound_refused_gone;
+    } else if (!r.permission_at) {
+        ++looked.inbound_refused_none;
+    } else {
+        ++looked.inbound_refused_expired;
+    }
+    if (binding) {
+        if (permission) {
+            ++looked.channel_delivered;
+        } else {
+            ++looked.channel_refused;
+        }
+    }
 }
 
 // The allocation, and the requests of one subset, the Delete last. Both
@@ -1239,7 +1375,8 @@ struct Shape {
     std::string detail;
 };
 
-const char* const kInvariants[] = {"A", "B", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N"};
+const char* const kInvariants[] = {"A", "B", "D", "E", "F", "G", "H",
+                                   "I", "J", "K", "L", "M", "N", "O"};
 constexpr std::size_t kKept = 2000;     // shapes kept per invariant
 constexpr std::size_t kPrinted = 6;     // shapes printed per invariant
 constexpr std::size_t kSubsets = 16;    // every subset of the four kinds, 2^4
@@ -1319,11 +1456,15 @@ bool stale_responses_say_nothing(Run& r, const std::vector<Kind>& subset) {
     return true;
 }
 
-// After the end, one event of every kind is applied to the closed client:
-// each must say nothing, but a connection's failing, which says one Error.
+// After the end, one event of every kind is applied to the closed client, the
+// two of inbound peer data among them: each must say nothing, but a
+// connection's failing, which says one Error.
 void after_the_end(Run r, const std::vector<Kind>& subset) {
     if (!stale_responses_say_nothing(r, subset)) return;
-    for (const auto& e : next_events(r)) {
+    auto events = next_events(r);
+    events.push_back(Event{Event::Type::DataIn});
+    events.push_back(Event{Event::Type::ChannelIn});
+    for (const auto& e : events) {
         r.trace.push_back(describe(r, e));
         check(r, e, apply(r, e), Before{});
         count_run(r, subset);
@@ -1373,20 +1514,20 @@ void walk(const Run& r, const std::vector<Kind>& subset, int depth, int max_dept
 }
 
 // What a run of each depth explores at the least on a client that keeps
-// every invariant: depth 1 has 1,799 runs, depth 2 32,041, depth 3 453,841
-// and depth 4 5,557,715; each floor is a tenth under the least measured. A run
-// is cut at its first violation, so a client that breaks one explores fewer:
-// which is the report's to say, not this floor's.
+// every invariant: depth 1 has 2,237 runs, depth 2 40,703, depth 3 582,391
+// and depth 4 7,172,901 (measured on 2026-12-31); each floor is a tenth under
+// the least measured. A run is cut at its first violation, so a client that
+// breaks one explores fewer: which is the report's to say, not this floor's.
 std::size_t runs_at_least(int depth) {
     switch (depth) {
         case 1:
-            return 1600;
+            return 2000;
         case 2:
-            return 28000;
+            return 36000;
         case 3:
-            return 400000;
+            return 520000;
         default:
-            return 5000000;
+            return 6400000;
     }
 }
 
@@ -1431,6 +1572,28 @@ std::size_t late_at_least(int depth, int group) {
         {0, 0, 0, 3, 115}, {0, 0, 0, 0, 14},
     };
     return least[group][depth];
+}
+
+// How often at the least each depth does O let peer data in, by what stood.
+// Once for every state after every event, so the counts are of events. On a
+// client that keeps every invariant (measured on 2026-12-31, g++ 13.3.0 at
+// -O2), at depths 1 to 4: delivered under a permission 64, 1,560, 24,434 and
+// 308,300; none installed 949, 12,169, 136,240 and 1,416,555; installed once
+// and no longer standing 0, 72, 2,462 and 47,404; the allocation said over
+// 32, 744, 11,292 and 140,548; a binding, delivered, 32, 796, 12,654 and
+// 161,244; a binding with no permission 0, 48, 1,572 and 29,620. Each floor
+// is a tenth under it. A depth that never reaches a situation cannot say the
+// client stands it.
+std::size_t inbound_at_least(int depth, int what) {
+    static const std::size_t least[6][5] = {
+        {0, 57, 1404, 21990, 277470},      // delivered
+        {0, 854, 10952, 122616, 1274899},  // none installed
+        {0, 0, 64, 2215, 42663},           // installed once, and no longer standing
+        {0, 28, 669, 10162, 126493},       // the allocation said over
+        {0, 28, 716, 11388, 145119},       // a binding, delivered
+        {0, 0, 43, 1414, 26658},           // a binding, no permission
+    };
+    return least[what][depth];
 }
 
 }  // namespace
@@ -1507,7 +1670,13 @@ TEST_SUITE("TurnClient sans-IO: interleavings") {
                   << "integrity " << looked.violations_reported << ", a Refresh re-issued under "
                   << "the large realm " << looked.large_reissued << ", another request failed by "
                   << "the limit " << looked.large_refused << ", refreshes by timer sent "
-                  << looked.refreshes_sent << " and refused " << looked.refreshes_refused << "\n";
+                  << looked.refreshes_sent << " and refused " << looked.refreshes_refused
+                  << "\n  peer data let in: delivered " << looked.inbound_delivered
+                  << ", none installed " << looked.inbound_refused_none << ", installed once "
+                  << looked.inbound_refused_expired << ", the allocation said over "
+                  << looked.inbound_refused_gone << "; a binding: delivered "
+                  << looked.channel_delivered << ", no permission " << looked.channel_refused
+                  << "\n";
 
         // What the run looked at, each held to a floor of its depth: every
         // answer to every kind of request, each situation the invariants are
@@ -1557,9 +1726,22 @@ TEST_SUITE("TurnClient sans-IO: interleavings") {
             INFO(std::string{"said "} << refused);
             CHECK(looked.said[refused] >= late_at_least(max_depth, 4));
         }
-        // One allocation per subset, and nothing said of the peer's data.
+        // O: each way of letting peer data in was taken.
+        const std::pair<const char*, std::size_t> inbound[] = {
+            {"delivered", looked.inbound_delivered},
+            {"none installed", looked.inbound_refused_none},
+            {"installed once", looked.inbound_refused_expired},
+            {"the allocation said over", looked.inbound_refused_gone},
+            {"a binding, delivered", looked.channel_delivered},
+            {"a binding, no permission", looked.channel_refused},
+        };
+        for (std::size_t what = 0; what < std::size(inbound); ++what) {
+            INFO(std::string{"peer data let in, "} << inbound[what].first);
+            CHECK(inbound[what].second >= inbound_at_least(max_depth, static_cast<int>(what)));
+        }
+        // One allocation per subset, and no data from the peer but what O let in.
         CHECK(looked.said["Allocated"] == kTransports * kSubsets);
-        CHECK(looked.said.count("DataFromPeer") == 0);
+        CHECK(looked.said["DataFromPeer"] == looked.inbound_delivered + looked.channel_delivered);
         for (const auto* event : {"AllocationClosed", "AllocationRefreshed", "ChannelBound",
                                   "Error", "PermissionError", "PermissionOk"}) {
             INFO(std::string{"said "} << event);

@@ -810,6 +810,12 @@ private:
 
     result<void, Error> handle_channel_data(RawDatagram dg);
 
+    // Whether the client believes there is an active permission for `peer`
+    // (RFC 8656 §11.4): one was installed by a success, its lifetime is not
+    // past, and the server has not said the allocation is over. A closed
+    // client has none, every end clearing them.
+    [[nodiscard]] bool permission_live_for(const TransportAddress& peer) const;
+
     // ---- timers ----
     // A pending outcome may schedule maintenance only when EITHER it was
     // armed after the last Delete (normal operation), OR its resource was

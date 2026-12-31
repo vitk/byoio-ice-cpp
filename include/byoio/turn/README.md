@@ -129,7 +129,7 @@ real sockets anywhere in the test.
 | Test file | Covers |
 | --- | --- |
 | `tests/turn_tests.cpp` | Message/attribute codec round-trips, ChannelData framing |
-| `tests/turn_client_tests.cpp` (and seven more files of the same executable, one of which holds no case) | `TurnClient`: Allocate success/401-reauth/300-alternate/403-forbidden/timeout, Refresh+Delete, CreatePermission, ChannelBind, Send/Data, ChannelData, refresh/expiry timers |
+| `tests/turn_client_tests.cpp` (and eight more files of the same executable, one of which holds no case) | `TurnClient`: Allocate success/401-reauth/300-alternate/403-forbidden/timeout, Refresh+Delete, CreatePermission, ChannelBind, Send/Data, ChannelData, refresh/expiry timers; what is let in from the server, under a permission and then only (`turn_client_inbound_tests.cpp`) |
 | `tests/turn_server_tests.cpp` (and six more files of the same executable) | `TurnServerAgent`: Allocate + deferred relay bind, a relay socket on an even port, all error codes (437/440/441/442/443/486/508), CreatePermission/ChannelBind, Send->SendToPeer, peer Data/ChannelData relay, retransmission idempotency, expiry |
 | `tests/netsim_turn_tests.cpp` | The real client+server pair driven over `byoio::netsim`, proving a relay candidate bypasses a Symmetric-NAT'd client's own mapping/filtering end to end; the same client asking that server for an even relayed port, and for the reserved pair and the token it does not provision |
 
@@ -299,6 +299,18 @@ the next timer drive. Expired channel bindings are held for the RFC 8656 §12
 five-minute rebinding quarantine and reclaimed once elapsed on timer drives, on
 subsequent `ChannelBind` checks, and when the allocation closes. Send indications carry no integrity attributes; a present,
 zero-length DATA attribute is relayed as an empty UDP datagram.
+
+Peer data from the server is delivered under a permission, and then only
+(§11.4, §12.6). A Data indication and a ChannelData are said as `DataFromPeer`
+exactly while the client believes there is an active permission for the peer:
+one installed by a `CreatePermission`'s or a `ChannelBind`'s success, its
+lifetime not past (before any timer drive reports the expiry), on an
+allocation the server has not said is over, as a 437 to another request or a
+Refresh granted no lifetime does. A ChannelData also needs its binding live, as
+before. So nothing is let in for a peer no permission was installed for or
+whose `CreatePermission` is still in flight, nor once the allocation has
+closed, whatever ended it. While a `Delete` is in flight and the server has not
+said the allocation is over, data for a permitted peer is still delivered.
 
 A 300 response terminates the transaction and restores a failed Allocate to an
 idle, reusable state, and is reported as an `Error` event with code 300.

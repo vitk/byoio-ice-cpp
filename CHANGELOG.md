@@ -43,6 +43,27 @@ people reading the history -- not a compatibility promise.
   its case for a test that explored nothing built at depth 0; that build is
   no more, so the case builds a copy of the test with its subsets cut to none,
   and the control refuses it as it did.
+- **The TURN client delivers peer data under a live permission, and then
+  only** (RFC 8656 §11.4, §12.6). A Data indication and a ChannelData are said
+  as `DataFromPeer` exactly while the client believes there is an active
+  permission for the peer -- installed by a `CreatePermission`'s or a
+  `ChannelBind`'s success, its lifetime not past, on an allocation the server
+  has not said is over -- and a ChannelData also while its binding stands.
+  Before, a Data indication was delivered for any peer it named, whenever it
+  arrived: with no permission, after the permission expired, and after the
+  allocation closed, `closed()` being true; and a ChannelData was delivered
+  while its binding stood, its permission gone. Found by the review of
+  v0.25.2, its second finding, together with the checks on an active
+  permission that §11.4 and §12.6 ask of the client and that the finding did
+  not name. `tests/turn_client_inbound_tests.cpp` holds each state a client
+  can be in; the interleaving test lets peer data in after each event and
+  after the end, against a fourteenth invariant.
+
+### Changed (breaking while 0.x)
+
+- **A behaviour change.** An application that read `DataFromPeer` for a peer
+  it had no permission for, or after the allocation had closed, reads none
+  now. No public declaration changed.
 
 ## [0.25.2] — 2026-12-29
 

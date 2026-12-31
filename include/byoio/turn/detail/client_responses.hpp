@@ -685,6 +685,15 @@ inline result<void, Error> TurnClient<CP>::handle_300(Pending& p, const TurnMess
 // ---- Data indications and ChannelData (RFC 8656 §11.4, §12.4-§12.6) ----
 
 template <class CP>
+inline bool TurnClient<CP>::permission_live_for(const TransportAddress& peer) const {
+    // The server has said the allocation is over: nothing is active on it,
+    // whatever the maps still hold for the Delete in flight.
+    if (allocation_gone_ != GoneBy::None) return false;
+    const auto it = permissions_.find(permission_key(peer));
+    return it != permissions_.end() && it->second.expiry_at && now() < *it->second.expiry_at;
+}
+
+template <class CP>
 inline result<void, Error> TurnClient<CP>::handle_data_indication(const TurnMessage& msg) {
     // RFC 8656 §11.4: a Data indication always carries XOR-PEER-ADDRESS.
     // A malformed/forged one without it is discarded, not delivered with
@@ -703,6 +712,15 @@ inline result<void, Error> TurnClient<CP>::handle_data_indication(const TurnMess
         }
     }
     if (!got_peer) return {};
+    // RFC 8656 §11.4: the client SHOULD check that the peer is one it
+    // believes it has an active permission for, and discard the indication
+    // otherwise. So nothing is delivered for a peer no permission was
+    // installed for, nor once a permission's lifetime is past -- before any
+    // timer drive reports it --, nor once the server has said the allocation
+    // is over; a closed client has none. While a Delete is in flight and the
+    // server has not said so, the allocation is still the client's, and data
+    // for a permitted peer is delivered.
+    if (!permission_live_for(peer)) return {};
     emit(TurnClientEvent{
         TurnClientEvent::Kind::DataFromPeer, {}, {}, 0, peer, 0, std::move(data), Error{}});
     return {};
@@ -716,6 +734,11 @@ inline result<void, Error> TurnClient<CP>::handle_channel_data(RawDatagram dg) {
     auto it = channels_.find(cd.channel);
     if (it == channels_.end() || !it->second.expiry_at || now() >= *it->second.expiry_at)
         return {};  // unbound or expired channel -> discard
+    // RFC 8656 §12.6: on the client it is RECOMMENDED to discard a
+    // ChannelData message if it believes there is no active permission
+    // towards the peer. A binding lives twice as long as the permission it
+    // was bound under, so the two are checked apart.
+    if (!permission_live_for(it->second.peer)) return {};
     emit(TurnClientEvent{TurnClientEvent::Kind::DataFromPeer,
                          {},
                          {},

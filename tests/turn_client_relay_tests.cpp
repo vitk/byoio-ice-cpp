@@ -169,6 +169,15 @@ TEST_SUITE("TurnClient sans-IO: data send and receive") {
 
         // Server sends a Data indication (peer data arrived at the relayed address).
         TransportAddress peer = TransportAddress::ipv4({203, 0, 113, 77}, 4000);
+        // It is let in under a permission (RFC 8656 §11.4), which the success
+        // of its request installs; what is let in without one, and when
+        // nothing is, is tests/turn_client_inbound_tests.cpp.
+        h.send(make_cmd(TurnClientCmd::Kind::CreatePermission, peer));
+        const auto asked = h.drain_one();
+        h.deliver(sign(make_createperm_success(turn_txn_of(to_span(asked.bytes)))));
+        const auto installed = h.poll_event();
+        REQUIRE(installed.has_value());
+        CHECK(installed->kind == TurnClientEvent::Kind::PermissionOk);
         h.deliver(make_data_indication({}, peer, from_hex("5254504f52545f")));
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
