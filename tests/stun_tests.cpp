@@ -1169,8 +1169,12 @@ TEST_CASE("is_understood_attr names every attribute the library has a constant f
     // What no layer understands: the last numbers of the comprehension-required
     // range; ACCESS-TOKEN (0x001B) and RESPONSE-PORT (0x0027), which go in
     // requests only; and 0x0003, which the registry holds as reserved (it was
-    // CHANGE-REQUEST).
-    for (const auto type : {0x7FFE, 0x7FFF, 0x0003, 0x001B, 0x0027}) {
+    // CHANGE-REQUEST). The numbers are of an attribute type's type, as the
+    // constants above are: a list of plain ones is a list of int, and MSVC
+    // refuses its conversion to uint16_t where a function takes one (C4244,
+    // an error with warnings as errors).
+    constexpr std::uint16_t kNotUnderstood[] = {0x7FFE, 0x7FFF, 0x0003, 0x001B, 0x0027};
+    for (const auto type : kNotUnderstood) {
         CAPTURE(type);
         CHECK(attr_comprehension_required(type));
         CHECK(!is_understood_attr(type));
