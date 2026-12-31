@@ -32,6 +32,15 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+### Added
+
+- **`TurnClientEvent::Kind::PeerIcmp`, and `TurnClientEvent::icmp`** (RFC
+  8656 §11.6, §18.13): an ICMP error a server relayed about a packet on its
+  way to a peer, with the peer it names and the attribute's type, code and
+  Error Data. Said under a live permission for the peer, as `DataFromPeer` is.
+  The kind is appended to the enum, and a switch over it with no `default`
+  does not compile until it names the new case.
+
 ### Fixed
 
 - **Tests.** The interleaving test of the TURN client takes a depth of 1 to 4
@@ -58,12 +67,30 @@ people reading the history -- not a compatibility promise.
   not name. `tests/turn_client_inbound_tests.cpp` holds each state a client
   can be in; the interleaving test lets peer data in after each event and
   after the end, against a fourteenth invariant.
+- **A Data indication is said as what it carries** (RFC 8656 §11.4, §11.6).
+  One with an ICMP attribute -- a server's relay of an ICMP error about a
+  packet on its way to a peer (§11.5) -- is said as the new `PeerIcmp` event,
+  with the peer and the attribute's type, code and Error Data; one with
+  neither a DATA nor an ICMP attribute is discarded. Before, both were said
+  as `DataFromPeer` with no data, and one with both attributes as the data,
+  the ICMP lost. Found by the review of v0.25.2, its first finding.
+  `tests/turn_client_inbound_tests.cpp` holds the shapes in each state a
+  client can be in; the interleaving test lets them in after each event,
+  against a fifteenth invariant; `tests/netsim_turn_tests.cpp` carries one
+  from the server's relay to the client's event over the simulated network.
 
 ### Changed (breaking while 0.x)
 
 - **A behaviour change.** An application that read `DataFromPeer` for a peer
   it had no permission for, or after the allocation had closed, reads none
   now. No public declaration changed.
+- **A behaviour change.** An application that read a `DataFromPeer` event
+  with no data for a Data indication carrying an ICMP attribute, or carrying
+  neither a DATA nor an ICMP attribute, reads none now: the first is a
+  `PeerIcmp` event and the second nothing. `RelayBridge` turns no ICMP into
+  an agent inbound datagram. And a value is appended to
+  `TurnClientEvent::Kind`: a switch over it with no `default` does not
+  compile until it names `PeerIcmp`.
 
 ## [0.25.2] — 2026-12-29
 

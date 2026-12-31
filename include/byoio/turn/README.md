@@ -129,7 +129,7 @@ real sockets anywhere in the test.
 | Test file | Covers |
 | --- | --- |
 | `tests/turn_tests.cpp` | Message/attribute codec round-trips, ChannelData framing |
-| `tests/turn_client_tests.cpp` (and eight more files of the same executable, one of which holds no case) | `TurnClient`: Allocate success/401-reauth/300-alternate/403-forbidden/timeout, Refresh+Delete, CreatePermission, ChannelBind, Send/Data, ChannelData, refresh/expiry timers; what is let in from the server, under a permission and then only (`turn_client_inbound_tests.cpp`) |
+| `tests/turn_client_tests.cpp` (and eight more files of the same executable, one of which holds no case) | `TurnClient`: Allocate success/401-reauth/300-alternate/403-forbidden/timeout, Refresh+Delete, CreatePermission, ChannelBind, Send/Data, ChannelData, refresh/expiry timers; what is let in from the server, under a permission and then only and said as what it carries (`turn_client_inbound_tests.cpp`) |
 | `tests/turn_server_tests.cpp` (and six more files of the same executable) | `TurnServerAgent`: Allocate + deferred relay bind, a relay socket on an even port, all error codes (437/440/441/442/443/486/508), CreatePermission/ChannelBind, Send->SendToPeer, peer Data/ChannelData relay, retransmission idempotency, expiry |
 | `tests/netsim_turn_tests.cpp` | The real client+server pair driven over `byoio::netsim`, proving a relay candidate bypasses a Symmetric-NAT'd client's own mapping/filtering end to end; the same client asking that server for an even relayed port, and for the reserved pair and the token it does not provision |
 
@@ -311,6 +311,20 @@ before. So nothing is let in for a peer no permission was installed for or
 whose `CreatePermission` is still in flight, nor once the allocation has
 closed, whatever ended it. While a `Delete` is in flight and the server has not
 said the allocation is over, data for a permitted peer is still delivered.
+
+A Data indication is said as what it carries (§11.4, §11.6). One with an ICMP
+attribute -- a server's relay of an ICMP error about a packet on its way to
+the peer (§11.5) -- is said as a `PeerIcmp` event: the peer, and the
+attribute's type, code and Error Data (§18.13) in the event's `icmp`. The peer
+is the address the packet was on its way to, which a server names with port 0
+where it has no port for it; a permission being the address's, that is let in
+as any other is. The family of `peer` says whether the type and code are
+ICMPv4's or ICMPv6's, and what they mean is the application's to say. An
+indication with both a DATA and an ICMP attribute is that event and no data,
+and one with neither attribute is discarded: a DATA attribute with zero bytes
+is data, an empty datagram, and is delivered as before. Before, an indication
+with an ICMP attribute, or with neither, was said as `DataFromPeer` with no
+data, and the ICMP was lost.
 
 A 300 response terminates the transaction and restores a failed Allocate to an
 idle, reusable state, and is reported as an `Error` event with code 300.

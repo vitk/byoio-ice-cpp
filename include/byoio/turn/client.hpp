@@ -158,12 +158,18 @@ struct TurnClientEvent {
         Error,
         PermissionExpired,
         ChannelExpired,
+        // An ICMP error about a packet on its way to a peer, as the server
+        // relayed it: a Data indication with an ICMP attribute (RFC 8656
+        // §11.5, §11.6). Said under a live permission for the peer, as
+        // DataFromPeer is, and in place of it: an indication with both
+        // attributes is this event, and its data is not delivered.
+        PeerIcmp,
     } kind;
     TransportAddress relayed;    // Allocated/AllocationRefreshed
     TransportAddress srflx;      // Allocated (server-reflexive)
     std::uint32_t lifetime = 0;  // Allocated/AllocationRefreshed (granted seconds)
-    TransportAddress
-        peer;  // Permission*/ChannelBound/DataFromPeer; PermissionExpired is IP-wide (port 0)
+    TransportAddress peer;  // Permission*/ChannelBound/DataFromPeer/PeerIcmp; PermissionExpired is
+                            // IP-wide (port 0)
     std::uint16_t channel = 0;  // ChannelBound/DataFromPeer
     Bytes data;                 // DataFromPeer
     Error error;                // Error/PermissionError
@@ -191,6 +197,15 @@ struct TurnClientEvent {
     // No RESERVATION-TOKEN was in the request, and `relayed` is in another
     // family than the one requested, or than IPv4.
     bool other_address_family = false;
+    // PeerIcmp: what the indication's ICMP attribute said (RFC 8656 §18.13):
+    // its type and code, and the Error Data after them -- four bytes, the
+    // MTU of the next-hop link for a 'fragmentation needed' (ICMPv4) or a
+    // 'packet too big' (ICMPv6), zero otherwise. The family of `peer` says
+    // which ICMP's type and code they are (§11.6); the peer is the address
+    // the packet was on its way to, which a server names with port 0 where
+    // it has no port for it (§11.5). Type 0, code 0 and no bytes for every
+    // other kind of event.
+    Icmp icmp{};
 };
 
 // Outbound bytes to send to the TURN server.

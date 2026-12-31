@@ -396,7 +396,9 @@ translation an adapter can use -- agent outbounds with a relay-local base
 become `SendTo` (or `SendDataChannel`, for a peer registered with
 `bind_channel()`), other outbounds pass through for a direct `sendto()`, and
 the TURN client's `DataFromPeer` events become agent inbound datagrams stamped
-with the relay base. It only moves datagrams; permissions and channels stay the
+with the relay base. The client's `PeerIcmp` events are the application's: the
+bridge says nullopt of them, as of every other kind, and turns no ICMP into an
+empty datagram. It only moves datagrams; permissions and channels stay the
 adapter's job. `tests/ice_relay_bridge_tests.cpp` covers it. See
 [`docs/conformance.md`](../../../docs/conformance.md) for the routing contract.
 
@@ -413,7 +415,7 @@ adapter's job. `tests/ice_relay_bridge_tests.cpp` covers it. See
 | `tests/ice_gather_tests.cpp` | `CandidateGatherer`: host/srflx/relay sourcing, mDNS name assignment |
 | `tests/ice_mdns_tests.cpp` | `generate_mdns_name()` (both overloads) version 4 UUID + `.local` shape, determinism/uniqueness; `has_mdns_suffix()` |
 | `tests/ice_nat_sim_tests.cpp` | Full `CandidateGatherer` + `IceAgent` convergence over `byoio::netsim`'s simulated NAT topologies |
-| `tests/ice_relay_bridge_tests.cpp` | `RelayBridge`: passthrough, relay-local to `SendTo`/ChannelData, `DataFromPeer` to agent inbound |
+| `tests/ice_relay_bridge_tests.cpp` | `RelayBridge`: passthrough, relay-local to `SendTo`/ChannelData, `DataFromPeer` to agent inbound, a `PeerIcmp` event to nothing |
 
 See [`tests/README.md`](../../../tests/README.md) for the full test-suite
 map, and `examples/ice_echo.cpp`/`examples/ice_nice_interop_test.cpp`

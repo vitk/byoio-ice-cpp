@@ -315,3 +315,82 @@ TEST_SUITE("SimNetwork + TURN: an even relayed port asked for by this client (RF
         CHECK(!rig.client.allocated());
     }
 }
+
+// An ICMP error that a relay adapter hands the server for a relayed address,
+// end to end: the server's Data indication with an ICMP attribute goes over
+// the simulated network, and this library's client says it as the peer's
+// (RFC 8656 §11.5, §11.6). The server's side of it is
+// turn_server_tests.cpp's; this is the two together, each reading what the
+// other wrote.
+namespace {
+
+// The adapter's report of an ICMP received for `relayed`, about a packet on
+// its way to `peer`.
+void hand_icmp(EvenPortRig& rig, const TransportAddress& relayed, const TransportAddress& peer,
+               Icmp icmp) {
+    TurnServerEvent ev{};
+    ev.kind = TurnServerEvent::Kind::PeerIcmp;
+    ev.relayed = relayed;
+    ev.peer = peer;
+    ev.icmp = std::move(icmp);
+    rig.server.set_now(rig.net.now());
+    REQUIRE(rig.server.handle_event(std::move(ev)));
+}
+
+}  // namespace
+
+TEST_SUITE(
+    "SimNetwork + TURN: an ICMP for a relayed address reaches the client (RFC 8656 §11.5, §11.6)") {
+    TEST_CASE(
+        "with a permission for the peer, the server's indication is said as an ICMP from it") {
+        EvenPortRig rig;
+        const auto allocated = rig.allocate(even_allocate(false));
+        REQUIRE(allocated.has_value());
+        REQUIRE(allocated->kind == TurnClientEvent::Kind::Allocated);
+        const auto peer_addr = rig.echo_peer.local_addr();
+        // A server names the peer of an ICMP by the address of the packet it
+        // is about, and by port 0 where it has no port for it (§11.5).
+        auto portless = peer_addr;
+        portless.port = 0;
+        // Destination unreachable, fragmentation needed and DF set, and the
+        // next-hop link's MTU in the attribute's Error Data (§18.13).
+        const Icmp icmp{3, 4, from_hex("000005b4")};
+        const auto wait = [&](TurnClientEvent::Kind expected) {
+            return pump(rig.net, rig.client, rig.client_sock, rig.server_addr, rig.server,
+                        rig.server_sock, rig.relay, rig.echo_peer, allocated->relayed, expected,
+                        rig.deadline());
+        };
+        // What the pump did not return, it has not read: nothing may be left.
+        const auto nothing_left = [&] {
+            while (const auto said = rig.client.poll_read()) {
+                CAPTURE(static_cast<int>(said->kind));
+                CHECK(false);
+            }
+        };
+
+        // With no permission for the peer, the server drops the ICMP, and the
+        // client says nothing while the pump runs to its deadline.
+        hand_icmp(rig, allocated->relayed, portless, icmp);
+        CHECK_FALSE(wait(TurnClientEvent::Kind::PeerIcmp).has_value());
+        nothing_left();
+
+        // With one, installed for the address under its own port.
+        (void)rig.client.handle_write(make_cmd(TurnClientCmd::Kind::CreatePermission, peer_addr));
+        const auto permitted = wait(TurnClientEvent::Kind::PermissionOk);
+        REQUIRE(permitted.has_value());
+        REQUIRE(permitted->kind == TurnClientEvent::Kind::PermissionOk);
+
+        hand_icmp(rig, allocated->relayed, portless, icmp);
+        const auto ev = wait(TurnClientEvent::Kind::PeerIcmp);
+        REQUIRE(ev.has_value());
+        REQUIRE(ev->kind == TurnClientEvent::Kind::PeerIcmp);
+        // Said as the server named the peer, with what the adapter gave.
+        CHECK(ev->peer == portless);
+        CHECK(ev->icmp.type == 3);
+        CHECK(ev->icmp.code == 4);
+        CHECK(ev->icmp.data == from_hex("000005b4"));
+        CHECK(ev->data.empty());
+        CHECK(ev->channel == 0);
+        nothing_left();
+    }
+}

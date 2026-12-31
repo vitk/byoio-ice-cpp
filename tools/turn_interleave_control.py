@@ -3,14 +3,14 @@
 
 tests/turn_client_interleave_tests.cpp holds every sequence of answers, ticks
 and a failed connection on a TurnClient with a Refresh, a CreatePermission, a
-ChannelBind and a Delete in flight against fourteen invariants, and passes
+ChannelBind and a Delete in flight against fifteen invariants, and passes
 while the client keeps them. A pass says something only if the test can tell
 a client that breaks one from the real one. So here the client is broken one
 way per invariant -- a copy of its headers with one change in one of them,
 compiled ahead of the tree's own -- and the test, built against that copy,
 must fail by its report, naming the invariant the change breaks.
 
-    python3 tools/turn_interleave_control.py control    # the tree's headers, twenty-two changes
+    python3 tools/turn_interleave_control.py control    # the tree's headers, twenty-six changes
     python3 tools/turn_interleave_control.py selftest  # the control, on outcomes it writes itself
 
 `control` options: --cxx CXX (default: $CXX, else c++; GCC or Clang), -j N.
@@ -27,7 +27,7 @@ the tree itself, or a report the control could not read. A summary line
 ends a complete run.
 
 The test is built optimized, with NDEBUG: its fourth depth, which takes
-sixteen seconds on a client that keeps the invariants, and less on one that
+seventeen seconds on a client that keeps the invariants, and less on one that
 breaks them, a run being cut at its first violation.
 
 The selftest builds the tree and the first change once, at the test's first
@@ -73,7 +73,7 @@ REQUESTS = Path("include/byoio/turn/detail/client_requests.hpp")
 HEADERS = [CLIENT, RESPONSES, TIMERS, REQUESTS]
 FLAGS = ["-std=c++20", "-O2", "-DNDEBUG", "-Wall", "-Wextra"]
 DID_NOT_RUN = 126  # the exit status of a build the compiler never saw
-GATE_TIMEOUT = 600  # seconds the test is given; it takes eighteen
+GATE_TIMEOUT = 600  # seconds the test is given; it takes seventeen
 # The assertion that holds the invariants: as the test writes it, and as
 # doctest prints it when it fails.
 THE_CHECK = "CHECK(violating == 0);"
@@ -93,7 +93,9 @@ THE_FAILURE = "CHECK( violating == 0 )"
 # permission standing, a ChannelData delivered once its permission is gone and
 # its binding still stands, and peer data delivered on an allocation the
 # server has said is over, which only the latch on the maps tells from a live
-# one.
+# one. P four times: an ICMP said as data from the peer, an indication with
+# neither attribute said as data, an ICMP said with no permission standing,
+# and the data beside an ICMP delivered with it.
 ERROR = "TurnClientEvent::Kind::Error"
 END = ("        emit(TurnClientEvent{\n"
        "            TurnClientEvent::Kind::AllocationClosed, {}, {}, 0, {}, 0, {}, Error{}});\n")
@@ -208,6 +210,23 @@ CHANGES = [
     ("data_on_an_allocation_said_over", RESPONSES,
      "    if (allocation_gone_ != GoneBy::None) return false;\n",
      "    // the change\n", "O"),
+    ("an_icmp_said_as_data", RESPONSES,
+     "        ev.kind = TurnClientEvent::Kind::PeerIcmp;\n",
+     "        ev.kind = TurnClientEvent::Kind::DataFromPeer;  // the change\n", "P"),
+    ("an_indication_with_neither_said_as_data", RESPONSES,
+     "    if (!has_data) return {};\n",
+     "    // the change\n", "P"),
+    ("an_icmp_said_with_no_permission_standing", RESPONSES,
+     "    if (!permission_live_for(peer)) return {};\n",
+     "    if (!has_icmp && !permission_live_for(peer)) return {};  // the change\n", "P"),
+    ("the_data_beside_an_icmp_delivered_with_it", RESPONSES,
+     "        ev.icmp = icmp;\n"
+     "        emit(std::move(ev));\n"
+     "        return {};\n"
+     "    }\n",
+     "        ev.icmp = icmp;\n"
+     "        emit(std::move(ev));  // the change: no return, the data goes on\n"
+     "    }\n", "P"),
 ]
 
 

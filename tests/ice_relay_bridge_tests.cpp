@@ -76,3 +76,17 @@ TEST_CASE("DataFromPeer becomes an agent inbound datagram stamped with the relay
     other.kind = TurnClientEvent::Kind::AllocationClosed;
     CHECK_FALSE(bridge.turn_event(other).has_value());
 }
+
+TEST_CASE("an ICMP from the peer is no datagram: the bridge has nothing to say of it") {
+    // The TURN client signals an ICMP error as an event of its own kind (RFC
+    // 8656 §11.6), with no data in it. An adapter that wants it reads it from
+    // the client; the bridge turns no ICMP into an empty inbound datagram.
+    const auto relay = v4({203, 0, 113, 20}, 50000);
+    const auto peer = v4({198, 51, 100, 7}, 0);
+    RelayBridge bridge{relay};
+    TurnClientEvent ev{};
+    ev.kind = TurnClientEvent::Kind::PeerIcmp;
+    ev.peer = peer;
+    ev.icmp = Icmp{3, 4, Bytes{std::byte{0}, std::byte{0}, std::byte{5}, std::byte{0xdc}}};
+    CHECK_FALSE(bridge.turn_event(ev).has_value());
+}

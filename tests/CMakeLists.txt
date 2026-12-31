@@ -49,7 +49,8 @@ byoio_coverage_track(byoio_turn_client_tests)
 # Refresh, a CreatePermission, a ChannelBind and a Delete in flight together,
 # on a datagram transport and on a reliable one, held against invariants
 # (turn_client_interleave_tests.cpp): one case, as long as its depth -- about
-# twenty seconds in a Debug build, about seventy seconds under the sanitizers. So
+# twenty-two seconds in a Debug build, about eighty-three seconds under the
+# sanitizers. So
 # it is opt-in, BYOIO_BUILD_INTERLEAVE_TESTS, and CI leaves it off. Its own
 # suite, and on its own clock: four events where NDEBUG is defined, three in a
 # Debug build, where the fourth takes minutes unoptimized.

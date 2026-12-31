@@ -700,7 +700,10 @@ inline result<void, Error> TurnClient<CP>::handle_data_indication(const TurnMess
     // a fabricated 0.0.0.0:0 peer the app might treat as a reply target.
     bool got_peer = false;
     TransportAddress peer;
+    bool has_data = false;
     Bytes data;
+    bool has_icmp = false;
+    Icmp icmp;
     for (const auto& a : msg.attrs) {
         if (a.type == kAttrXorPeerAddress) {
             if (const auto* v = std::get_if<XorPeerAddress>(&a.value)) {
@@ -708,7 +711,15 @@ inline result<void, Error> TurnClient<CP>::handle_data_indication(const TurnMess
                 got_peer = true;
             }
         } else if (a.type == kAttrData) {
-            if (const auto* v = std::get_if<Data>(&a.value)) data = v->data;
+            if (const auto* v = std::get_if<Data>(&a.value)) {
+                data = v->data;
+                has_data = true;
+            }
+        } else if (a.type == kAttrIcmp) {
+            if (const auto* v = std::get_if<Icmp>(&a.value)) {
+                icmp = *v;
+                has_icmp = true;
+            }
         }
     }
     if (!got_peer) return {};
@@ -721,6 +732,21 @@ inline result<void, Error> TurnClient<CP>::handle_data_indication(const TurnMess
     // server has not said so, the allocation is still the client's, and data
     // for a permitted peer is delivered.
     if (!permission_live_for(peer)) return {};
+    // RFC 8656 §11.4: the indication is let in as what it carries, a DATA
+    // attribute or an ICMP attribute, and discarded with neither; a DATA
+    // attribute may hold zero bytes, and is delivered then, as data. With an
+    // ICMP attribute (§11.6) the error is signalled to the application, from
+    // the peer, with the attribute's type, code and Error Data -- and nothing
+    // of a DATA attribute beside it, the indication being the ICMP's.
+    if (has_icmp) {
+        TurnClientEvent ev{};
+        ev.kind = TurnClientEvent::Kind::PeerIcmp;
+        ev.peer = peer;
+        ev.icmp = icmp;
+        emit(std::move(ev));
+        return {};
+    }
+    if (!has_data) return {};
     emit(TurnClientEvent{
         TurnClientEvent::Kind::DataFromPeer, {}, {}, 0, peer, 0, std::move(data), Error{}});
     return {};

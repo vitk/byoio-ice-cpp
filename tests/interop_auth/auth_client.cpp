@@ -145,6 +145,8 @@ const char* name(TurnClientEvent::Kind kind) {
             return "PermissionExpired";
         case TurnClientEvent::Kind::ChannelExpired:
             return "ChannelExpired";
+        case TurnClientEvent::Kind::PeerIcmp:
+            return "PeerIcmp";
     }
     return "?";
 }

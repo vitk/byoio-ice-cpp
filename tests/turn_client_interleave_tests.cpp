@@ -12,7 +12,7 @@
 // the connection failing, and four ticks (a second on, to the allocation's
 // deadline, to the client's next wake-up, and on to a request's giving up).
 // After each, what the client said and where it stands are held against
-// fourteen invariants:
+// fifteen invariants:
 //
 //   A  after the end -- the client closing --, nothing: one end per run, the
 //      last thing said, and no event after it but the one Error a connection's
@@ -62,6 +62,11 @@
 //      from the peer exactly while a permission for it stands -- installed, not
 //      expired, on an allocation neither said over nor ended -- and a
 //      ChannelData also while its binding stands (RFC 8656 §11.4, §12.6);
+//   P  a Data indication is said as what it carries: wherever the run stands,
+//      one with an ICMP attribute, and one with it and a DATA attribute, is
+//      said as an ICMP from the peer -- and as no data -- exactly while a
+//      permission for it stands, and one with neither attribute as nothing
+//      (RFC 8656 §11.4, §11.6);
 //
 // The server says an allocation is over by a 437 to a request other than the
 // Delete (RFC 8656 §5), or by a Refresh granted no lifetime (§8.3). An answer
@@ -72,7 +77,10 @@
 // that should not exist. Peer data is not a branch of the enumeration: after
 // each event, where the run stands, a Data indication for the peer and a
 // ChannelData on the channel go in, and O holds what is said of them to the
-// model's clock and to what installed the permission and the binding. After
+// model's clock and to what installed the permission and the binding; then
+// three Data indications for the peer -- with an ICMP attribute, with it and
+// the data, with neither -- and P holds what is said of them, the same way.
+// After
 // the end, one event of every kind, those two included, is applied to the
 // closed client and the run ends there: every one of them is nothing to it
 // but a connection's failing, so a longer sequence of them would explore
@@ -123,11 +131,11 @@ using namespace byoio::test;
 // eighteenfold per event (2,237, 40,703, 582,391 and 7,172,901 at depths 1 to
 // 4, on both transports together, an event after the end counted as a run),
 // and a Debug build is the slow one: the fourth depth takes minutes
-// unoptimized on one machine, the third 20 s and, under the address and
-// undefined-behavior sanitizers, 75 s (measured on 2026-12-31, with peer data
-// let in after each event), so a Debug build stops at the third. Optimized,
-// with NDEBUG, the fourth takes 16 s. A build may name another depth, from 1
-// to 4.
+// unoptimized on one machine, the third 22 s and, under the address and
+// undefined-behavior sanitizers, 83 s (measured on 2026-12-31, with peer data
+// and three Data indications by what they carry let in after each event), so a
+// Debug build stops at the third. Optimized, with NDEBUG, the fourth takes
+// 17 s. A build may name another depth, from 1 to 4.
 #ifndef BYOIO_INTERLEAVE_DEPTH
 #ifdef NDEBUG
 #define BYOIO_INTERLEAVE_DEPTH 4
@@ -152,11 +160,11 @@ const TransportAddress kRelayed = TransportAddress::ipv4({198, 51, 100, 50}, 500
 const TransportAddress kSrflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
 const TransportAddress kAlternate = TransportAddress::ipv4({198, 51, 100, 2}, 3478);
 
-// Inbound peer data (RFC 8656 §11.4, §12.6): a Data indication for the peer
-// and a ChannelData on the channel, built once, at first use: the builder
-// holds a REQUIRE, which is no static initialization's to call. What either
-// makes the client say changes nothing in it, so a run goes on from the state
-// it had.
+// Inbound peer data (RFC 8656 §11.4, §11.6, §12.6): a Data indication for the
+// peer, three more of them by what they carry, and a ChannelData on the
+// channel, built once, at first use: the builder holds a REQUIRE, which is no
+// static initialization's to call. What any of them makes the client say
+// changes nothing in it, so a run goes on from the state it had.
 const Bytes kPayload{std::byte{0x52}, std::byte{0x50}};
 
 const Bytes& indication() {
@@ -174,6 +182,42 @@ const Bytes& indication() {
 
 const Bytes& channel_data() {
     static const Bytes bytes = make_channel_data(kChannel, kPayload);
+    return bytes;
+}
+
+// The ICMP attribute of the indications that carry one: an error about a
+// packet on its way to the peer (RFC 8656 §18.13).
+const Icmp& the_icmp() {
+    static const Icmp icmp{3, 4, Bytes{std::byte{0}, std::byte{0}, std::byte{5}, std::byte{0xdc}}};
+    return icmp;
+}
+
+// A Data indication for the peer with a DATA attribute and an ICMP one as
+// `with_data` and `with_icmp` say; XOR-PEER-ADDRESS always.
+Bytes indication_carrying(bool with_data, bool with_icmp) {
+    TurnMessage m;
+    m.method = kMethodData;
+    m.cls = MsgClass::Indication;
+    m.txn_id = random_txn_id(test_id_crypto);
+    m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{kPeer}}});
+    if (with_data) m.attrs.push_back({kAttrData, TurnAttrValue{Data{kPayload}}});
+    if (with_icmp) m.attrs.push_back({kAttrIcmp, TurnAttrValue{the_icmp()}});
+    return unwrap(encode(m));
+}
+
+// The three shapes P lets in: an ICMP attribute and no data, both, neither.
+const Bytes& icmp_indication() {
+    static const Bytes bytes = indication_carrying(false, true);
+    return bytes;
+}
+
+const Bytes& both_indication() {
+    static const Bytes bytes = indication_carrying(true, true);
+    return bytes;
+}
+
+const Bytes& neither_indication() {
+    static const Bytes bytes = indication_carrying(false, false);
     return bytes;
 }
 
@@ -393,6 +437,8 @@ const char* kind_of(TurnClientEvent::Kind k) {
             return "PermissionExpired";
         case TurnClientEvent::Kind::ChannelExpired:
             return "ChannelExpired";
+        case TurnClientEvent::Kind::PeerIcmp:
+            return "PeerIcmp";
     }
     return "?";
 }
@@ -401,6 +447,8 @@ const char* kind_of(TurnClientEvent::Kind k) {
 std::string describe(const TurnClientEvent& ev) {
     std::string out = kind_of(ev.kind);
     if (ev.peer.port != 0) out += " to the peer on port " + std::to_string(ev.peer.port);
+    if (ev.kind == TurnClientEvent::Kind::PeerIcmp)
+        out += " ICMP " + std::to_string(ev.icmp.type) + "/" + std::to_string(ev.icmp.code);
     if (ev.channel) out += " on channel " + std::to_string(ev.channel);
     if (ev.error.code) out += " " + std::to_string(ev.error.code);
     if (ev.error.message) out += " '" + *ev.error.message + "'";
@@ -486,6 +534,10 @@ struct Looked {
     std::size_t inbound_refused_gone = 0;     // the allocation had been said over
     std::size_t channel_delivered = 0;        // the binding and a permission stood
     std::size_t channel_refused = 0;          // the binding stood and no permission did
+    // P: the three shapes let in after O's, in the same states.
+    std::size_t icmp_delivered = 0;  // a permission stood, the ICMP attribute said as an ICMP
+    std::size_t both_delivered = 0;  // ... and so was an indication carrying it and the data
+    std::size_t icmp_refused = 0;    // no permission stood, none of the three said anything
 };
 
 Looked looked;
@@ -599,6 +651,28 @@ TurnClientEvent data_from_peer(TransportAddress peer, std::uint16_t channel) {
     ev.channel = channel;
     ev.data = kPayload;
     return ev;
+}
+
+// What the client says for a Data indication carrying an ICMP attribute, with
+// the data or without it: the ICMP, from the peer, and nothing of the data.
+TurnClientEvent peer_icmp() {
+    TurnClientEvent ev{};
+    ev.kind = TurnClientEvent::Kind::PeerIcmp;
+    ev.peer = kPeer;
+    ev.icmp = the_icmp();
+    return ev;
+}
+
+// Whether two lists of events are the same as P reads them: kind, peer,
+// channel, data and ICMP, in order.
+bool same_events(const std::vector<TurnClientEvent>& a, const std::vector<TurnClientEvent>& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (a[i].kind != b[i].kind || a[i].peer != b[i].peer || a[i].channel != b[i].channel ||
+            a[i].data != b[i].data || a[i].icmp != b[i].icmp)
+            return false;
+    }
+    return true;
 }
 
 // The request an event names. Its number is the event's, an int that is none
@@ -1311,6 +1385,34 @@ void check(Run& r, const Event& e, const Outcome& out, const Before& before) {
             ++looked.channel_refused;
         }
     }
+    // P: a Data indication is said as what it carries. In the state O just
+    // read, where `permission` was taken: with one standing, an indication
+    // with an ICMP attribute is said as an ICMP from the peer, with the type,
+    // code and Error Data it carried, and one with the data beside it just the
+    // same, the data not delivered; with neither attribute nothing is, and
+    // with no permission standing none of the three is anything.
+    r.h.deliver(icmp_indication());
+    r.h.deliver(both_indication());
+    r.h.deliver(neither_indication());
+    const auto carried = collect(r);
+    std::vector<TurnClientEvent> wanted;
+    if (permission) {
+        wanted.push_back(peer_icmp());
+        wanted.push_back(peer_icmp());
+    }
+    if (!same_events(carried, wanted)) {
+        fail("P", std::string{"with "} + (permission ? "a permission standing" : why_none(r)) +
+                      ", a Data indication with an ICMP attribute, one with it and the data and "
+                      "one with neither, let in, said " +
+                      said(carried) + ", where " + said(wanted) + " was looked for");
+        return;
+    }
+    if (permission) {
+        ++looked.icmp_delivered;
+        ++looked.both_delivered;
+    } else {
+        ++looked.icmp_refused;
+    }
 }
 
 // The allocation, and the requests of one subset, the Delete last. Both
@@ -1375,8 +1477,8 @@ struct Shape {
     std::string detail;
 };
 
-const char* const kInvariants[] = {"A", "B", "D", "E", "F", "G", "H",
-                                   "I", "J", "K", "L", "M", "N", "O"};
+const char* const kInvariants[] = {"A", "B", "D", "E", "F", "G", "H", "I",
+                                   "J", "K", "L", "M", "N", "O", "P"};
 constexpr std::size_t kKept = 2000;     // shapes kept per invariant
 constexpr std::size_t kPrinted = 6;     // shapes printed per invariant
 constexpr std::size_t kSubsets = 16;    // every subset of the four kinds, 2^4
@@ -1583,7 +1685,10 @@ std::size_t late_at_least(int depth, int group) {
 // 32, 744, 11,292 and 140,548; a binding, delivered, 32, 796, 12,654 and
 // 161,244; a binding with no permission 0, 48, 1,572 and 29,620. Each floor
 // is a tenth under it. A depth that never reaches a situation cannot say the
-// client stands it.
+// client stands it. P counts in these states, and its counts are these: said
+// as an ICMP 64, 1,560, 24,434 and 308,300 with a permission standing, the
+// same with the data beside the ICMP, and 981, 12,985, 149,994 and 1,604,507
+// with none.
 std::size_t inbound_at_least(int depth, int what) {
     static const std::size_t least[6][5] = {
         {0, 57, 1404, 21990, 277470},      // delivered
@@ -1676,7 +1781,9 @@ TEST_SUITE("TurnClient sans-IO: interleavings") {
                   << looked.inbound_refused_expired << ", the allocation said over "
                   << looked.inbound_refused_gone << "; a binding: delivered "
                   << looked.channel_delivered << ", no permission " << looked.channel_refused
-                  << "\n";
+                  << "; an ICMP let in: said " << looked.icmp_delivered << ", both attributes "
+                  << "said as the ICMP " << looked.both_delivered << ", no permission "
+                  << looked.icmp_refused << "\n";
 
         // What the run looked at, each held to a floor of its depth: every
         // answer to every kind of request, each situation the invariants are
@@ -1739,9 +1846,18 @@ TEST_SUITE("TurnClient sans-IO: interleavings") {
             INFO(std::string{"peer data let in, "} << inbound[what].first);
             CHECK(inbound[what].second >= inbound_at_least(max_depth, static_cast<int>(what)));
         }
+        // P counts in the states O does, so each of its counts is held to the
+        // floors of the states it is counted in.
+        CHECK(looked.icmp_delivered >= inbound_at_least(max_depth, 0));
+        CHECK(looked.both_delivered >= inbound_at_least(max_depth, 0));
+        CHECK(looked.icmp_refused >= inbound_at_least(max_depth, 1) +
+                                         inbound_at_least(max_depth, 2) +
+                                         inbound_at_least(max_depth, 3));
         // One allocation per subset, and no data from the peer but what O let in.
         CHECK(looked.said["Allocated"] == kTransports * kSubsets);
         CHECK(looked.said["DataFromPeer"] == looked.inbound_delivered + looked.channel_delivered);
+        // And no ICMP from the peer but what P said.
+        CHECK(looked.said["PeerIcmp"] == looked.icmp_delivered + looked.both_delivered);
         for (const auto* event : {"AllocationClosed", "AllocationRefreshed", "ChannelBound",
                                   "Error", "PermissionError", "PermissionOk"}) {
             INFO(std::string{"said "} << event);

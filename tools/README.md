@@ -192,7 +192,7 @@ said, a term, ABNF -- is in backticks or single quotes.
 answers, ticks and a failed connection on a `TurnClient` with an allocation
 granted 600 seconds and a Refresh, a CreatePermission, a ChannelBind and a
 Delete in flight together, on a datagram transport and on a reliable one,
-held against fourteen invariants (one end per run, and it is the Delete's
+held against fifteen invariants (one end per run, and it is the Delete's
 own, what says the allocation is over, a connection's or the deadline's; each
 request answered for itself, by peer, by channel and by the kind of event;
 what a tick says is of what happened in it, each request that gave up named
@@ -200,9 +200,11 @@ once; nothing installed on an allocation the server has said is
 over; no wedge; a connection that fails ends everything in flight; a
 resource's refresh by timer is sent or is said; peer data delivered under a
 live permission and then only, a Data indication and a ChannelData let in
-after each event and after the end; and the rest, listed at the top of the
-test). It takes about twenty seconds in a Debug build and about
-seventy-five seconds under the sanitizers. It is an opt-in suite,
+after each event and after the end; a Data indication said as what it carries,
+three of them let in after each event -- an ICMP attribute as an ICMP from the
+peer, and neither attribute as nothing; and the rest, listed at the top of the
+test). It takes about twenty-two seconds in a Debug build and about
+eighty-three seconds under the sanitizers. It is an opt-in suite,
 `byoio_turn_client_interleave_tests` (`BYOIO_BUILD_INTERLEAVE_TESTS=ON`), which
 CI leaves off: three events deep in a Debug build, four where `NDEBUG` is
 defined (`BYOIO_INTERLEAVE_DEPTH` names another depth at compile time, from 1
@@ -217,7 +219,7 @@ its depth, so a build that explored too little fails on its own.
 
 | Command | Role |
 |---|---|
-| `control [--cxx CXX] [-j N]` | Builds the test optimized, so at its fourth depth (sixteen seconds on the tree, less on a change: a run is cut at its first violation), against the tree -- it must pass there first -- and against twenty-two copies of the client's four headers, each with one change in one of them: one per invariant at the least, the kind of a request's failure twice (the rule itself, and a 300 that names no request), a refresh by timer not sent, not said and not retried, an allocation ended by a permission's success and one its deadline never ends, a challenge naming a large realm re-issued under the old one, a request that does not fit under it re-issued all the same, peer data delivered with no permission standing, a ChannelData delivered once its permission is gone and its binding still stands, and peer data delivered on an allocation the server has said is over. Against each, the test must fail by the check that holds the invariants, and its report must name the invariant the change breaks. Which copy the compiler opened is read from the dependency file: a test built on the real headers is no evidence. Exit 0: every change detected. Exit 1: one was not told from the real tree. Exit 2: the run proved nothing -- a change whose text is no longer in its header exactly once (the header moved: the control needs rewriting, and this is not a pass), a build the compiler never ran or refused, a copy it did not open, or a test that does not pass on the tree itself. |
+| `control [--cxx CXX] [-j N]` | Builds the test optimized, so at its fourth depth (seventeen seconds on the tree, less on a change: a run is cut at its first violation), against the tree -- it must pass there first -- and against twenty-six copies of the client's four headers, each with one change in one of them: one per invariant at the least, the kind of a request's failure twice (the rule itself, and a 300 that names no request), a refresh by timer not sent, not said and not retried, an allocation ended by a permission's success and one its deadline never ends, a challenge naming a large realm re-issued under the old one, a request that does not fit under it re-issued all the same, peer data delivered with no permission standing, a ChannelData delivered once its permission is gone and its binding still stands, peer data delivered on an allocation the server has said is over, an ICMP said as data from the peer, an indication with neither attribute said as data, an ICMP said with no permission standing, and the data beside an ICMP delivered with it. Against each, the test must fail by the check that holds the invariants, and its report must name the invariant the change breaks. Which copy the compiler opened is read from the dependency file: a test built on the real headers is no evidence. Exit 0: every change detected. Exit 1: one was not told from the real tree. Exit 2: the run proved nothing -- a change whose text is no longer in its header exactly once (the header moved: the control needs rewriting, and this is not a pass), a build the compiler never ran or refused, a copy it did not open, or a test that does not pass on the tree itself. |
 | `selftest` | Builds the tree and the first change once, at the test's first depth, then gives the control outcomes it must refuse, each over what they really said: a test that passes on the change; one that fails by a floor while its report names the invariant; one that crashes, or does not end; a dependency file that names the tree's header and not the copy; a build the compiler never ran, or refused, the change's and the tree's own; a tree whose own test fails; a change looked for under another invariant. And outcomes written whole: a gate that explored nothing (a copy of the test with its subsets cut to none), a change whose text is in no header, a compiler that is not there, a dependency file's three verdicts. A refused run must stop at its diagnosis -- its message is the last line said -- since one refused further on, by another check, has the exit status without the reason. And one it must accept: the tree and the change as they are. 16 cases. |
 
 ```sh

@@ -1,10 +1,12 @@
 // What the TURN client lets in from the server: a Data indication and a
-// ChannelData (RFC 8656 §11.4, §12.6). Each is delivered as data from the
-// peer exactly while the client believes there is an active permission for
-// that peer -- installed by a CreatePermission's or a ChannelBind's success,
-// its lifetime not past, on an allocation the server has not said is over --
-// and a ChannelData also while its binding stands. The cases are the states a
-// client can be in, each with the messages let into it.
+// ChannelData (RFC 8656 §11.4, §11.6, §12.6). Each is delivered exactly while
+// the client believes there is an active permission for that peer -- installed
+// by a CreatePermission's or a ChannelBind's success, its lifetime not past,
+// on an allocation the server has not said is over -- and a ChannelData also
+// while its binding stands. A Data indication is said as what it carries: one
+// with an ICMP attribute as an ICMP from the peer, one with neither a DATA nor
+// an ICMP attribute as nothing. The cases are the states a client can be in,
+// each with the messages let into it.
 
 #include <chrono>
 #include <cstddef>
@@ -50,6 +52,37 @@ Bytes indication(TransportAddress peer, Bytes data) {
     m.txn_id = random_txn_id(test_id_crypto);
     m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{peer}}});
     m.attrs.push_back({kAttrData, TurnAttrValue{Data{std::move(data)}}});
+    return unwrap(byoio::turn::encode(m));
+}
+
+// An ICMP error as a server relays one (RFC 8656 §11.5, §18.13): destination
+// unreachable, fragmentation needed and DF set, with the next-hop link's MTU,
+// 1500, in the attribute's Error Data.
+const Icmp kIcmp{3, 4, from_hex("000005dc")};
+
+// A Data indication carrying what the case names: XOR-PEER-ADDRESS always,
+// then a DATA attribute and an ICMP attribute as given, in that order. Null
+// is an attribute left out.
+Bytes about(TransportAddress peer, const Bytes* data, const Icmp* icmp) {
+    TurnMessage m;
+    m.method = kMethodData;
+    m.cls = MsgClass::Indication;
+    m.txn_id = random_txn_id(test_id_crypto);
+    m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{peer}}});
+    if (data) m.attrs.push_back({kAttrData, TurnAttrValue{Data{*data}}});
+    if (icmp) m.attrs.push_back({kAttrIcmp, TurnAttrValue{*icmp}});
+    return unwrap(byoio::turn::encode(m));
+}
+
+// The same with the ICMP attribute ahead of the DATA one.
+Bytes about_icmp_first(TransportAddress peer, const Bytes& data, const Icmp& icmp) {
+    TurnMessage m;
+    m.method = kMethodData;
+    m.cls = MsgClass::Indication;
+    m.txn_id = random_txn_id(test_id_crypto);
+    m.attrs.push_back({kAttrXorPeerAddress, TurnAttrValue{XorPeerAddress{peer}}});
+    m.attrs.push_back({kAttrIcmp, TurnAttrValue{icmp}});
+    m.attrs.push_back({kAttrData, TurnAttrValue{Data{data}}});
     return unwrap(byoio::turn::encode(m));
 }
 
@@ -107,6 +140,32 @@ bool is_data_from(const TurnClientEvent& ev, TransportAddress peer, std::uint16_
            ev.channel == channel && ev.data == data;
 }
 
+// Whether what letting one message in made the client say is exactly an ICMP
+// from `peer`: its type, code and data as the indication carried them, and
+// nothing of any other kind of event.
+bool is_one_icmp_from(const std::vector<TurnClientEvent>& said, TransportAddress peer,
+                      const Icmp& icmp) {
+    return said.size() == 1 && said[0].kind == TurnClientEvent::Kind::PeerIcmp &&
+           said[0].peer == peer && said[0].icmp == icmp && said[0].channel == 0 &&
+           said[0].data.empty() && said[0].error.code == 0;
+}
+
+// Every shape of a Data indication for the peer, each let in alone: none may
+// make the client say anything. Built here, not at static initialization: the
+// builder holds a REQUIRE.
+void nothing_is_let_in(Harness& h, const char* where) {
+    const std::pair<const char*, Bytes> shapes[] = {
+        {"a DATA attribute", indication(kPeer, kPayload)},
+        {"an ICMP attribute", about(kPeer, nullptr, &kIcmp)},
+        {"a DATA and an ICMP attribute", about(kPeer, &kPayload, &kIcmp)},
+        {"neither", about(kPeer, nullptr, nullptr)},
+    };
+    for (const auto& [shape, bytes] : shapes) {
+        INFO((std::string{where} + ": a Data indication with " + shape));
+        CHECK(let_in(h, bytes).empty());
+    }
+}
+
 }  // namespace
 
 TEST_SUITE("TurnClient sans-IO: what is let in from the server") {
@@ -132,6 +191,61 @@ TEST_SUITE("TurnClient sans-IO: what is let in from the server") {
         const auto data = let_in(h, indication(kPeer, Bytes{}));
         REQUIRE(data.size() == 1);
         CHECK(is_data_from(data[0], kPeer, 0, Bytes{}));
+    }
+
+    TEST_CASE("a Data indication with an ICMP attribute is said as an ICMP from the peer") {
+        // RFC 8656 §11.4, §11.6: the error is signalled to the application,
+        // with the peer it was received from, by its type and code.
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h = with_channel();
+        REQUIRE(h.tc.allocated());
+
+        const auto said = let_in(h, about(kPeer, nullptr, &kIcmp));
+        REQUIRE(said.size() == 1);
+        CHECK(said[0].kind == TurnClientEvent::Kind::PeerIcmp);
+        CHECK(said[0].peer == kPeer);
+        CHECK(said[0].icmp.type == 3);
+        CHECK(said[0].icmp.code == 4);
+        CHECK(said[0].icmp.data == from_hex("000005dc"));
+        // And as nothing else: no data, no channel, no error.
+        CHECK(said[0].data.empty());
+        CHECK(said[0].channel == 0);
+        CHECK(said[0].error.code == 0);
+        CHECK(is_one_icmp_from(said, kPeer, kIcmp));
+    }
+
+    TEST_CASE(
+        "a Data indication with a DATA and an ICMP attribute: the ICMP is said and the data "
+        "is not") {
+        // RFC 8656 §11.4: an indication with an ICMP attribute is processed as
+        // §11.6 has it, whatever else it carries; the order of the attributes
+        // is the server's.
+        TurnClientTestAccess::set_now(TimePoint{});
+        for (const bool icmp_first : {false, true}) {
+            CAPTURE(icmp_first);
+            Harness h = with_permission();
+            const Bytes bytes = icmp_first ? about_icmp_first(kPeer, kPayload, kIcmp)
+                                           : about(kPeer, &kPayload, &kIcmp);
+            CHECK(is_one_icmp_from(let_in(h, bytes), kPeer, kIcmp));
+        }
+    }
+
+    TEST_CASE("a Data indication with neither a DATA nor an ICMP attribute is discarded") {
+        // RFC 8656 §11.4. A zero-length DATA is something carried (see above);
+        // no DATA attribute at all is not.
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h = with_channel();
+        REQUIRE(h.tc.allocated());
+
+        CHECK(let_in(h, about(kPeer, nullptr, nullptr)).empty());
+        // The peer named by port 0, as a server names one it has no port for.
+        auto portless = kPeer;
+        portless.port = 0;
+        CHECK(let_in(h, about(portless, nullptr, nullptr)).empty());
+        // And the client is where it was: the next indication is data.
+        const auto data = let_in(h, indication(kPeer, kPayload));
+        REQUIRE(data.size() == 1);
+        CHECK(is_data_from(data[0], kPeer, 0, kPayload));
     }
 
     TEST_CASE("a Data indication for a peer with no permission is discarded") {
@@ -165,6 +279,67 @@ TEST_SUITE("TurnClient sans-IO: what is let in from the server") {
         CHECK(is_data_from(data[0], other_port, 0, kPayload));
 
         CHECK(let_in(h, indication(kOther, kPayload)).empty());
+    }
+
+    TEST_CASE("an ICMP from the peer is said under a permission, and then only") {
+        // RFC 8656 §11.6 asks of an indication with an ICMP attribute what
+        // §11.4 asks of one with data: a permission the client believes active.
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness none;
+        allocate_ok(none, 3600);
+        REQUIRE(none.tc.allocated());
+        CHECK(let_in(none, about(kPeer, nullptr, &kIcmp)).empty());
+
+        Harness in_flight;
+        allocate_ok(in_flight, 3600);
+        in_flight.send(make_cmd(TurnClientCmd::Kind::CreatePermission, kPeer));
+        (void)in_flight.drain_one();
+        CHECK(let_in(in_flight, about(kPeer, nullptr, &kIcmp)).empty());
+
+        Harness other = with_permission();
+        CHECK(let_in(other, about(kOther, nullptr, &kIcmp)).empty());
+    }
+
+    TEST_CASE("an ICMP for a peer named with port 0 is said under the address's permission") {
+        // RFC 8656 §11.5: a server names the peer of an ICMP by the address
+        // of the packet it is about, and by its port where the server knows
+        // it, by zero where it does not. A permission is the address's.
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h = with_permission();
+        auto portless = kPeer;
+        portless.port = 0;
+        CHECK(is_one_icmp_from(let_in(h, about(portless, nullptr, &kIcmp)), portless, kIcmp));
+
+        auto other_port = kPeer;
+        other_port.port = 5000;
+        CHECK(is_one_icmp_from(let_in(h, about(other_port, nullptr, &kIcmp)), other_port, kIcmp));
+    }
+
+    TEST_CASE(
+        "an ICMP for a peer whose permission has expired is discarded, before any timer drive") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h = with_permission();  // installed at 0 s, to 300 s
+
+        // 299 s on: still said.
+        const auto at_299 = TimePoint{} + std::chrono::seconds(299);
+        TurnClientTestAccess::set_now(at_299);
+        h.tc.set_now(at_299);
+        CHECK(is_one_icmp_from(let_in(h, about(kPeer, nullptr, &kIcmp)), kPeer, kIcmp));
+
+        // 301 s on, and no drive has said the permission expired yet.
+        const auto at_301 = TimePoint{} + std::chrono::seconds(301);
+        TurnClientTestAccess::set_now(at_301);
+        h.tc.set_now(at_301);
+        CHECK(let_in(h, about(kPeer, nullptr, &kIcmp)).empty());
+
+        // The drive says it, and the same message is nothing after it too.
+        REQUIRE(h.tc.handle_timeout(at_301));
+        std::size_t expired = 0;
+        while (auto ev = h.poll_event()) {
+            if (ev->kind == TurnClientEvent::Kind::PermissionExpired) ++expired;
+        }
+        REQUIRE(expired == 1);
+        CHECK(let_in(h, about(kPeer, nullptr, &kIcmp)).empty());
     }
 
     TEST_CASE(
@@ -217,18 +392,21 @@ TEST_SUITE("TurnClient sans-IO: what is let in from the server") {
         REQUIRE(h.tc.allocated());
         CHECK(let_in(h, channel_data(kPayload)).empty());
         CHECK(let_in(h, indication(kPeer, kPayload)).empty());
+        CHECK(let_in(h, about(kPeer, nullptr, &kIcmp)).empty());
     }
 
     TEST_CASE("on a client that is not allocated, a Data indication is discarded") {
         TurnClientTestAccess::set_now(TimePoint{});
         Harness idle;
         CHECK(let_in(idle, indication(kPeer, kPayload)).empty());
+        nothing_is_let_in(idle, "Idle");
 
         Harness allocating;
         allocating.send(make_cmd(TurnClientCmd::Kind::Allocate));
         (void)allocating.drain_one();
         REQUIRE(!allocating.tc.allocated());
         CHECK(let_in(allocating, indication(kPeer, kPayload)).empty());
+        nothing_is_let_in(allocating, "Allocating");
     }
 
     TEST_CASE("while a Delete is in flight, data for a permitted peer is still delivered") {
@@ -246,6 +424,8 @@ TEST_SUITE("TurnClient sans-IO: what is let in from the server") {
         const auto bound = let_in(h, channel_data(kPayload));
         REQUIRE(bound.size() == 1);
         CHECK(is_data_from(bound[0], kPeer, kChannel, kPayload));
+        // And an ICMP from the peer with it.
+        CHECK(is_one_icmp_from(let_in(h, about(kPeer, nullptr, &kIcmp)), kPeer, kIcmp));
     }
 
     TEST_CASE(
@@ -273,6 +453,7 @@ TEST_SUITE("TurnClient sans-IO: what is let in from the server") {
 
         CHECK(let_in(h, indication(kPeer, kPayload)).empty());
         CHECK(let_in(h, channel_data(kPayload)).empty());
+        nothing_is_let_in(h, "the allocation said over, its Delete in flight");
     }
 
     TEST_CASE("after the allocation has closed, nothing is let in") {
@@ -339,6 +520,7 @@ TEST_SUITE("TurnClient sans-IO: what is let in from the server") {
             CHECK(let_in(h, indication(kPeer, kPayload)).empty());
             CHECK(let_in(h, channel_data(kPayload)).empty());
             CHECK(h.tc.closed());
+            nothing_is_let_in(h, how);
         }
     }
 }
