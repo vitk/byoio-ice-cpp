@@ -32,7 +32,17 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **Tests.** The interleaving test of the TURN client takes a depth of 1 to 4
+  and no other: a build naming another, in `BYOIO_INTERLEAVE_DEPTH`, does not
+  compile. Its floors have a column per depth; a fifth read the next group's,
+  and 0 made every floor 0, a test that found nothing because it explored
+  nothing. The default depths, 3 in a Debug build and 4 with `NDEBUG`, are as
+  they were. The control's selftest (`tools/turn_interleave_control.py`) had
+  its case for a test that explored nothing built at depth 0; that build is
+  no more, so the case builds a copy of the test with its subsets cut to none,
+  and the control refuses it as it did.
 
 ## [0.25.2] — 2026-12-29
 

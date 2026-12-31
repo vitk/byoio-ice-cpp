@@ -39,8 +39,8 @@ the invariant, one that crashes or does not end, a dependency file that
 names the tree's header and not the copy, a build the compiler never ran or
 refused (the change's, the tree's own), a tree whose own test fails -- and
 others it writes whole: a change looked for under another invariant, a gate
-built too shallow to prove anything (depth 0), a change whose text is not
-in its header, a compiler that is not there. A refused run must stop at its
+that explored nothing (a copy of the test with its subsets cut to none), a
+change whose text is not in its header, a compiler that is not there. A refused run must stop at its
 diagnosis: the selftest looks at what is said last, since a run refused
 further on, by another check, has the exit status without the reason. And
 one outcome it must accept: the tree and the first change as they are.
@@ -501,8 +501,20 @@ def selftest(cxx=DEFAULT_CXX, out=sys.stdout):
             status = control(kw.pop("cxx", None) or cxx, out=buf, **kw)
             verdict(title, want_status, status, buf.getvalue(), must, must_not, stops)
 
-        written("a gate built too shallow to prove anything (depth 0) is no baseline", 2, changes=[kind], build_test=once,
-                gate_flags=["-DBYOIO_INTERLEAVE_DEPTH=0"], must=["did not pass on the tree itself"],
+        # A gate that explored nothing fails its own floors, on the tree
+        # itself: the test's source with its subsets cut to none, built as the
+        # control builds, not from the cache of the tree's own test. (Before
+        # the depth was checked at compile time, a build at depth 0 was this
+        # case.)
+        cut = cache / "explores-nothing.cpp"
+        line = "constexpr std::size_t kSubsets = 16;"
+        source = (REPO / TEST).read_text()
+        if source.count(line) != 1:
+            raise SystemExit(f"turn_interleave_control.py: {TEST} carries '{line}' "
+                             f"{source.count(line)} times, not once")
+        cut.write_text(source.replace(line, "constexpr std::size_t kSubsets = 0;"))
+        written("a gate that explored nothing (its subsets cut to none) is no baseline", 2,
+                changes=[kind], source=cut, must=["did not pass on the tree itself"],
                 must_not=["ok    the tree", "control noticed"])
         written("a change whose text is not in its header is stopped before any build", 2,
                 changes=[("nowhere", CLIENT, "this text is in no header\n", "x\n", "E")],

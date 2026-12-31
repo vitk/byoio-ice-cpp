@@ -115,7 +115,7 @@ using namespace byoio::test;
 // took 209 s unoptimized on one machine, the third 19 s and, under the
 // address and undefined-behavior sanitizers, 70 s (measured on 2026-12-29), so
 // a Debug build stops at the third. Optimized, with NDEBUG, the fourth takes
-// 18 s. A build may name another depth.
+// 18 s. A build may name another depth, from 1 to 4.
 #ifndef BYOIO_INTERLEAVE_DEPTH
 #ifdef NDEBUG
 #define BYOIO_INTERLEAVE_DEPTH 4
@@ -123,6 +123,12 @@ using namespace byoio::test;
 #define BYOIO_INTERLEAVE_DEPTH 3
 #endif
 #endif
+// The floors of late_at_least() are a column per depth, five wide, read at the
+// depth itself: a fifth reads the next group's, and 0 makes every floor 0, a
+// test that found nothing because it explored nothing. Both stop here, before
+// anything is built or run.
+static_assert(BYOIO_INTERLEAVE_DEPTH >= 1 && BYOIO_INTERLEAVE_DEPTH <= 4,
+              "BYOIO_INTERLEAVE_DEPTH is 1 to 4");
 
 namespace {
 

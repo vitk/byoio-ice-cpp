@@ -203,7 +203,9 @@ top of the test). It takes about twenty seconds in a Debug build and about
 seventy seconds under the sanitizers. It is an opt-in suite,
 `byoio_turn_client_interleave_tests` (`BYOIO_BUILD_INTERLEAVE_TESTS=ON`), which
 CI leaves off: three events deep in a Debug build, four where `NDEBUG` is
-defined (`BYOIO_INTERLEAVE_DEPTH` names another depth at compile time). A pass
+defined (`BYOIO_INTERLEAVE_DEPTH` names another depth at compile time, from 1
+to 4: its floors have a column per depth, and a build naming another does not
+compile). A pass
 of it says something only if it can tell a broken client from the real one,
 and only if it looked at enough: the runs it explored, every answer it
 delivered and every situation the invariants are about are held to floors of
