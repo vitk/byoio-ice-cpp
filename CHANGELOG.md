@@ -32,6 +32,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.26.0] — 2026-12-31
+
 ### Added
 
 - **`TurnClientEvent::Kind::PeerIcmp`, and `TurnClientEvent::icmp`** (RFC
