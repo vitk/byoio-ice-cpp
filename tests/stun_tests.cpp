@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -16,6 +17,7 @@
 #include "byoio/stun/message.hpp"
 #include "byoio/stun/retx.hpp"
 #include "byoio/stun/validate.hpp"
+#include "byoio/turn/attr.hpp"
 #include "common_support.hpp"
 #include "doctest.h"
 
@@ -1127,4 +1129,109 @@ TEST_CASE("security attribute appends refuse to wrap the 16-bit message length")
     REQUIRE(add_message_integrity(pipeline, to_span(short_term_key("k")), crypto).has_value());
     CHECK(pipeline.size() == 20 + 4 + 65504 + 24);
     CHECK(!add_fingerprint(pipeline, crypto).has_value());
+}
+
+// ---- Unknown comprehension-required attributes (RFC 8489 §6.3) ----
+
+// What a reader may call an unknown comprehension-required attribute is decided
+// in one place, is_understood_attr(). The TURN numbers and PADDING are written
+// there by number, so each is pinned here to its constant, or to the registry.
+TEST_CASE("is_understood_attr names every attribute the library has a constant for") {
+    // A comprehension-optional attribute never has to be understood.
+    CHECK(is_understood_attr(0xBEEF));
+    CHECK(is_understood_attr(0xFFFF));
+
+    // RFC 8489's and RFC 8445's comprehension-required attributes.
+    for (const auto type : {kAttrMappedAddress, kAttrUsername, kAttrMessageIntegrity,
+                            kAttrErrorCode, kAttrUnknownAttributes, kAttrRealm, kAttrNonce,
+                            kAttrMessageIntegritySha256, kAttrPasswordAlgorithm, kAttrUserhash,
+                            kAttrXorMappedAddress, kAttrPriority, kAttrUseCandidate}) {
+        CAPTURE(type);
+        CHECK(attr_comprehension_required(type));
+        CHECK(is_understood_attr(type));
+    }
+
+    // RFC 8656's, each being the number the table names.
+    for (const auto type : {byoio::turn::kAttrChannelNumber, byoio::turn::kAttrLifetime,
+                            byoio::turn::kAttrXorPeerAddress, byoio::turn::kAttrData,
+                            byoio::turn::kAttrXorRelayedAddress,
+                            byoio::turn::kAttrRequestedAddressFamily, byoio::turn::kAttrEvenPort,
+                            byoio::turn::kAttrRequestedTransport, byoio::turn::kAttrDontFragment,
+                            byoio::turn::kAttrReservationToken, byoio::turn::kAttrConnectionId}) {
+        CAPTURE(type);
+        CHECK(attr_comprehension_required(type));
+        CHECK(is_understood_attr(type));
+    }
+
+    // PADDING (RFC 5780 §7.6), which has no constant here: 0x0026.
+    CHECK(is_understood_attr(0x0026));
+
+    // What no layer understands: the last numbers of the comprehension-required
+    // range; ACCESS-TOKEN (0x001B) and RESPONSE-PORT (0x0027), which go in
+    // requests only; and 0x0003, which the registry holds as reserved (it was
+    // CHANGE-REQUEST).
+    for (const auto type : {0x7FFE, 0x7FFF, 0x0003, 0x001B, 0x0027}) {
+        CAPTURE(type);
+        CHECK(attr_comprehension_required(type));
+        CHECK(!is_understood_attr(type));
+    }
+}
+
+// A Binding success carrying the given attributes. XOR-MAPPED-ADDRESS and the
+// two integrity attributes are made as what they are; any other type is raw
+// bytes, `len` of them.
+Bytes message_of(std::initializer_list<std::pair<std::uint16_t, std::size_t>> attrs) {
+    StunMessage m;
+    m.method = kMethodBinding;
+    m.cls = MsgClass::Success;
+    for (const auto& [type, len] : attrs) {
+        if (type == kAttrXorMappedAddress) {
+            m.attrs.push_back(
+                {type, AttrValue{XorMappedAddr{TransportAddress::ipv4({192, 0, 2, 1}, 1)}}});
+        } else if (type == kAttrMessageIntegrity) {
+            m.attrs.push_back({type, AttrValue{MsgIntegrity{}}});
+        } else if (type == kAttrMessageIntegritySha256) {
+            m.attrs.push_back({type, AttrValue{MsgIntegritySha256{Bytes(32, std::byte{0x02})}}});
+        } else {
+            m.attrs.push_back({type, AttrValue{RawAttr{Bytes(len, std::byte{0x01})}}});
+        }
+    }
+    return unwrap(encode(m));
+}
+
+TEST_CASE("unknown_comprehension_required lists what a message carries that no layer understands") {
+    constexpr std::uint16_t kUnknown = 0x7FFE;
+    constexpr std::uint16_t kUnknownToo = 0x7FFF;
+    const auto listed = [](const Bytes& bytes) {
+        const auto found = unknown_comprehension_required(to_span(bytes));
+        return std::vector<std::uint16_t>{found.begin(), found.end()};
+    };
+
+    // In the order of the message, each as often as it appears, and nothing of
+    // the known attribute between them.
+    CHECK(listed(message_of(
+              {{kUnknown, 4}, {kAttrXorMappedAddress, 8}, {kUnknownToo, 4}, {kUnknown, 8}})) ==
+          std::vector<std::uint16_t>{kUnknown, kUnknownToo, kUnknown});
+
+    // Nothing of an unknown comprehension-optional attribute, of PADDING or of a
+    // TURN attribute: a Binding response may carry the two, and a client has
+    // no reason to refuse it for them.
+    CHECK(listed(message_of({{0xBEEF, 4}, {0x0026, 40}, {byoio::turn::kAttrLifetime, 4}})).empty());
+
+    // RFC 8489 §9 has an agent ignore what follows MESSAGE-INTEGRITY, and what
+    // follows MESSAGE-INTEGRITY-SHA256; the walk is the decoders', so neither is
+    // reported. Before either, it is.
+    CHECK(listed(message_of({{kAttrMessageIntegrity, 20}, {kUnknown, 4}})).empty());
+    CHECK(listed(message_of({{kAttrMessageIntegritySha256, 32}, {kUnknown, 4}})).empty());
+    CHECK(listed(message_of({{kUnknown, 4}, {kAttrMessageIntegrity, 20}, {kUnknownToo, 4}})) ==
+          std::vector<std::uint16_t>{kUnknown});
+
+    // A message that is none, or whose body lies about what follows: what the
+    // walk found before the fault, and nothing for the first.
+    CHECK(unknown_comprehension_required(Bytes{4, std::byte{0x00}}).empty());
+    auto cut = message_of({{kUnknown, 4}, {kUnknownToo, 8}});
+    cut.resize(32);  // the second attribute keeps its header and two bytes of a value
+    cut[2] = std::byte{0x00};
+    cut[3] = std::byte{0x0C};  // the header now says twelve bytes of body
+    CHECK(listed(cut) == std::vector<std::uint16_t>{kUnknown});
 }

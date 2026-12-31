@@ -103,6 +103,48 @@ inline bool is_known_stun_attr(std::uint16_t type) noexcept {
     }
 }
 
+// Whether a reader of a message has grounds to call `type` unknown, as RFC
+// 8489 §6.3 does. Only a comprehension-required attribute has to be understood,
+// so this is true for every comprehension-optional one; of a required one it
+// says that the library understands it in some layer, and no client reading a
+// message then refuses the message for it.
+//
+// What is understood is is_known_stun_attr()'s table, the comprehension-required
+// attributes of RFC 8656 (§18.1-§18.10), CONNECTION-ID (RFC 6062 §6.2.1) and
+// PADDING of RFC 5780 §7.6, which a Binding response may carry and whose value
+// does not matter. These are written by number, the TURN ones as well, because
+// byoio/turn/attr.hpp, which names them, includes this header; tests/stun_tests.cpp
+// pins each to its constant where there is one. Of the registry's other assigned
+// comprehension-required attributes, RESPONSE-PORT (RFC 5780 §7.5) and
+// ACCESS-TOKEN (RFC 7635 §6.2) go in requests only, and every other number of
+// that range is reserved or unassigned: so none is in a response a client reads.
+//
+// The two servers keep their own, narrower lists for the 420 they answer a
+// request with (is_known_stun_attr() above, and TurnServerAgent's own): what
+// this adds does not change that answer. A type either of them takes as known
+// is understood here.
+inline bool is_understood_attr(std::uint16_t type) noexcept {
+    if (!attr_comprehension_required(type)) return true;
+    if (is_known_stun_attr(type)) return true;
+    switch (type) {
+        case 0x000C:  // CHANNEL-NUMBER
+        case 0x000D:  // LIFETIME
+        case 0x0012:  // XOR-PEER-ADDRESS
+        case 0x0013:  // DATA
+        case 0x0016:  // XOR-RELAYED-ADDRESS
+        case 0x0017:  // REQUESTED-ADDRESS-FAMILY
+        case 0x0018:  // EVEN-PORT
+        case 0x0019:  // REQUESTED-TRANSPORT
+        case 0x001A:  // DONT-FRAGMENT
+        case 0x0022:  // RESERVATION-TOKEN
+        case 0x0026:  // PADDING (RFC 5780 §7.6)
+        case 0x002A:  // CONNECTION-ID (RFC 6062 §6.2.1)
+            return true;
+        default:
+            return false;
+    }
+}
+
 // ---- Typed attribute payloads ----
 struct MappedAddr {
     TransportAddress addr;

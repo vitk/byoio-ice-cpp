@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,35 @@ std::vector<TurnClientEvent> queued_events(Harness& h) {
     while (const auto ev = h.poll_event()) out.push_back(*ev);
     return out;
 }
+
+// An unknown comprehension-required attribute: 0x7FFE is in the range every
+// reader has to understand, and nothing defines it.
+constexpr std::uint16_t kUnknownRequired = 0x7FFE;
+
+// The message again, with that attribute added.
+Bytes with_unknown_required(Bytes bytes) {
+    auto msg = unwrap(byoio::turn::decode(to_span(bytes)));
+    msg.attrs.push_back(
+        {kUnknownRequired, TurnAttrValue{byoio::stun::RawAttr{Bytes{std::byte{0x01}}}}});
+    return unwrap(byoio::turn::encode(msg));
+}
+
+// The 401 dance for an Allocate: the challenge answered, and the signed
+// request's transaction id.
+TxnId challenged(Harness& h) {
+    h.send(make_cmd(TurnClientCmd::Kind::Allocate));
+    const auto first = turn_txn_of(to_span(h.drain_one().bytes));
+    h.deliver(
+        make_error(first, kMethodAllocate, 401, "Unauthenticated", "example.org", "nonce123"));
+    CHECK(!h.poll_event().has_value());
+    return turn_txn_of(to_span(h.drain_one().bytes));
+}
+
+const TransportAddress kRelayed = TransportAddress::ipv4({198, 51, 100, 50}, 50000);
+const TransportAddress kSrflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+// Other addresses, to tell the allocation the second answer grants from the first.
+const TransportAddress kOtherRelayed = TransportAddress::ipv4({198, 51, 100, 51}, 50001);
+const TransportAddress kOtherSrflx = TransportAddress::ipv4({192, 0, 2, 2}, 32854);
 
 }  // namespace
 
@@ -527,6 +557,107 @@ TEST_SUITE("TurnClient sans-IO: Allocate flow") {
         const auto ev = h.poll_event();
         REQUIRE(ev.has_value());
         CHECK(ev->kind == TurnClientEvent::Kind::Allocated);
+    }
+
+    // RFC 8489 §6.3.3 has a success response with an unknown comprehension-required
+    // attribute discarded, "and the transaction is considered to have failed";
+    // §6.3.4 an error response with one. Both used to be taken as what they
+    // said: an Allocate as allocated.
+    TEST_CASE(
+        "An Allocate success carrying an unknown comprehension-required attribute is discarded") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const auto txn = challenged(h);
+        h.deliver(sign(with_unknown_required(make_alloc_success(txn, kRelayed, kSrflx, 600))));
+        CHECK(!h.poll_event().has_value());
+        CHECK(!h.tc.allocated());
+
+        // Nothing usable came, so at RTO the request is sent again.
+        h.advance(std::chrono::milliseconds(500));
+        CHECK(h.tc.poll_write().has_value());
+
+        h.deliver(sign(make_alloc_success(txn, kOtherRelayed, kOtherSrflx, 300)));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::Allocated);
+        CHECK(ev->relayed == kOtherRelayed);
+        CHECK(ev->lifetime == 300);
+        CHECK(h.tc.allocated());
+    }
+
+    TEST_CASE("A 400 answering the signed Allocate and carrying one is discarded the same way") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const auto txn = challenged(h);
+        h.deliver(
+            sign(with_unknown_required(make_error(txn, kMethodAllocate, 400, "Bad Request"))));
+        CHECK(!h.poll_event().has_value());
+        CHECK(!h.tc.allocated());
+
+        h.advance(std::chrono::milliseconds(500));
+        CHECK(h.tc.poll_write().has_value());
+
+        h.deliver(sign(make_alloc_success(txn, kRelayed, kSrflx, 600)));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::Allocated);
+    }
+
+    // With nothing better, the Allocate fails where one with no usable response
+    // fails: at give-up, by a plain timeout. Not by the integrity violation of
+    // RFC 8489 §9.2.5, which is for a response that failed its check.
+    TEST_CASE("With every response carrying one, the Allocate fails at give-up by a timeout") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        RetxPolicy rp{};
+        rp.max_total_time = std::chrono::seconds(10);
+        Harness h{rp};
+        const auto txn = challenged(h);
+        const auto bad =
+            sign(with_unknown_required(make_alloc_success(txn, kRelayed, kSrflx, 600)));
+
+        h.deliver(bad);
+        std::optional<TurnClientEvent> ev;
+        int answered = 0;
+        // Each retransmission (at 0.5, 1.5, 3.5 and 7.5 s) is answered the same way.
+        for (int i = 0; i < 20 && !ev; ++i) {
+            h.advance(std::chrono::milliseconds(500));
+            ev = h.poll_event();
+            if (ev) break;
+            if (h.tc.poll_write().has_value()) {
+                h.deliver(bad);
+                ++answered;
+            }
+        }
+        CHECK(answered == 4);
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == TurnClientEvent::Kind::Error);
+        CHECK(ev->error.category == ErrorCategory::Transaction);
+        CHECK(ev->error.message == std::optional<std::string>{"request timeout"});
+        CHECK(!h.tc.allocated());
+        CHECK(!h.poll_event().has_value());
+    }
+
+    // On a reliable transport a response that fails its integrity check ends
+    // the transaction at once; one carrying an unknown comprehension-required
+    // attribute does not: it concludes nothing, and the Allocate fails when
+    // the transport's timeout runs out, as an unanswered one does.
+    TEST_CASE(
+        "On a reliable transport, a success carrying one concludes nothing and the Allocate times "
+        "out") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h{ReliableTransport{}};
+        const auto txn = challenged(h);
+        h.deliver(sign(with_unknown_required(make_alloc_success(txn, kRelayed, kSrflx, 600))));
+        CHECK(!h.poll_event().has_value());
+        CHECK(!h.tc.allocated());
+
+        h.advance(std::chrono::seconds(40));
+        const auto events = queued_events(h);
+        REQUIRE(events.size() == 1);
+        CHECK(events[0].kind == TurnClientEvent::Kind::Error);
+        CHECK(events[0].error.category == ErrorCategory::Transaction);
+        CHECK(events[0].error.message == std::optional<std::string>{"request timeout"});
+        CHECK(!h.tc.allocated());
     }
 
     // Regression: a terminal Allocate error used to leave state_ ==

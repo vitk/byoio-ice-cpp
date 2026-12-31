@@ -520,3 +520,86 @@ TEST_CASE("per-instance clocks isolate transactions from each other's time") {
     REQUIRE(done.has_value());
     CHECK(done->kind == CheckEvent::Kind::Timeout);
 }
+
+namespace {
+
+// An unknown comprehension-required attribute: 0x7FFE is in the range every
+// reader has to understand, and nothing defines it.
+constexpr std::uint16_t kUnknownRequired = 0x7FFE;
+
+// A check response of the class given, signed with the peer's password and
+// with a FINGERPRINT, carrying `type` as a raw attribute where none is
+// expected: after XOR-MAPPED-ADDRESS and before MESSAGE-INTEGRITY.
+Bytes check_response(TxnId txn, MsgClass cls, std::optional<std::uint16_t> type) {
+    OpenSSLCrypto crypto;
+    StunMessage m;
+    m.method = kMethodBinding;
+    m.cls = cls;
+    m.txn_id = txn;
+    m.attrs.push_back(Attr{kAttrXorMappedAddress, XorMappedAddr{remote}});
+    if (cls == MsgClass::Error)
+        m.attrs.push_back(Attr{kAttrErrorCode, ErrorCode{487, "Role Conflict"}});
+    if (type) m.attrs.push_back(Attr{*type, RawAttr{Bytes{std::byte{0x01}}}});
+    Bytes bytes = unwrap(byoio::stun::encode(m));
+    REQUIRE(byoio::stun::add_message_integrity(bytes, to_span(short_term_key("bobpwd")), crypto));
+    REQUIRE(byoio::stun::add_fingerprint(bytes, crypto));
+    return bytes;
+}
+
+}  // namespace
+
+// RFC 8489 §6.3.3 and §6.3.4, for the response to a connectivity check: one
+// carrying an unknown comprehension-required attribute is discarded, and the
+// transaction is considered to have failed. Both used to be taken as what
+// they said -- the error as a role conflict, whatever its ERROR-CODE said.
+TEST_SUITE("CheckClientTransaction: a response with an unknown comprehension-required attribute") {
+    TEST_CASE(
+        "A success carrying one is discarded, and the transaction goes on to a good response") {
+        CheckTxnTestAccess::set_now(TimePoint{});
+        Harness h;
+        h.send(make_cmd());
+        const auto txn = stun_txn_of(to_span(h.drain_one().bytes));
+
+        h.deliver(remote, check_response(txn, MsgClass::Success, kUnknownRequired));
+        CHECK(!h.poll_event().has_value());
+        CHECK(!h.tx.done());
+
+        h.advance(std::chrono::milliseconds(500));
+        CHECK(h.tx.poll_write().has_value());
+
+        h.deliver(remote, check_response(txn, MsgClass::Success, std::nullopt));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == CheckEvent::Kind::Success);
+        CHECK(ev->has_mapped);
+        CHECK(ev->mapped == remote);
+        CHECK(h.tx.done());
+    }
+
+    TEST_CASE("An error response carrying one is discarded, not taken as its error code") {
+        CheckTxnTestAccess::set_now(TimePoint{});
+        Harness h;
+        h.send(make_cmd());
+        const auto txn = stun_txn_of(to_span(h.drain_one().bytes));
+
+        h.deliver(remote, check_response(txn, MsgClass::Error, kUnknownRequired));
+        CHECK(!h.poll_event().has_value());
+        CHECK(!h.tx.done());
+
+        h.deliver(remote, check_response(txn, MsgClass::Success, std::nullopt));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == CheckEvent::Kind::Success);
+        CHECK(h.tx.done());
+
+        // The same error without the attribute is the role conflict it says.
+        Harness plain;
+        plain.send(make_cmd());
+        const auto other = stun_txn_of(to_span(plain.drain_one().bytes));
+        plain.deliver(remote, check_response(other, MsgClass::Error, std::nullopt));
+        const auto conflict = plain.poll_event();
+        REQUIRE(conflict.has_value());
+        CHECK(conflict->kind == CheckEvent::Kind::RoleConflict);
+        CHECK(conflict->error_code == 487);
+    }
+}

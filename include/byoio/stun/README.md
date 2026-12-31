@@ -13,7 +13,7 @@ Binding requests carrying a few extra attributes.
 | File | Contents |
 | --- | --- |
 | `message.hpp` | `StunMessage`, `MsgClass`, IANA method constants, the 14-bit message-type encode/decode (RFC 8489 §5 / App. A) |
-| `attr.hpp` | Attribute type constants, typed value structs, the `AttrValue` discriminated union, decode/encode for each attribute's value bytes |
+| `attr.hpp` | Attribute type constants, typed value structs, the `AttrValue` discriminated union, decode/encode for each attribute's value bytes; `is_known_stun_attr()` and `is_understood_attr()`, which say of a comprehension-required attribute that a server, or the library in any layer, understands it (RFC 8489 §6.3) |
 | `codec.hpp` | `decode()`/`encode()` for a whole message, RFC 7983 `classify()` demux, `decode_header()`/`for_each_attr()` (reused by `byoio::turn`) |
 | `auth.hpp` | Short-term key (the password itself) and long-term key derivation (`ha1 = H(user:realm:pass)`, MD5 or SHA-256), plus USERHASH. Strings are hashed as given: nothing here applies OpaqueString (RFC 8265). The password-algorithm negotiation of RFC 8489 §9.2 is written here once: the nonce cookie, the reading of PASSWORD-ALGORITHMS and PASSWORD-ALGORITHM, a server's `authenticate_long_term_request()` and a client's `read_challenge_algorithms()` |
 | `integrity.hpp` | `add_message_integrity[_sha256]()`/`add_fingerprint()` (append + sign) and the matching `verify_*()` functions |
@@ -23,7 +23,7 @@ Binding requests carrying a few extra attributes.
 | `uri.hpp` | `parse_stun_uri()` (RFC 7064) + the sans-IO `StunDiscovery` machine and `DnsResolver` concept |
 | `txn_id.hpp` | `random_txn_id(crypto)`: the one place a fresh 96-bit transaction ID is drawn, from the `CryptoProvider` (RFC 8489 §5) |
 | `nonce.hpp` | `ServerNonces`: source-bound, expiring NONCE values that an issuing server can verify (RFC 8489 §14.10); each starts with the §9.2 nonce cookie and remembers the password algorithms its challenge listed |
-| `validate.hpp` | `check_response()`: the response-validation pipeline the three clients share (class and method, FINGERPRINT, integrity, the unsigned 401/438 exemption), and three rules of RFC 8489 §9.2.5 about a response's shape: an unsigned 400 discarded, the request signed or not; MESSAGE-INTEGRITY-SHA256 only once the request named a password algorithm; and no response whose nonce announces algorithms it does not list |
+| `validate.hpp` | `check_response()`: the response-validation pipeline the three clients share (class and method, FINGERPRINT, integrity, the unsigned 401/438 exemption), and three rules of RFC 8489 §9.2.5 about a response's shape: an unsigned 400 discarded, the request signed or not; MESSAGE-INTEGRITY-SHA256 only once the request named a password algorithm; and no response whose nonce announces algorithms it does not list; and `unknown_comprehension_required()`, the unknown comprehension-required attributes of a raw message, by which `check_response()` discards a response carrying one -- the request is retransmitted and the transaction fails at give-up (RFC 8489 §6.3.3, §6.3.4) |
 
 ## A Binding exchange, precisely
 

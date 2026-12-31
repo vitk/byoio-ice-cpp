@@ -866,3 +866,101 @@ TEST_CASE("438 may retry an opaque nonce value again but remains bounded") {
     CHECK(result->error.category == ErrorCategory::Auth);
     CHECK_FALSE(h.tc.poll_write());
 }
+
+namespace {
+
+// An unknown comprehension-required attribute: 0x7FFE is in the range every
+// reader has to understand, and nothing defines it.
+constexpr std::uint16_t kUnknownRequired = 0x7FFE;
+
+// The message again, with that attribute added.
+Bytes with_unknown_required(Bytes bytes) {
+    auto msg = decode(to_span(bytes));
+    REQUIRE(msg);
+    msg.value().attrs.push_back({kUnknownRequired, AttrValue{RawAttr{Bytes{std::byte{0x01}}}}});
+    return unwrap(encode(msg.value()));
+}
+
+}  // namespace
+
+// RFC 8489 §6.3.3 has a success response with an unknown comprehension-required
+// attribute discarded, "and the transaction is considered to have failed";
+// §6.3.4 an error response with one. Both used to be taken as what they said.
+TEST_SUITE("StunClientTransaction: a response with an unknown comprehension-required attribute") {
+    TEST_CASE(
+        "A success carrying one is discarded, and the transaction goes on to a good response") {
+        TestAccess::set_now(TimePoint{});
+        Harness h{make_cmd()};
+        const auto txn = stun_txn_of(to_span(h.drain_one().bytes));
+        const auto srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+
+        h.deliver(with_unknown_required(make_binding_success(txn, srflx)));
+        CHECK(!h.poll_event().has_value());
+        CHECK(!h.tc.done());
+
+        // Nothing usable came, so at RTO the request is sent again.
+        h.advance(std::chrono::milliseconds(500));
+        CHECK(h.tc.poll_write().has_value());
+
+        h.deliver(make_binding_success(txn, srflx));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == StunClientEvent::Kind::Success);
+        CHECK(ev->srflx == srflx);
+        CHECK(h.tc.done());
+    }
+
+    TEST_CASE("An error response carrying one is discarded the same way") {
+        TestAccess::set_now(TimePoint{});
+        Harness h{make_cmd()};
+        const auto txn = stun_txn_of(to_span(h.drain_one().bytes));
+        const auto srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+
+        h.deliver(with_unknown_required(make_error(txn, 400, "Bad Request")));
+        CHECK(!h.poll_event().has_value());
+        CHECK(!h.tc.done());
+
+        h.advance(std::chrono::milliseconds(500));
+        CHECK(h.tc.poll_write().has_value());
+
+        h.deliver(make_binding_success(txn, srflx));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == StunClientEvent::Kind::Success);
+        CHECK(ev->srflx == srflx);
+    }
+
+    // With nothing better, the transaction fails where one with no usable
+    // response fails: at give-up, by a plain timeout. Not by the integrity
+    // violation of §9.2.5, which is for a response that failed its check.
+    TEST_CASE("With every response carrying one, the transaction fails at give-up by a timeout") {
+        TestAccess::set_now(TimePoint{});
+        RetxPolicy rp{};
+        rp.max_total_time = std::chrono::seconds(10);
+        Harness h{make_cmd(), rp};
+        const auto txn = stun_txn_of(to_span(h.drain_one().bytes));
+        const auto srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+        const auto bad = with_unknown_required(make_binding_success(txn, srflx));
+
+        h.deliver(bad);
+        int answered = 0;
+        // Each retransmission (at 0.5, 1.5, 3.5 and 7.5 s) is answered the same
+        // way, and nothing is said of any of them.
+        for (int i = 0; i < 20 && !h.tc.done(); ++i) {
+            h.advance(std::chrono::milliseconds(500));
+            if (h.tc.done()) break;  // the give-up: its event is looked at below
+            CHECK(!h.poll_event().has_value());
+            if (h.tc.poll_write().has_value()) {
+                h.deliver(bad);
+                ++answered;
+            }
+        }
+        CHECK(answered == 4);
+        REQUIRE(h.tc.done());
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == StunClientEvent::Kind::Timeout);
+        CHECK(ev->error.category == ErrorCategory::Transaction);
+        CHECK(ev->error.message == std::optional<std::string>{"timeout"});
+    }
+}

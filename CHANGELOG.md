@@ -32,7 +32,30 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Added
+
+- **`byoio::stun::is_understood_attr()` and `byoio::stun::unknown_comprehension_required()`** (RFC
+  8489 §6.3): whether an attribute is one every reader must understand and this library does not, and
+  the ones a raw message carries, in order -- what the clients' reading of a response works from.
+
+### Fixed
+
+- **A response carrying an unknown comprehension-required attribute is discarded by the clients**
+  (RFC 8489 §6.3.3, §6.3.4). `StunClientTransaction`, `TurnClient` and
+  `ice::CheckClientTransaction` read a response through one gate, and that gate now discards a success
+  or an error response that carries an attribute every reader must understand and the library does
+  not: the request is retransmitted and the transaction fails at give-up, by a plain timeout, as after
+  any response it cannot use. Before, a success was taken as a success and an error as its error code,
+  so an Allocate answered with such a success was reported allocated. What counts as understood is one
+  table: every attribute the library has a constant for, and RFC 5780's PADDING, which a Binding
+  response may carry; an attribute after MESSAGE-INTEGRITY is ignored (§9), as by the decoders. The
+  servers' 420 is as it was.
+
+### Changed (breaking while 0.x)
+
+- **A behaviour change.** An application that read `Success`, `Allocated` or an error's code from a
+  response carrying an unknown comprehension-required attribute reads nothing from it now, and the
+  request fails at give-up.
 
 ## [0.26.0] — 2026-12-31
 

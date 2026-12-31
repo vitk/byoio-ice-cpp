@@ -25,5 +25,7 @@
   { "number": 5245, "note": "ICE, obsoleted by 8445. Cited for aggressive nomination, which RFC 8445 deprecates (docs/conformance.md), and as the source of section numbers that older text cites under RFC 8445's name" },
   { "number": 6335, "note": "The port-number registry: the Dynamic (Private or Ephemeral) Ports, 49152-65535, that include/byoio/netsim draws ephemeral ports from" },
   { "number": 5234, "note": "ABNF and its core rules (Appendix B.1): ALPHA and DIGIT, which RFC 8839 §5.1 builds its ice-char on (include/byoio/ice/sdp_candidate.hpp)" },
+  { "number": 5780, "note": "NAT behavior discovery: its PADDING (0x0026) and RESPONSE-PORT (0x0027) are comprehension-required attributes of the IANA registry that RFC 8489, RFC 8445 and RFC 8656 do not have; read for where each may appear, before include/byoio/stun/attr.hpp's table of understood attributes made a client discard a response" },
+  { "number": 7635, "note": "Third-party token-based authentication for TURN: its ACCESS-TOKEN (0x001B) is a comprehension-required attribute of the IANA registry that RFC 8489, RFC 8445 and RFC 8656 do not have; read for where it may appear, before include/byoio/stun/attr.hpp's table of understood attributes made a client discard a response" },
   { "draft": "draft-ietf-mmusic-mdns-ice-candidates-03", "note": "mDNS candidates in ICE (an Internet-Draft that expired in June 2022 without becoming an RFC): the name generation of its §3.1.1 and the resolution of its §3.2.1, which include/byoio/ice/mdns.hpp implements and quotes" }
 ]

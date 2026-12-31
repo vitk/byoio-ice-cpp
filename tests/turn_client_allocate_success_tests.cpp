@@ -131,6 +131,25 @@ void check_allocate_failed(Harness& h, const char* missing) {
     CHECK(wake_in(h) == Seconds{240});
 }
 
+// `bytes`, which MESSAGE-INTEGRITY already covers, with one more attribute
+// after it: one the integrity does not cover, and which RFC 8489 §9 has an
+// agent ignore.
+Bytes then_attr_after_integrity(Bytes bytes, std::uint16_t type) {
+    const auto body = byoio::core::load_be16(byoio::core::as_u8(bytes.data()) + 2) + 8;
+    bytes[2] = static_cast<std::byte>(body >> 8);
+    bytes[3] = static_cast<std::byte>(body & 0xFF);
+    const std::byte tlv[]{static_cast<std::byte>(type >> 8),
+                          static_cast<std::byte>(type & 0xFF),
+                          std::byte{0x00},
+                          std::byte{0x04},
+                          std::byte{0x01},
+                          std::byte{0x00},
+                          std::byte{0x00},
+                          std::byte{0x00}};
+    bytes.insert(bytes.end(), std::begin(tlv), std::end(tlv));
+    return bytes;
+}
+
 }  // namespace
 
 TEST_SUITE("TurnClient sans-IO: what a success must carry (RFC 8656 §7.2, §8.3)") {
@@ -390,5 +409,22 @@ TEST_SUITE("TurnClient sans-IO: what a success must carry (RFC 8656 §7.2, §8.3
         const auto ev = one_event(h);
         CHECK(ev.kind == TurnClientEvent::Kind::Allocated);
         CHECK(!ev.other_address_family);
+    }
+
+    // RFC 8489 §6.3.3 has a success carrying an unknown comprehension-required
+    // attribute discarded, but §9 has an agent ignore what follows
+    // MESSAGE-INTEGRITY: one there is not read, and the success stands.
+    TEST_CASE(
+        "An Allocate success with an unknown comprehension-required attribute after "
+        "MESSAGE-INTEGRITY is taken") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const auto txn = challenged(h, make_cmd(TurnClientCmd::Kind::Allocate));
+        h.deliver(then_attr_after_integrity(
+            sign(success(txn, kMethodAllocate, kRelayed, kSrflx, 600)), 0x7FFE));
+        const auto ev = one_event(h);
+        CHECK(ev.kind == TurnClientEvent::Kind::Allocated);
+        CHECK(ev.relayed == kRelayed);
+        CHECK(h.tc.allocated());
     }
 }

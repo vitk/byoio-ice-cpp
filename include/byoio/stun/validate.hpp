@@ -17,11 +17,13 @@
 
 #include <optional>
 #include <string_view>
+#include <vector>
 
 #include "byoio/core/bytes.hpp"
 #include "byoio/core/result.hpp"
 #include "byoio/stun/attr.hpp"
 #include "byoio/stun/auth.hpp"
+#include "byoio/stun/codec.hpp"
 #include "byoio/stun/integrity.hpp"
 #include "byoio/stun/message.hpp"
 
@@ -93,6 +95,26 @@ inline bool nonce_announces_algorithms(ByteSpan msg) {
         std::string_view{reinterpret_cast<const char*>(p + value_off), len});
 }
 }  // namespace detail
+
+// The unknown comprehension-required attributes of a raw message (RFC 8489
+// §6.3: 'Unknown comprehension-required attributes cause processing that
+// depends on the message class'), in the order the message has them, each as
+// often as it appears. What is unknown is is_understood_attr()'s to say. The
+// walk is the decoders' (for_each_attr()), so an attribute they ignore is not
+// reported either: one that follows MESSAGE-INTEGRITY or MESSAGE-INTEGRITY-SHA256,
+// which §9 has an agent ignore. A body that stops mid-attribute gives what
+// preceded the fault; such a message does not decode, and nothing reads it.
+[[nodiscard]] inline std::vector<std::uint16_t> unknown_comprehension_required(ByteSpan raw) {
+    std::vector<std::uint16_t> out;
+    auto h = decode_header(raw);
+    if (!h) return out;
+    (void)for_each_attr(raw.subspan(kStunHeaderLen, h.value().body_len), h.value().txn_id,
+                        [&](std::uint16_t type, ByteSpan, const TxnId&) -> result<void, Error> {
+                            if (!is_understood_attr(type)) out.push_back(type);
+                            return {};
+                        });
+    return out;
+}
 
 // Run the shared pipeline over one raw response datagram. `request_key` is
 // the key the request was signed with (empty when unsigned); it is only
@@ -181,6 +203,25 @@ template <class CP>
         // no key, so a (possibly spoofed) unsigned Allocate/Binding success
         // is discarded. StunClientTransaction enforced this; unifying it here
         // extends the same protection to TurnClient's first Allocate.
+        return ResponseVerdict::Discard;
+    }
+    // RFC 8489 §6.3 has the agent check for unknown attributes once the
+    // authentication checks are done. §6.3.3: "If the success response contains
+    // unknown comprehension-required attributes, the response is discarded and
+    // the transaction is considered to have failed." §6.3.4: "If the error
+    // response contains unknown comprehension-required attributes, or if the
+    // error response does not contain an ERROR-CODE attribute, then the
+    // transaction is simply considered to have failed."
+    //
+    // Discarded, the response concludes nothing. The request is retransmitted
+    // as after any response that cannot be used, and if nothing better comes
+    // the transaction fails where one with no usable response fails, at its
+    // give-up; the timeout reported there is a plain one, the response's
+    // integrity having been fine. (After the integrity check, not before it: a
+    // response that failed that is still reported as the violation it is.)
+    // Until here a success that carried such an attribute was taken as a
+    // success, and an error as its error code.
+    if (!unknown_comprehension_required(raw).empty()) {
         return ResponseVerdict::Discard;
     }
     return ResponseVerdict::Accept;
