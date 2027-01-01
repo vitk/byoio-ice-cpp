@@ -1,8 +1,10 @@
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "byoio/core/transport_address.hpp"
 #include "byoio/crypto/openssl_crypto.hpp"
@@ -1666,4 +1668,239 @@ TEST_CASE("a check with neither role attribute is still answered with success") 
         alice_addr, bob_addr, inbound_check(cfg.remote, cfg.local, true, false, crypto)}));
     const auto response = only_response(agent);
     CHECK(response.cls == MsgClass::Success);
+}
+
+namespace {
+
+// An authenticated connectivity check from the peer, as inbound_check() builds
+// one, under a transaction id never used before, and with one more attribute
+// of `extra`, a raw one of a byte, where `extra` is given: before
+// MESSAGE-INTEGRITY, or after it when `after_integrity`, which leaves it
+// outside the signature. The peer is the Controlled one, or claims Controlling
+// when `conflicting`, which is a role conflict with an agent that is
+// Controlling.
+Bytes check_with(const IceCredentials& sender, const IceCredentials& recipient,
+                 std::optional<std::uint16_t> extra, bool after_integrity, bool conflicting,
+                 const OpenSSLCrypto& crypto) {
+    StunMessage m;
+    m.method = kMethodBinding;
+    m.cls = MsgClass::Request;
+    m.txn_id = random_txn_id(crypto);
+    m.attrs.push_back(Attr{kAttrUsername, TextAttr{recipient.ufrag + ":" + sender.ufrag}});
+    m.attrs.push_back(Attr{kAttrPriority, Priority{100}});
+    if (conflicting) {
+        m.attrs.push_back(Attr{kAttrIceControlling, IceControlling{7}});
+    } else {
+        m.attrs.push_back(Attr{kAttrIceControlled, IceControlled{7}});
+    }
+    if (extra && !after_integrity) {
+        m.attrs.push_back(Attr{*extra, RawAttr{Bytes{std::byte{0x01}}}});
+    }
+    Bytes bytes = unwrap(encode(m));
+    REQUIRE(add_message_integrity(bytes, to_span(short_term_key(recipient.pwd)), crypto));
+    if (extra && after_integrity) {
+        // One more attribute after the integrity: the header's length, and
+        // eight bytes.
+        const auto body = byoio::core::load_be16(byoio::core::as_u8(bytes.data()) + 2) + 8;
+        bytes[2] = static_cast<std::byte>(body >> 8);
+        bytes[3] = static_cast<std::byte>(body & 0xFF);
+        const std::byte tlv[]{static_cast<std::byte>(*extra >> 8),
+                              static_cast<std::byte>(*extra & 0xFF),
+                              std::byte{0x00},
+                              std::byte{0x04},
+                              std::byte{0x01},
+                              std::byte{0x00},
+                              std::byte{0x00},
+                              std::byte{0x00}};
+        bytes.insert(bytes.end(), std::begin(tlv), std::end(tlv));
+    }
+    REQUIRE(add_fingerprint(bytes, crypto));
+    return bytes;
+}
+
+// What an agent answered to one datagram: the bytes, decoded, or nothing.
+std::optional<StunMessage> the_answer(Agent& agent, Bytes& raw) {
+    const auto out = agent.poll_write();
+    if (!out) return std::nullopt;
+    CHECK_FALSE(agent.poll_write().has_value());
+    raw = out->bytes;
+    const auto decoded = byoio::stun::decode(to_span(raw));
+    REQUIRE(decoded.has_value());
+    return decoded.value();
+}
+
+std::vector<std::uint16_t> unknown_attributes_of(const StunMessage& m) {
+    for (const auto& a : m.attrs) {
+        if (a.type == kAttrUnknownAttributes) return std::get<UnknownAttrs>(a.value).types;
+    }
+    return {};
+}
+
+}  // namespace
+
+// An unknown comprehension-required attribute -- 0x7FFE is in the range every
+// reader has to understand, and nothing defines it -- and two the library
+// understands though no layer reads them in a check: an unknown
+// comprehension-optional one, and RFC 5780's PADDING.
+constexpr std::uint16_t kUnknownRequired = 0x7FFE;
+constexpr std::uint16_t kUnknownOptional = 0xBEEF;
+constexpr std::uint16_t kPadding = 0x0026;
+
+// RFC 8489 §6.3.1: a request with an unknown comprehension-required attribute
+// is answered with a 420 that lists it, and nothing else is done with it. The
+// check comes before the usage's own processing (§6.3: once the authentication
+// checks are done), so neither a role conflict nor a candidate to learn is
+// acted on. The agent answered Success, and learned the peer's address from
+// the request; a role conflict in it was answered 487.
+TEST_CASE(
+    "an inbound check with an unknown comprehension-required attribute is answered 420, and "
+    "nothing else") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26268);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26269);
+    const IceCredentials kAlice{"alice", "alice-password"};
+    const IceCredentials kBob{"bob", "bob-password"};
+    // A fresh agent, one check let into it, then `then` on the agent, its one
+    // answer and that answer's bytes.
+    const auto answered = [&](std::optional<std::uint16_t> extra, bool after_integrity,
+                              bool conflicting, auto&& then) {
+        IceAgentConfig cfg;
+        cfg.local = kAlice;
+        cfg.remote = kBob;
+        cfg.role = IceRole::Controlling;
+        cfg.tiebreaker = 100;  // above the peer's 7: a conflict leaves the role as it is
+        Agent alice{cfg};
+        OpenSSLCrypto crypto;
+        REQUIRE(alice.handle_write(add_local_candidate(host_candidate(alice_addr, kComponentRtp))));
+        REQUIRE(alice.handle_read(IceInboundDatagram{
+            alice_addr, bob_addr,
+            check_with(kBob, kAlice, extra, after_integrity, conflicting, crypto)}));
+        Bytes raw;
+        const auto answer = the_answer(alice, raw);
+        then(alice, answer, raw, crypto);
+    };
+    const auto success = [&](Agent&, const std::optional<StunMessage>& answer, const Bytes& raw,
+                             const OpenSSLCrypto& crypto) {
+        REQUIRE(answer.has_value());
+        CHECK(answer->cls == MsgClass::Success);
+        CHECK(unknown_attributes_of(*answer).empty());
+        CHECK(byoio::stun::verify_fingerprint(to_span(raw), crypto).value());
+    };
+
+    // The controls: the check by itself, with an unknown comprehension-optional
+    // attribute, with PADDING, and with the attribute after MESSAGE-INTEGRITY,
+    // which §9 has an agent ignore.
+    answered(std::nullopt, false, false, success);
+    answered(kUnknownOptional, false, false, success);
+    answered(kPadding, false, false, success);
+    answered(kUnknownRequired, true, false, success);
+
+    for (const bool conflicting : {false, true}) {
+        CAPTURE(conflicting);
+        answered(kUnknownRequired, false, conflicting,
+                 [&](Agent& alice, const std::optional<StunMessage>& answer, const Bytes& raw,
+                     const OpenSSLCrypto& crypto) {
+                     REQUIRE(answer.has_value());
+                     CHECK(answer->cls == MsgClass::Error);
+                     CHECK(answer->method == kMethodBinding);
+                     CHECK(error_code_of(*answer) == std::optional<std::uint16_t>{420});
+                     CHECK(unknown_attributes_of(*answer) ==
+                           std::vector<std::uint16_t>{kUnknownRequired});
+                     // Signed with the password the request was verified with,
+                     // as every answer to an authenticated request is (§7.3), and
+                     // with a FINGERPRINT.
+                     const auto own = byoio::stun::verify_message_integrity(
+                         to_span(raw), to_span(short_term_key("alice-password")), crypto);
+                     const auto other = byoio::stun::verify_message_integrity(
+                         to_span(raw), to_span(short_term_key("bob-password")), crypto);
+                     REQUIRE(own);
+                     REQUIRE(other);
+                     CHECK(own.value());
+                     CHECK_FALSE(other.value());
+                     CHECK(byoio::stun::verify_fingerprint(to_span(raw), crypto).value());
+                     // Nothing else came of the check: no pair learned, no
+                     // check triggered, nothing armed.
+                     CHECK(alice.checklist().pairs().empty());
+                     CHECK(alice.poll_write() == std::nullopt);
+                     CHECK(alice.poll_timeout() == std::nullopt);
+                 });
+    }
+}
+
+// The same of a check that authenticates as the session before a restart:
+// answered 420, signed with that session's password, and nothing else.
+TEST_CASE(
+    "a check signed with the previous session's credentials and carrying an unknown "
+    "comprehension-required attribute is answered 420") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26270);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26271);
+    IceAgentConfig cfg;
+    cfg.local = {"alice", "alice-password"};
+    cfg.remote = {"bob", "bob-password"};
+    cfg.role = IceRole::Controlling;
+    Agent alice{cfg};
+    OpenSSLCrypto crypto;
+    REQUIRE(
+        alice.handle_write(restart_ice({"alice2", "alice2-password"}, {"bob2", "bob2-password"})));
+    alice.set_now(Agent::time_type{std::chrono::seconds(5)});
+    REQUIRE(alice.handle_read(
+        IceInboundDatagram{alice_addr, bob_addr,
+                           check_with({"bob", "bob-password"}, {"alice", "alice-password"},
+                                      kUnknownRequired, false, false, crypto)}));
+    Bytes raw;
+    const auto answer = the_answer(alice, raw);
+    REQUIRE(answer.has_value());
+    CHECK(answer->cls == MsgClass::Error);
+    CHECK(error_code_of(*answer) == std::optional<std::uint16_t>{420});
+    CHECK(unknown_attributes_of(*answer) == std::vector<std::uint16_t>{kUnknownRequired});
+    // Signed with the password of the session the request was signed for.
+    const auto before = byoio::stun::verify_message_integrity(
+        to_span(raw), to_span(short_term_key("alice-password")), crypto);
+    const auto after = byoio::stun::verify_message_integrity(
+        to_span(raw), to_span(short_term_key("alice2-password")), crypto);
+    REQUIRE(before);
+    REQUIRE(after);
+    CHECK(before.value());
+    CHECK_FALSE(after.value());
+    CHECK(alice.checklist().pairs().empty());
+    CHECK_FALSE(alice.poll_write().has_value());
+}
+
+// The same on a path still in service under consent freshness (RFC 7675
+// §5.1), a check of the session before being answered there by its consent
+// target: a 420, signed with the session the check authenticated as, and
+// nothing else.
+TEST_CASE(
+    "on a pair still in service, the previous session's check with an unknown comprehension-"
+    "required attribute is answered 420") {
+    const auto alice_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26272);
+    const auto bob_addr = TransportAddress::ipv4({127, 0, 0, 1}, 26273);
+    const auto cfg = controlling_config(true, kDefaultRetxPolicy);
+    Agent alice{cfg};
+    Agent bob{controlled_peer(cfg)};
+    OpenSSLCrypto crypto;
+    run_session(alice, bob, alice_addr, bob_addr);
+    REQUIRE(alice.state() == ChecklistState::Completed);
+    // Alice restarts and does not start the new checklist.
+    Agent::time_type now{std::chrono::milliseconds(2000)};
+    alice.set_now(now);
+    REQUIRE(alice.handle_write(restart_ice(current_local, current_peer)));
+
+    alice.set_now(now);
+    REQUIRE(alice.handle_read(IceInboundDatagram{
+        alice_addr, bob_addr,
+        check_with(previous_peer, previous_local, kUnknownRequired, false, false, crypto)}));
+    Bytes raw;
+    const auto answer = the_answer(alice, raw);
+    REQUIRE(answer.has_value());
+    CHECK(answer->cls == MsgClass::Error);
+    CHECK(error_code_of(*answer) == std::optional<std::uint16_t>{420});
+    CHECK(unknown_attributes_of(*answer) == std::vector<std::uint16_t>{kUnknownRequired});
+    const auto before = byoio::stun::verify_message_integrity(
+        to_span(raw), to_span(short_term_key(previous_local.pwd)), crypto);
+    const auto after = byoio::stun::verify_message_integrity(
+        to_span(raw), to_span(short_term_key(current_local.pwd)), crypto);
+    REQUIRE(before);
+    REQUIRE(after);
+    CHECK(before.value());
+    CHECK_FALSE(after.value());
 }

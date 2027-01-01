@@ -874,6 +874,12 @@ private:
 
     result<void, Error> handle_inbound_request(const IceInboundDatagram& dg);
 
+    // RFC 8489 §6.3.1, of a check that has been authenticated: true when it
+    // carried unknown comprehension-required attributes, which this answers
+    // with a 420 listing them, `pwd` being the password it was verified with.
+    bool answer_unknown_attributes(const IceInboundDatagram& dg, const byoio::stun::TxnId& txn_id,
+                                   const std::string& pwd);
+
     // Look up an existing pair by (local base, remote address), the
     // redundancy key both peer-reflexive learning and trickled-pair
     // insertion prune against.

@@ -37,6 +37,9 @@ people reading the history -- not a compatibility promise.
 - **`byoio::stun::is_understood_attr()` and `byoio::stun::unknown_comprehension_required()`** (RFC
   8489 §6.3): whether an attribute is one every reader must understand and this library does not, and
   the ones a raw message carries, in order -- what the clients' reading of a response works from.
+- **`byoio::ice::build_check_unknown_attributes_response()`** (RFC 8489 §6.3.1): a 420 response
+  listing the unknown comprehension-required attributes of a check, signed with the password the
+  check was verified with, and with a FINGERPRINT.
 
 ### Fixed
 
@@ -54,6 +57,11 @@ people reading the history -- not a compatibility promise.
   §6.3.2). `TurnClient` delivers no Data indication carrying one, and `TurnServerAgent` relays no Send
   indication carrying one; both did. An unknown comprehension-optional attribute is still no reason to
   discard one.
+- **The ICE agent answers 420 to an inbound check with an unknown comprehension-required
+  attribute** (RFC 8489 §6.3.1): the list in UNKNOWN-ATTRIBUTES, signed with the password the check
+  was verified with, and nothing else done with the check -- no role conflict acted on, no candidate
+  learned. It answered Success. The same to a check that authenticates as the session before a
+  restart.
 
 ### Changed (breaking while 0.x)
 
@@ -63,6 +71,8 @@ people reading the history -- not a compatibility promise.
 - **A behaviour change.** An application that read `DataFromPeer` from a Data indication carrying an
   unknown comprehension-required attribute reads none from it now, and a `TurnServerAgent` relays no
   Send indication carrying one.
+- **A behaviour change.** A peer whose connectivity check carries an unknown comprehension-required
+  attribute gets a 420 from `IceAgent` now, where it got Success.
 
 ## [0.26.0] — 2026-12-31
 

@@ -22,6 +22,15 @@ inline result<void, Error> IceAgent<CP>::handle_inbound_request(const IceInbound
         return {};  // malformed/unauthenticated: drop silently (see file comment)
     }
     const InboundCheck& check = parsed.value();
+    // RFC 8489 §6.3.1: "If the request contains one or more unknown
+    // comprehension-required attributes, the server replies with an error
+    // response with an error code of 420 (Unknown Attribute) and includes an
+    // UNKNOWN-ATTRIBUTES attribute in the response that lists the unknown
+    // comprehension-required attributes." Asked here, once the request is
+    // authenticated (§6.3: after the authentication checks) and before the
+    // usage's own processing, so neither a role conflict nor a candidate to
+    // learn is acted on. Until here such a check was answered Success.
+    if (answer_unknown_attributes(dg, check.txn_id, cfg_.local.pwd)) return {};
 
     auto conflict = resolve_role_conflict(role_, cfg_.tiebreaker, check);
     // RFC 8445 §6.2: a lite agent takes the Controlling role only when
@@ -198,6 +207,9 @@ inline void IceAgent<CP>::answer_previous_session(const IceInboundDatagram& dg) 
     if (prev_local_ && prev_remote_) {
         if (auto previous =
                 parse_inbound_check(to_span(dg.data), *prev_local_, prev_remote_->ufrag, crypto_)) {
+            // The 420 such a request is answered (RFC 8489 §6.3.1), signed
+            // with the session it authenticated as.
+            if (answer_unknown_attributes(dg, previous.value().txn_id, prev_local_->pwd)) return;
             send_success_response(dg, previous.value().txn_id, prev_local_->pwd);
         }
         return;
@@ -210,6 +222,7 @@ inline void IceAgent<CP>::answer_previous_session(const IceInboundDatagram& dg) 
         if (consent_expired(component, agent_now_)) continue;
         if (auto previous =
                 parse_inbound_check(to_span(dg.data), target.local, target.peer.ufrag, crypto_)) {
+            if (answer_unknown_attributes(dg, previous.value().txn_id, target.local.pwd)) return;
             send_success_response(dg, previous.value().txn_id, target.local.pwd);
             return;
         }
@@ -237,6 +250,22 @@ template <class CP>
 inline void IceAgent<CP>::send_role_conflict_response(const IceInboundDatagram& dg,
                                                       const TxnId& txn_id) {
     send_check_error_response(dg, txn_id, byoio::stun::kErrRoleConflict, "Role Conflict");
+}
+
+// The 420 of RFC 8489 §6.3.1, to a check that authenticated. The walk is the
+// decoders' (unknown_comprehension_required()), so an attribute after
+// MESSAGE-INTEGRITY is ignored, as RFC 8489 §9 has an agent do; what counts
+// as understood is the STUN layer's table (is_understood_attr()). The answer
+// is signed with the password the request was verified with, as every answer
+// to an authenticated request is.
+template <class CP>
+inline bool IceAgent<CP>::answer_unknown_attributes(const IceInboundDatagram& dg,
+                                                    const TxnId& txn_id, const std::string& pwd) {
+    const auto unknown = byoio::stun::unknown_comprehension_required(to_span(dg.data));
+    if (unknown.empty()) return false;
+    auto resp = build_check_unknown_attributes_response(txn_id, unknown, pwd, crypto_);
+    if (resp) outbound_.push_back(IceOutboundDatagram{resp.value(), dg.local, dg.from});
+    return true;
 }
 
 }  // namespace byoio::ice

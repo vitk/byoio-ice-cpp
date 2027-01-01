@@ -340,6 +340,11 @@ ufrag it came under (under both-lite, above).
   latency most real stacks avoid by firing them right away.
 - **Malformed or unauthenticated inbound checks are dropped silently**
   rather than answered with a STUN error response.
+- **An inbound check with an unknown comprehension-required attribute is answered 420** (RFC 8489
+  §6.3.1), with the list in UNKNOWN-ATTRIBUTES, signed as every answer to an authenticated check
+  is, and nothing else is done with it: no role conflict is acted on and no candidate is learned.
+  An attribute after MESSAGE-INTEGRITY is ignored (RFC 8489 §9), as by the decoders, and what
+  counts as understood is the STUN layer's `is_understood_attr()`.
 - **Candidate order preservation while trickling** (§17) and half-trickle
   interop (§16) are not specially handled -- candidates are processed in
   whatever order `handle_write()` receives them.
@@ -408,7 +413,7 @@ adapter's job. `tests/ice_relay_bridge_tests.cpp` covers it. See
 | --- | --- |
 | `tests/ice_candidate_tests.cpp` | Candidate priority/foundation math, pairing/pruning |
 | `tests/ice_check_tests.cpp` | Connectivity-check message build/parse, role-conflict resolution |
-| `tests/ice_check_transaction_tests.cpp` | `CheckClientTransaction`: success, role conflict, retransmission, timeout |
+| `tests/ice_check_transaction_tests.cpp` | `CheckClientTransaction`: success, role conflict, retransmission, timeout; a response carrying an unknown comprehension-required attribute discarded (RFC 8489 §6.3.3, §6.3.4) |
 | `tests/ice_checklist_scheduler_tests.cpp` | `Checklist`: frozen-algorithm initial states, ordinary/triggered selection, unfreezing, state transitions |
 | `tests/ice_agent_tests.cpp` (and three more files of the same executable) | Full two-`IceAgent` convergence, role conflict, peer-reflexive learning, trickle, ICE-lite, consent freshness, ICE restart, malformed-input robustness |
 | `tests/ice_sdp_candidate_tests.cpp` | SDP candidate-attribute parser/formatter round-trips, IPv4/IPv6 literals, mDNS `.local` support (one-dot rule; `raddr` stays literal) |

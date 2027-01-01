@@ -16,6 +16,7 @@
 #include <string>
 #include <string_view>
 #include <variant>
+#include <vector>
 
 #include "byoio/core/error.hpp"
 #include "byoio/core/result.hpp"
@@ -214,6 +215,31 @@ template <class CP>
     m.cls = MsgClass::Error;
     m.txn_id = txn_id;
     m.attrs.push_back(Attr{kAttrErrorCode, ErrorCode{code, std::string{reason}}});
+    auto encoded_r = encode(m);
+    if (!encoded_r) return encoded_r.error();
+    Bytes encoded = std::move(encoded_r.value());
+    if (auto r = add_message_integrity(encoded, to_span(short_term_key(local_pwd)), crypto); !r) {
+        return r.error();
+    }
+    if (auto r = add_fingerprint(encoded, crypto); !r) return r.error();
+    return encoded;
+}
+
+// Build a 420 (Unknown Attribute) response to a connectivity-check request
+// that carried unknown comprehension-required attributes (RFC 8489 §6.3.1):
+// the error code, and an UNKNOWN-ATTRIBUTES attribute listing them. Signed as
+// build_check_error_response() signs, and with FINGERPRINT.
+template <class CP>
+[[nodiscard]] result<Bytes, Error> build_check_unknown_attributes_response(
+    const byoio::stun::TxnId& txn_id, const std::vector<std::uint16_t>& types,
+    const std::string& local_pwd, const CP& crypto) {
+    using namespace byoio::stun;
+    StunMessage m;
+    m.method = kMethodBinding;
+    m.cls = MsgClass::Error;
+    m.txn_id = txn_id;
+    m.attrs.push_back(Attr{kAttrErrorCode, ErrorCode{420, "Unknown Attribute"}});
+    m.attrs.push_back(Attr{kAttrUnknownAttributes, UnknownAttrs{types}});
     auto encoded_r = encode(m);
     if (!encoded_r) return encoded_r.error();
     Bytes encoded = std::move(encoded_r.value());
