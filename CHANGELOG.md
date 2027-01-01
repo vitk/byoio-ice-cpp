@@ -50,12 +50,19 @@ people reading the history -- not a compatibility promise.
   table: every attribute the library has a constant for, and RFC 5780's PADDING, which a Binding
   response may carry; an attribute after MESSAGE-INTEGRITY is ignored (§9), as by the decoders. The
   servers' 420 is as it was.
+- **An indication carrying an unknown comprehension-required attribute is discarded** (RFC 8489
+  §6.3.2). `TurnClient` delivers no Data indication carrying one, and `TurnServerAgent` relays no Send
+  indication carrying one; both did. An unknown comprehension-optional attribute is still no reason to
+  discard one.
 
 ### Changed (breaking while 0.x)
 
 - **A behaviour change.** An application that read `Success`, `Allocated` or an error's code from a
   response carrying an unknown comprehension-required attribute reads nothing from it now, and the
   request fails at give-up.
+- **A behaviour change.** An application that read `DataFromPeer` from a Data indication carrying an
+  unknown comprehension-required attribute reads none from it now, and a `TurnServerAgent` relays no
+  Send indication carrying one.
 
 ## [0.26.0] — 2026-12-31
 

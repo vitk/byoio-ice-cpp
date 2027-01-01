@@ -31,7 +31,7 @@ inline result<void, Error> TurnClient<CP>::handle_server_datagram(RawDatagram dg
     }
     // A Data indication arrives with its own (new) transaction id.
     if (msg.method == kMethodData && msg.cls == MsgClass::Indication) {
-        return handle_data_indication(msg);
+        return handle_data_indication(msg, to_span(dg.data));
     }
     return {};
 }
@@ -694,7 +694,14 @@ inline bool TurnClient<CP>::permission_live_for(const TransportAddress& peer) co
 }
 
 template <class CP>
-inline result<void, Error> TurnClient<CP>::handle_data_indication(const TurnMessage& msg) {
+inline result<void, Error> TurnClient<CP>::handle_data_indication(const TurnMessage& msg,
+                                                                  ByteSpan raw) {
+    // RFC 8489 §6.3.2: "If the indication contains unknown comprehension-required
+    // attributes, the indication is discarded and processing ceases." Read off
+    // the datagram as the decoders read it, so an attribute after
+    // MESSAGE-INTEGRITY is ignored here too (§9). Until here such an
+    // indication was let in as what it carried.
+    if (!byoio::stun::unknown_comprehension_required(raw).empty()) return {};
     // RFC 8656 §11.4: a Data indication always carries XOR-PEER-ADDRESS.
     // A malformed/forged one without it is discarded, not delivered with
     // a fabricated 0.0.0.0:0 peer the app might treat as a reply target.

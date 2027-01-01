@@ -298,7 +298,9 @@ require a live binding, and expired inbound ChannelData is discarded even before
 the next timer drive. Expired channel bindings are held for the RFC 8656 §12
 five-minute rebinding quarantine and reclaimed once elapsed on timer drives, on
 subsequent `ChannelBind` checks, and when the allocation closes. Send indications carry no integrity attributes; a present,
-zero-length DATA attribute is relayed as an empty UDP datagram.
+zero-length DATA attribute is relayed as an empty UDP datagram. A Send indication carrying an unknown
+comprehension-required attribute is not relayed (RFC 8489 §6.3.2); one carrying an unknown
+comprehension-optional attribute is, the attribute ignored.
 
 Peer data from the server is delivered under a permission, and then only
 (§11.4, §12.6). A Data indication and a ChannelData are said as `DataFromPeer`
@@ -311,6 +313,11 @@ before. So nothing is let in for a peer no permission was installed for or
 whose `CreatePermission` is still in flight, nor once the allocation has
 closed, whatever ended it. While a `Delete` is in flight and the server has not
 said the allocation is over, data for a permitted peer is still delivered.
+
+A Data indication carrying an unknown comprehension-required attribute is
+not let in (RFC 8489 §6.3.2), as a Send indication carrying one is not relayed. What counts as
+understood is the STUN layer's table (`is_understood_attr()`, `stun/attr.hpp`), and an attribute after
+MESSAGE-INTEGRITY is ignored, as by the decoders (§9).
 
 A Data indication is said as what it carries (§11.4, §11.6). One with an ICMP
 attribute -- a server's relay of an ICMP error about a packet on its way to

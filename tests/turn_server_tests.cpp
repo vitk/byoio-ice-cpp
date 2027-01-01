@@ -392,6 +392,54 @@ TEST_SUITE("TurnServerAgent: client -> peer data") {
         CHECK(!h.try_write().has_value());
     }
 
+    // RFC 8489 §6.3.2: "If the indication contains unknown comprehension-required
+    // attributes, the indication is discarded and processing ceases." One was
+    // relayed, a permission standing.
+    TEST_CASE(
+        "Send indication with an unknown comprehension-required attribute is silently discarded") {
+        TestAccess::set_now(TimePoint{});
+        Harness h;
+        complete_allocate(h, client, relayed);
+        h.deliver(client, make_create_permission(random_txn_id(test_id_crypto), peer));
+        (void)h.drain_one();
+        h.actions.clear();
+        const auto txn = random_txn_id(test_id_crypto);
+        const auto data = from_hex("deadbeef");
+        // The indication with one more attribute of `type`, of one byte.
+        const auto with_attr = [&](std::uint16_t type) {
+            auto msg = unwrap(byoio::turn::decode(to_span(make_send_indication(txn, peer, data))));
+            msg.attrs.push_back(
+                {type, TurnAttrValue{byoio::stun::RawAttr{Bytes{std::byte{0x01}}}}});
+            return unwrap(byoio::turn::encode(msg));
+        };
+        const auto relayed = [&] {
+            return find_action(h.actions, ServerAction::Kind::SendToPeer) != nullptr;
+        };
+
+        // By itself the indication is relayed, and gets no answer.
+        h.deliver(client, make_send_indication(txn, peer, data));
+        REQUIRE(relayed());
+        CHECK(!h.try_write().has_value());
+        h.actions.clear();
+
+        // With the attribute -- 0x7FFE, in the range every reader has to
+        // understand and defined by nothing --: not relayed, and no answer.
+        h.deliver(client, with_attr(0x7FFE));
+        CHECK(h.actions.empty());
+        CHECK(!h.try_write().has_value());
+
+        // Nothing was latched: the indication by itself is relayed again.
+        h.deliver(client, make_send_indication(txn, peer, data));
+        REQUIRE(relayed());
+        h.actions.clear();
+
+        // An unknown comprehension-optional attribute (0xBEEF) is no reason to
+        // discard one (§6.3).
+        h.deliver(client, with_attr(0xBEEF));
+        REQUIRE(relayed());
+        h.actions.clear();
+    }
+
     TEST_CASE("ChannelData from client maps channel to peer and emits SendToPeer") {
         TestAccess::set_now(TimePoint{});
         Harness h;

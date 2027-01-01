@@ -51,6 +51,7 @@
 #include "byoio/stun/nonce.hpp"
 #include "byoio/stun/retx.hpp"
 #include "byoio/stun/server.hpp"
+#include "byoio/stun/validate.hpp"
 #include "byoio/turn/attr.hpp"
 #include "byoio/turn/codec.hpp"
 
@@ -234,7 +235,7 @@ public:
         if (hdr.cls == MsgClass::Indication) {
             auto r = byoio::turn::decode(sp);
             if (!r) return {};
-            return handle_indication(r.value(), dg.from);
+            return handle_indication(r.value(), sp, dg.from);
         }
         return {};
     }
@@ -626,8 +627,11 @@ private:
 
     result<void, Error> handle_channel_bind(const TurnMessage& req, TransportAddress src);
 
-    // Send indication (client -> peer).  Indications get no response.
-    result<void, Error> handle_indication(const TurnMessage& ind, TransportAddress src);
+    // Send indication (client -> peer).  Indications get no response.  `raw` is
+    // the datagram the indication was decoded from: what it carries that no
+    // layer understands is read there (RFC 8489 §6.3.2).
+    result<void, Error> handle_indication(const TurnMessage& ind, ByteSpan raw,
+                                          TransportAddress src);
 
     // ChannelData from the client (client -> peer via a bound channel).
     result<void, Error> handle_channel_data(TransportAddress src, ByteSpan sp);

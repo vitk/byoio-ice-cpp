@@ -342,7 +342,15 @@ inline result<void, Error> TurnServerAgent<CP>::handle_channel_bind(const TurnMe
 
 template <class CP>
 inline result<void, Error> TurnServerAgent<CP>::handle_indication(const TurnMessage& ind,
+                                                                  ByteSpan raw,
                                                                   TransportAddress src) {
+    // RFC 8489 §6.3.2: "If the indication contains unknown comprehension-required
+    // attributes, the indication is discarded and processing ceases." Asked of
+    // every indication, before its method is: nothing is done with such a one.
+    // Read off the datagram as the decoders read it, so an attribute after
+    // MESSAGE-INTEGRITY is ignored here too (§9). Until here a Send indication
+    // carrying one was relayed.
+    if (!byoio::stun::unknown_comprehension_required(raw).empty()) return {};
     if (ind.method != kMethodSend) return {};  // unknown indication -> discard
     auto it = allocations_.find(src);
     if (it == allocations_.end()) return {};             // no allocation -> discard

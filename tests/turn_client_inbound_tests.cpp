@@ -166,6 +166,13 @@ void nothing_is_let_in(Harness& h, const char* where) {
     }
 }
 
+// The message again, with one more attribute of `type`, of one byte.
+Bytes with_attr(Bytes bytes, std::uint16_t type) {
+    auto msg = unwrap(byoio::turn::decode(to_span(bytes)));
+    msg.attrs.push_back({type, TurnAttrValue{byoio::stun::RawAttr{Bytes{std::byte{0x01}}}}});
+    return unwrap(byoio::turn::encode(msg));
+}
+
 }  // namespace
 
 TEST_SUITE("TurnClient sans-IO: what is let in from the server") {
@@ -522,5 +529,30 @@ TEST_SUITE("TurnClient sans-IO: what is let in from the server") {
             CHECK(h.tc.closed());
             nothing_is_let_in(h, how);
         }
+    }
+
+    // RFC 8489 §6.3.2: "If the indication contains unknown comprehension-required
+    // attributes, the indication is discarded and processing ceases." One was
+    // delivered as data from the peer, a permission standing.
+    TEST_CASE("a Data indication with an unknown comprehension-required attribute is not let in") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h = with_channel();
+
+        // The indication by itself is data from the peer.
+        REQUIRE(let_in(h, indication(kPeer, kPayload)).size() == 1);
+
+        // With the attribute -- 0x7FFE, in the range every reader has to
+        // understand and defined by nothing --: nothing.
+        CHECK(let_in(h, with_attr(indication(kPeer, kPayload), 0x7FFE)).empty());
+
+        // Nothing was latched: the indication by itself is let in again.
+        REQUIRE(let_in(h, indication(kPeer, kPayload)).size() == 1);
+
+        // An unknown comprehension-optional attribute (0xBEEF) is no reason to
+        // discard one (§6.3).
+        REQUIRE(let_in(h, with_attr(indication(kPeer, kPayload), 0xBEEF)).size() == 1);
+
+        // Nor is it an ICMP from the peer that is let in instead.
+        CHECK(let_in(h, with_attr(about(kPeer, nullptr, &kIcmp), 0x7FFE)).empty());
     }
 }

@@ -821,7 +821,9 @@ private:
     result<void, Error> handle_300(Pending& p, const TurnMessage& msg);
 
     // ---- Data indications and ChannelData ----
-    result<void, Error> handle_data_indication(const TurnMessage& msg);
+    // `raw` is the datagram the indication was decoded from: what it carries
+    // that no layer understands is read there (RFC 8489 §6.3.2).
+    result<void, Error> handle_data_indication(const TurnMessage& msg, ByteSpan raw);
 
     result<void, Error> handle_channel_data(RawDatagram dg);
 
