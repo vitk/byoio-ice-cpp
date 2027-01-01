@@ -32,6 +32,10 @@ people reading the history -- not a compatibility promise.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.27.0] — 2027-01-01
+
 ### Added
 
 - **`byoio::stun::is_understood_attr()` and `byoio::stun::unknown_comprehension_required()`** (RFC
@@ -40,6 +44,11 @@ people reading the history -- not a compatibility promise.
 - **`byoio::ice::build_check_unknown_attributes_response()`** (RFC 8489 §6.3.1): a 420 response
   listing the unknown comprehension-required attributes of a check, signed with the password the
   check was verified with, and with a FINGERPRINT.
+- **`byoio::core::is_supported_family_byte()`, `byoio::core::names_unsupported_address_family()` and
+  `byoio::stun::is_address_attr()`** (RFC 8489 §14.1, §6.3.3): whether an address family is one the
+  decoders read, whether an address attribute's value names one they do not, and which attribute types
+  they read as an address -- what the decoders go by to ignore an address of an unsupported family in
+  a response.
 
 ### Fixed
 
