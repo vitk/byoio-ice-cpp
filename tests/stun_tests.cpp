@@ -1260,6 +1260,7 @@ Bytes address_message(MsgClass cls, std::uint16_t type, std::uint8_t family) {
 
 std::vector<std::uint16_t> types_of(const StunMessage& m) {
     std::vector<std::uint16_t> out;
+    out.reserve(m.attrs.size());
     for (const auto& a : m.attrs) out.push_back(a.type);
     return out;
 }
