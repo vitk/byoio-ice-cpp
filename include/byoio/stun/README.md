@@ -61,6 +61,14 @@ client check that it is present. A success response without one ends the
 transaction with an `Error` event, `Binding success without XOR-MAPPED-ADDRESS`,
 not a `Success` with an empty address.
 
+A success whose XOR-MAPPED-ADDRESS names an address family the decoders do
+not know -- neither IPv4 nor IPv6 -- does not decode, so it is dropped like
+any datagram that does not: the request is sent again, and a transaction
+answered with nothing else fails at give-up by a `Timeout`, not by that
+`Error` at once. RFC 8489 §6.3.3 has the client ignore such an attribute;
+the outcome is a failure either way, and this one is late
+(`docs/conformance.md`).
+
 ### Long-term authentication
 
 Set `StunClientCmd::long_term = true` for a long-term server whose realm is not

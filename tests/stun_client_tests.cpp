@@ -964,3 +964,106 @@ TEST_SUITE("StunClientTransaction: a response with an unknown comprehension-requ
         CHECK(ev->error.message == std::optional<std::string>{"timeout"});
     }
 }
+
+namespace {
+
+// The message again, with the family byte of its XOR-MAPPED-ADDRESS set to
+// `family`. The value is a reserved byte, the family byte, the port and the
+// address (RFC 8489 §14.2): 0x01 is IPv4, 0x02 is IPv6, and no other family
+// byte is defined.
+Bytes with_address_family(Bytes bytes, std::uint8_t family) {
+    const std::size_t body = load_be16(as_u8(bytes.data()) + 2);
+    std::size_t at = kStunHeaderLen;
+    bool patched = false;
+    while (at + 4 <= kStunHeaderLen + body) {
+        const auto type = load_be16(as_u8(bytes.data()) + at);
+        const std::size_t len = load_be16(as_u8(bytes.data()) + at + 2);
+        if (type == kAttrXorMappedAddress) {
+            REQUIRE(len == 8);
+            REQUIRE(bytes[at + 5] == std::byte{0x01});
+            bytes[at + 5] = static_cast<std::byte>(family);
+            patched = true;
+        }
+        at += 4 + len + ((4 - len % 4) % 4);
+    }
+    REQUIRE(patched);
+    return bytes;
+}
+
+}  // namespace
+
+// RFC 8489 §6.3.3 has the client check the family of the mapped address, and
+// an unsupported one is to be ignored. No decoder of this library reads an
+// address of a family other than IPv4 and IPv6, so the whole message fails to
+// decode, and is dropped as any datagram that does not decode is: nothing is
+// said, the request is sent again, and a transaction answered with nothing
+// else fails at give-up, by a timeout. A transaction whose success carried no
+// mapped address at all ends at once, with an Error. The difference is on
+// record in docs/conformance.md; these cases hold the behaviour to what it is.
+TEST_SUITE("StunClientTransaction: a mapped address of an unsupported family") {
+    TEST_CASE("A success carrying one is dropped, and the transaction goes on to a good response") {
+        TestAccess::set_now(TimePoint{});
+        Harness h{make_cmd()};
+        const auto txn = stun_txn_of(to_span(h.drain_one().bytes));
+        const auto srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+        const auto good = make_binding_success(txn, srflx);
+
+        // What the message is: one that does not decode, for its family byte
+        // and for nothing else. The control: the same walk, with the family
+        // byte left as it was.
+        const auto odd = with_address_family(good, 0x04);
+        const auto refused = decode(to_span(odd));
+        REQUIRE(!refused);
+        CHECK(refused.error().message == std::optional<std::string>{"unknown address family byte"});
+        CHECK(with_address_family(good, 0x01) == good);
+        REQUIRE(decode(to_span(good)).has_value());
+
+        h.deliver(odd);
+        CHECK(!h.poll_event().has_value());
+        CHECK(!h.tc.done());
+
+        // Nothing usable came, so at RTO the request is sent again.
+        h.advance(std::chrono::milliseconds(500));
+        CHECK(h.tc.poll_write().has_value());
+
+        h.deliver(good);
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == StunClientEvent::Kind::Success);
+        CHECK(ev->srflx == srflx);
+        CHECK(h.tc.done());
+    }
+
+    // With nothing better, the transaction fails where one with no usable
+    // response fails: at give-up, by a plain timeout.
+    TEST_CASE("With every response like it, the transaction fails at give-up by a timeout") {
+        TestAccess::set_now(TimePoint{});
+        RetxPolicy rp{};
+        rp.max_total_time = std::chrono::seconds(10);
+        Harness h{make_cmd(), rp};
+        const auto txn = stun_txn_of(to_span(h.drain_one().bytes));
+        const auto odd = with_address_family(
+            make_binding_success(txn, TransportAddress::ipv4({192, 0, 2, 1}, 32853)), 0x04);
+
+        h.deliver(odd);
+        int answered = 0;
+        // Each retransmission (at 0.5, 1.5, 3.5 and 7.5 s) is answered the same
+        // way, and nothing is said of any of them.
+        for (int i = 0; i < 20 && !h.tc.done(); ++i) {
+            h.advance(std::chrono::milliseconds(500));
+            if (h.tc.done()) break;  // the give-up: its event is looked at below
+            CHECK(!h.poll_event().has_value());
+            if (h.tc.poll_write().has_value()) {
+                h.deliver(odd);
+                ++answered;
+            }
+        }
+        CHECK(answered == 4);
+        REQUIRE(h.tc.done());
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == StunClientEvent::Kind::Timeout);
+        CHECK(ev->error.category == ErrorCategory::Transaction);
+        CHECK(ev->error.message == std::optional<std::string>{"timeout"});
+    }
+}

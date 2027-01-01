@@ -63,6 +63,15 @@ people reading the history -- not a compatibility promise.
   learned. It answered Success. The same to a check that authenticates as the session before a
   restart.
 
+### Changed
+
+- **Documentation only.** `docs/conformance.md` says of two more rules of RFC 8489. SOFTWARE is
+  sent by nothing here (§6.3.1.1, §6.1: a SHOULD). A success response whose mapped address names
+  an address family no decoder knows, neither IPv4 nor IPv6, does not decode, so it is dropped and
+  the transaction fails at give-up by a timeout, where §6.3.3 has the client ignore the attribute;
+  a documented limitation, left as it is. No behaviour changes; two cases of
+  `tests/stun_client_tests.cpp` hold the second to what it says, and the STUN README says of it.
+
 ### Changed (breaking while 0.x)
 
 - **A behaviour change.** An application that read `Success`, `Allocated` or an error's code from a
