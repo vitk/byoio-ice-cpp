@@ -603,3 +603,68 @@ TEST_SUITE("CheckClientTransaction: a response with an unknown comprehension-req
         CHECK(conflict->error_code == 487);
     }
 }
+
+// RFC 8489 §6.3.3 has a client ignore a mapped address of a family it does
+// not support; the decoder leaves it out of the response. So it is a success
+// without one (RFC 8445 §7.2.5.3.1: no mapping is learned), and the check
+// succeeds as one, at once. Until it was so, the response did not decode, and
+// the check went on retransmitting to a timeout.
+TEST_SUITE("CheckClientTransaction: a mapped address of an unsupported family") {
+    TEST_CASE("a success carrying one succeeds with no mapped address, at once") {
+        CheckTxnTestAccess::set_now(TimePoint{});
+        OpenSSLCrypto crypto;
+        Harness h;
+        h.send(make_cmd());
+        const auto out = h.drain_one();
+        const auto txn = stun_txn_of(to_span(out.bytes));
+        StunMessage response;
+        response.method = kMethodBinding;
+        response.cls = MsgClass::Success;
+        response.txn_id = txn;
+        const auto mapped = TransportAddress::ipv4({203, 0, 113, 9}, 54321);
+        response.attrs.push_back(Attr{kAttrXorMappedAddress, AttrValue{XorMappedAddr{mapped}}});
+        // 0x04 is defined by no RFC.
+        Bytes bytes =
+            with_address_family(unwrap(byoio::stun::encode(response)), kAttrXorMappedAddress, 0x04);
+        REQUIRE(
+            byoio::stun::add_message_integrity(bytes, to_span(short_term_key("bobpwd")), crypto));
+        REQUIRE(byoio::stun::add_fingerprint(bytes, crypto));
+
+        // What the message is: a success with no mapped address, its integrity
+        // and fingerprint attributes as they were. The control: with the family
+        // byte as it was written, the same response carries its mapped address.
+        const auto decoded = byoio::stun::decode(to_span(bytes));
+        REQUIRE(decoded);
+        CHECK(count_attr(decoded.value(), kAttrXorMappedAddress) == 0);
+        CHECK(count_attr(decoded.value(), kAttrMessageIntegrity) == 1);
+        CHECK(count_attr(decoded.value(), kAttrFingerprint) == 1);
+        Harness plain;
+        plain.send(make_cmd());
+        const auto other = stun_txn_of(to_span(plain.drain_one().bytes));
+        response.txn_id = other;
+        Bytes good = unwrap(byoio::stun::encode(response));
+        REQUIRE(
+            byoio::stun::add_message_integrity(good, to_span(short_term_key("bobpwd")), crypto));
+        REQUIRE(byoio::stun::add_fingerprint(good, crypto));
+        plain.deliver(remote, std::move(good));
+        const auto with = plain.poll_event();
+        REQUIRE(with.has_value());
+        CHECK(with->kind == CheckEvent::Kind::Success);
+        CHECK(with->has_mapped);
+        CHECK(with->mapped == mapped);
+
+        h.deliver(remote, std::move(bytes));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == CheckEvent::Kind::Success);
+        CHECK_FALSE(ev->has_mapped);
+        // At once, and nothing waited for since.
+        CHECK(h.tx.done());
+        CHECK(!h.tx.poll_timeout().has_value());
+        h.advance(std::chrono::milliseconds(500));
+        h.advance(std::chrono::seconds(40));
+        CHECK(!h.tx.poll_write().has_value());
+        CHECK(!h.tx.poll_timeout().has_value());
+        CHECK(!h.poll_event().has_value());
+    }
+}

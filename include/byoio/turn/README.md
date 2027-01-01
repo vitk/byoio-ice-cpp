@@ -251,7 +251,8 @@ the client takes it as this command. The parity of an allocation made with a
 an even one, odd by design.
 
 A success that lacks what §7.2 has it carry is not applied. An Allocate
-success without XOR-RELAYED-ADDRESS or XOR-MAPPED-ADDRESS, or whose LIFETIME
+success without XOR-RELAYED-ADDRESS or XOR-MAPPED-ADDRESS -- one of a family no
+decoder reads is left out of the response, RFC 8489 §6.3.3 -- or whose LIFETIME
 is missing or zero, fails the Allocate: no `Allocated` is reported, nothing is
 kept, the client is Idle again, and an `Error` (category `Parse`) names the
 attribute that is missing. The response is the server's own, it having passed

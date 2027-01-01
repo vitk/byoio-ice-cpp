@@ -965,58 +965,105 @@ TEST_SUITE("StunClientTransaction: a response with an unknown comprehension-requ
     }
 }
 
-namespace {
+// RFC 8489 §6.3.3 has the client check the family of the mapped address, and
+// an unsupported one is to be ignored: the decoder leaves it out of the
+// response. So it is a success without a mapped address, and the transaction
+// fails at once, said by its cause. Until it was so, the message did not
+// decode, was dropped as unreadable, and a transaction answered so went on
+// retransmitting to a timeout.
+TEST_SUITE("StunClientTransaction: a mapped address of an unsupported family") {
+    TEST_CASE("A success carrying one fails the transaction at once, and says so") {
+        TestAccess::set_now(TimePoint{});
+        Harness h{make_cmd()};
+        const auto txn = stun_txn_of(to_span(h.drain_one().bytes));
+        const auto srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
+        const auto good = make_binding_success(txn, srflx);
+        // 0x04 is defined by no RFC.
+        constexpr std::uint8_t kNoFamily = 0x04;
 
-// The message again, with the family byte of its XOR-MAPPED-ADDRESS set to
-// `family`. The value is a reserved byte, the family byte, the port and the
-// address (RFC 8489 §14.2): 0x01 is IPv4, 0x02 is IPv6, and no other family
-// byte is defined.
-Bytes with_address_family(Bytes bytes, std::uint8_t family) {
-    const std::size_t body = load_be16(as_u8(bytes.data()) + 2);
-    std::size_t at = kStunHeaderLen;
-    bool patched = false;
-    while (at + 4 <= kStunHeaderLen + body) {
-        const auto type = load_be16(as_u8(bytes.data()) + at);
-        const std::size_t len = load_be16(as_u8(bytes.data()) + at + 2);
-        if (type == kAttrXorMappedAddress) {
-            REQUIRE(len == 8);
-            REQUIRE(bytes[at + 5] == std::byte{0x01});
-            bytes[at + 5] = static_cast<std::byte>(family);
-            patched = true;
-        }
-        at += 4 + len + ((4 - len % 4) % 4);
+        // What the message is: a success with no attribute a decoder reads as
+        // an address. The control: as the fixture built it, it decodes with its
+        // mapped address.
+        const auto odd = with_address_family(good, kAttrXorMappedAddress, kNoFamily);
+        const auto decoded = decode(to_span(odd));
+        REQUIRE(decoded);
+        CHECK(decoded.value().cls == MsgClass::Success);
+        CHECK(decoded.value().attrs.empty());
+        const auto plain = decode(to_span(good));
+        REQUIRE(plain);
+        CHECK(plain.value().attrs.size() == 1);
+
+        h.deliver(odd);
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == StunClientEvent::Kind::Error);
+        CHECK(ev->error.category == ErrorCategory::Parse);
+        CHECK(ev->error.code == 0);
+        CHECK(ev->error.message ==
+              std::optional<std::string>{"Binding success whose XOR-MAPPED-ADDRESS names an "
+                                         "unsupported address family"});
+        // At once, and nothing waited for since: no request is sent again, no
+        // wake-up is armed, nothing more is said.
+        CHECK(h.tc.done());
+        CHECK(!h.tc.poll_timeout().has_value());
+        h.advance(std::chrono::milliseconds(500));
+        h.advance(std::chrono::seconds(40));
+        CHECK(!h.tc.poll_write().has_value());
+        CHECK(!h.tc.poll_timeout().has_value());
+        CHECK(!h.poll_event().has_value());
     }
-    REQUIRE(patched);
-    return bytes;
+
+    // RFC 8489 §6.3.4 has a client look to an alternate server of a 300; one
+    // of a family no reader reads is ignored, and the 300 is reported as one
+    // that names none.
+    TEST_CASE("A 300 whose ALTERNATE-SERVER names one is reported with no alternate") {
+        const auto alt = TransportAddress::ipv4({192, 0, 2, 1}, 3478);
+
+        // The control: as the fixture built it, the 300 names the alternate.
+        TestAccess::set_now(TimePoint{});
+        Harness plain{make_cmd()};
+        const auto first = stun_txn_of(to_span(plain.drain_one().bytes));
+        plain.deliver(make_alternate(first, alt));
+        const auto with = plain.poll_event();
+        REQUIRE(with.has_value());
+        CHECK(with->kind == StunClientEvent::Kind::AlternateServer);
+        CHECK(with->alternate == alt);
+
+        TestAccess::set_now(TimePoint{});
+        Harness h{make_cmd()};
+        const auto txn = stun_txn_of(to_span(h.drain_one().bytes));
+        h.deliver(with_address_family(make_alternate(txn, alt), kAttrAlternateServer, 0x04));
+        const auto ev = h.poll_event();
+        REQUIRE(ev.has_value());
+        CHECK(ev->kind == StunClientEvent::Kind::Error);
+        CHECK(ev->error_code == 300);
+        CHECK(ev->error.category == ErrorCategory::Transaction);
+        CHECK(ev->error.message == std::optional<std::string>{"STUN error"});
+        CHECK(h.tc.done());
+    }
 }
 
-}  // namespace
-
-// RFC 8489 §6.3.3 has the client check the family of the mapped address, and
-// an unsupported one is to be ignored. No decoder of this library reads an
-// address of a family other than IPv4 and IPv6, so the whole message fails to
-// decode, and is dropped as any datagram that does not decode is: nothing is
-// said, the request is sent again, and a transaction answered with nothing
-// else fails at give-up, by a timeout. A transaction whose success carried no
-// mapped address at all ends at once, with an Error. The difference is on
-// record in docs/conformance.md; these cases hold the behaviour to what it is.
-TEST_SUITE("StunClientTransaction: a mapped address of an unsupported family") {
-    TEST_CASE("A success carrying one is dropped, and the transaction goes on to a good response") {
+// A response that does not decode -- here one whose mapped address is cut
+// short -- is dropped as unreadable: nothing is said, the request is sent
+// again, and a good response then succeeds; and a transaction answered with
+// nothing that decodes fails at give-up, by a plain timeout. (Until the
+// decoders came to ignore a mapped address of a family no reader reads, that
+// was the shape of these two cases.)
+TEST_SUITE("StunClientTransaction: a response that does not decode") {
+    TEST_CASE("It is dropped, and the transaction goes on to a good response") {
         TestAccess::set_now(TimePoint{});
         Harness h{make_cmd()};
         const auto txn = stun_txn_of(to_span(h.drain_one().bytes));
         const auto srflx = TransportAddress::ipv4({192, 0, 2, 1}, 32853);
         const auto good = make_binding_success(txn, srflx);
 
-        // What the message is: one that does not decode, for its family byte
-        // and for nothing else. The control: the same walk, with the family
-        // byte left as it was.
-        const auto odd = with_address_family(good, 0x04);
+        // What the message is: one that does not decode, its mapped address
+        // cut to four bytes of a value where eight are due.
+        const auto odd = with_value_cut(good, kAttrXorMappedAddress, 4);
         const auto refused = decode(to_span(odd));
         REQUIRE(!refused);
-        CHECK(refused.error().message == std::optional<std::string>{"unknown address family byte"});
-        CHECK(with_address_family(good, 0x01) == good);
-        REQUIRE(decode(to_span(good)).has_value());
+        CHECK(refused.error().category == ErrorCategory::Buffer);
+        CHECK(refused.error().message == std::optional<std::string>{"cursor read overrun"});
 
         h.deliver(odd);
         CHECK(!h.poll_event().has_value());
@@ -1042,8 +1089,9 @@ TEST_SUITE("StunClientTransaction: a mapped address of an unsupported family") {
         rp.max_total_time = std::chrono::seconds(10);
         Harness h{make_cmd(), rp};
         const auto txn = stun_txn_of(to_span(h.drain_one().bytes));
-        const auto odd = with_address_family(
-            make_binding_success(txn, TransportAddress::ipv4({192, 0, 2, 1}, 32853)), 0x04);
+        const auto odd =
+            with_value_cut(make_binding_success(txn, TransportAddress::ipv4({192, 0, 2, 1}, 32853)),
+                           kAttrXorMappedAddress, 4);
 
         h.deliver(odd);
         int answered = 0;

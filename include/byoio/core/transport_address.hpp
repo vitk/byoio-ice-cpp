@@ -91,6 +91,21 @@ struct TransportAddress {
 inline constexpr std::uint8_t kFamilyByteIPv4 = 0x01;
 inline constexpr std::uint8_t kFamilyByteIPv6 = 0x02;
 
+// Whether a family byte is one an address is read from: RFC 8489 §14.1
+// defines these two and no other.
+[[nodiscard]] inline bool is_supported_family_byte(std::uint8_t family) noexcept {
+    return family == kFamilyByteIPv4 || family == kFamilyByteIPv6;
+}
+
+// Whether the value of a MAPPED-ADDRESS-style attribute names a family no
+// reader of this library reads: its family byte (the second byte: a reserved
+// byte comes first) is neither IPv4's nor IPv6's. A value too short to have a
+// family byte is not judged here; it is a truncated attribute, which
+// read_address_value() refuses.
+[[nodiscard]] inline bool names_unsupported_address_family(ByteSpan value) noexcept {
+    return value.size() >= 2 && !is_supported_family_byte(as_u8(value.data())[1]);
+}
+
 // Write the MAPPED-ADDRESS-style attribute value (reserved+family+port+addr),
 // without XOR.  The caller is responsible for any 4-byte attribute padding.
 inline result<void, Error> write_address_value(Writer& w, const TransportAddress& a) {

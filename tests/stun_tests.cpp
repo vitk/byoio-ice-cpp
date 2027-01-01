@@ -18,6 +18,7 @@
 #include "byoio/stun/retx.hpp"
 #include "byoio/stun/validate.hpp"
 #include "byoio/turn/attr.hpp"
+#include "byoio/turn/codec.hpp"
 #include "common_support.hpp"
 #include "doctest.h"
 
@@ -1238,4 +1239,187 @@ TEST_CASE("unknown_comprehension_required lists what a message carries that no l
     cut[2] = std::byte{0x00};
     cut[3] = std::byte{0x0C};  // the header now says twelve bytes of body
     CHECK(listed(cut) == std::vector<std::uint16_t>{kUnknown});
+}
+
+namespace {
+
+// A Binding message of `cls` carrying one address attribute of `type` -- an
+// IPv4 address, 1.2.3.4:0x1234 -- with its family byte set to `family`.
+Bytes address_message(MsgClass cls, std::uint16_t type, std::uint8_t family) {
+    StunMessage m;
+    m.method = kMethodBinding;
+    m.cls = cls;
+    const auto addr = TransportAddress::ipv4({1, 2, 3, 4}, 0x1234);
+    if (type == kAttrXorMappedAddress) {
+        m.attrs.push_back({type, AttrValue{XorMappedAddr{addr}}});
+    } else {
+        m.attrs.push_back({type, AttrValue{MappedAddr{addr}}});
+    }
+    return with_address_family(unwrap(encode(m)), type, family);
+}
+
+std::vector<std::uint16_t> types_of(const StunMessage& m) {
+    std::vector<std::uint16_t> out;
+    for (const auto& a : m.attrs) out.push_back(a.type);
+    return out;
+}
+
+// A family byte no RFC defines; the address attributes the STUN decoder reads,
+// and the three the TURN one does.
+constexpr std::uint8_t kIPv4Family = 0x01;
+constexpr std::uint8_t kNoFamily = 0x04;
+constexpr std::uint16_t kAddressTypes[] = {kAttrMappedAddress, kAttrXorMappedAddress,
+                                           kAttrAlternateServer};
+constexpr std::uint16_t kTurnAddressTypes[] = {
+    byoio::turn::kAttrXorRelayedAddress, byoio::turn::kAttrXorPeerAddress, kAttrXorMappedAddress};
+
+}  // namespace
+
+// RFC 8489 §6.3.3, of the mapped address of a success response: "If it is an
+// unsupported address family, the attribute SHOULD be ignored." The decoder
+// leaves an address attribute of a family no reader reads out of a response,
+// and the client that reads the response finds no address where it looked.
+// Until it did, the message did not decode.
+TEST_SUITE("decode: an address attribute of a family no reader reads") {
+    TEST_CASE("In a response it is ignored, whichever address attribute carries it") {
+        constexpr int kClasses[] = {static_cast<int>(MsgClass::Success),
+                                    static_cast<int>(MsgClass::Error)};
+        for (const int cls : kClasses) {
+            for (const auto type : kAddressTypes) {
+                CAPTURE(cls);
+                CAPTURE(type);
+                const auto bytes = address_message(static_cast<MsgClass>(cls), type, kNoFamily);
+                const auto decoded = decode(to_span(bytes));
+                REQUIRE(decoded);
+                CHECK(static_cast<int>(decoded.value().cls) == cls);
+                CHECK(types_of(decoded.value()).empty());
+            }
+        }
+    }
+
+    TEST_CASE("Beside another attribute, that one is read and it is not") {
+        auto m =
+            decode(to_span(address_message(MsgClass::Success, kAttrXorMappedAddress, kIPv4Family)));
+        REQUIRE(m);
+        m.value().attrs.push_back({kAttrSoftware, AttrValue{TextAttr{"byoio test"}}});
+        const auto bytes =
+            with_address_family(unwrap(encode(m.value())), kAttrXorMappedAddress, kNoFamily);
+        const auto decoded = decode(to_span(bytes));
+        REQUIRE(decoded);
+        CHECK(types_of(decoded.value()) == std::vector<std::uint16_t>{kAttrSoftware});
+    }
+
+    // A request or an indication is not a client's to read an address out of:
+    // there the attribute is one that cannot be read, and fails the message as
+    // any such attribute does.
+    TEST_CASE("In a request or an indication the message does not decode") {
+        constexpr int kClasses[] = {static_cast<int>(MsgClass::Request),
+                                    static_cast<int>(MsgClass::Indication)};
+        for (const int cls : kClasses) {
+            CAPTURE(cls);
+            const auto bytes =
+                address_message(static_cast<MsgClass>(cls), kAttrXorMappedAddress, kNoFamily);
+            const auto decoded = decode(to_span(bytes));
+            REQUIRE(!decoded);
+            CHECK(decoded.error().message ==
+                  std::optional<std::string>{"unknown address family byte"});
+        }
+    }
+
+    TEST_CASE("An address of a family that is read is decoded however it comes up short") {
+        const auto good = address_message(MsgClass::Success, kAttrXorMappedAddress, kIPv4Family);
+        // Four bytes of an IPv4 mapped address, where the port and four address
+        // bytes are due: truncated, and not ignored.
+        CHECK(!decode(to_span(with_value_cut(good, kAttrXorMappedAddress, 4))).has_value());
+        // One byte: no family byte to go by, and truncated too.
+        CHECK(!decode(to_span(with_value_cut(good, kAttrXorMappedAddress, 1))).has_value());
+        // Of a family no reader reads the length makes no difference: ignored in
+        // a response all the same.
+        const auto short_odd = with_value_cut(
+            with_address_family(good, kAttrXorMappedAddress, kNoFamily), kAttrXorMappedAddress, 4);
+        const auto decoded = decode(to_span(short_odd));
+        REQUIRE(decoded);
+        CHECK(decoded.value().attrs.empty());
+    }
+
+    TEST_CASE("The families a reader reads are decoded as addresses") {
+        // IPv6, masked, in a response: not the family the Binding transaction
+        // went over, and read all the same (RFC 8489 §6.3.3 lets a client use
+        // the value).
+        const auto addr = TransportAddress::ipv6(
+            {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 50000);
+        StunMessage m;
+        m.cls = MsgClass::Success;
+        m.attrs.push_back({kAttrXorMappedAddress, AttrValue{XorMappedAddr{addr}}});
+        const auto decoded = decode(to_span(unwrap(encode(m))));
+        REQUIRE(decoded);
+        // Required, not checked: the next line reads the first attribute.
+        REQUIRE(types_of(decoded.value()) == std::vector<std::uint16_t>{kAttrXorMappedAddress});
+        CHECK(std::get<XorMappedAddr>(decoded.value().attrs[0].value).addr == addr);
+        // IPv4, unmasked: a port and four address bytes as they are.
+        const auto plain =
+            decode(to_span(address_message(MsgClass::Success, kAttrMappedAddress, kIPv4Family)));
+        REQUIRE(plain);
+        REQUIRE(types_of(plain.value()) == std::vector<std::uint16_t>{kAttrMappedAddress});
+        CHECK(std::get<MappedAddr>(plain.value().attrs[0].value).addr ==
+              TransportAddress::ipv4({1, 2, 3, 4}, 0x1234));
+    }
+
+    TEST_CASE("The two helpers say what the decoder goes by") {
+        CHECK(is_address_attr(kAttrMappedAddress));
+        CHECK(is_address_attr(kAttrXorMappedAddress));
+        CHECK(is_address_attr(kAttrAlternateServer));
+        CHECK_FALSE(is_address_attr(kAttrSoftware));
+        // TURN's two are named by the TURN decoder itself.
+        CHECK_FALSE(is_address_attr(byoio::turn::kAttrXorPeerAddress));
+        CHECK_FALSE(is_address_attr(byoio::turn::kAttrXorRelayedAddress));
+
+        CHECK(byoio::core::is_supported_family_byte(kIPv4Family));
+        CHECK(byoio::core::is_supported_family_byte(std::uint8_t{0x02}));
+        CHECK_FALSE(byoio::core::is_supported_family_byte(std::uint8_t{0x00}));
+        CHECK_FALSE(byoio::core::is_supported_family_byte(kNoFamily));
+
+        const auto names = [](std::initializer_list<std::byte> value) {
+            return byoio::core::names_unsupported_address_family(Bytes{value});
+        };
+        CHECK_FALSE(names({std::byte{0x00}, std::byte{0x01}, std::byte{0}, std::byte{0}}));
+        CHECK_FALSE(names({std::byte{0x00}, std::byte{0x02}}));
+        CHECK(names({std::byte{0x00}, std::byte{kNoFamily}, std::byte{0}, std::byte{0}}));
+        // Too short for a family byte: not judged here.
+        CHECK_FALSE(names({std::byte{0x00}}));
+        CHECK_FALSE(names({}));
+    }
+}
+
+// The TURN decoder reads XOR-PEER-ADDRESS and XOR-RELAYED-ADDRESS as addresses
+// too, and goes by the same rule.
+TEST_SUITE("turn::decode: an address attribute of a family no reader reads") {
+    TEST_CASE("Left out of a response, and failing a request") {
+        const auto message = [&](MsgClass cls, std::uint16_t type) {
+            byoio::turn::TurnMessage m;
+            m.method = kMethodAllocate;
+            m.cls = cls;
+            const auto addr = TransportAddress::ipv4({1, 2, 3, 4}, 0x1234);
+            if (type == byoio::turn::kAttrXorRelayedAddress) {
+                m.attrs.push_back(
+                    {type, byoio::turn::TurnAttrValue{byoio::turn::XorRelayedAddress{addr}}});
+            } else if (type == byoio::turn::kAttrXorPeerAddress) {
+                m.attrs.push_back(
+                    {type, byoio::turn::TurnAttrValue{byoio::turn::XorPeerAddress{addr}}});
+            } else {
+                m.attrs.push_back(shared_attr(type, AttrValue{XorMappedAddr{addr}}));
+            }
+            return with_address_family(unwrap(byoio::turn::encode(m)), type, kNoFamily);
+        };
+        for (const auto type : kTurnAddressTypes) {
+            CAPTURE(type);
+            const auto success = byoio::turn::decode(to_span(message(MsgClass::Success, type)));
+            REQUIRE(success);
+            CHECK(success.value().attrs.empty());
+            const auto request = byoio::turn::decode(to_span(message(MsgClass::Request, type)));
+            REQUIRE(!request);
+            CHECK(request.error().message ==
+                  std::optional<std::string>{"unknown address family byte"});
+        }
+    }
 }

@@ -81,6 +81,25 @@ inline std::optional<std::uint16_t> raw_error_code(ByteSpan msg) {
     return static_cast<std::uint16_t>((p[2] & 0x07u) * 100u + p[3]);
 }
 
+// The family byte of the first attribute of `type` in a raw message that the
+// decoders read, or none when there is no such attribute of two bytes or more.
+// The walk is the decoders' (for_each_attr()), so an attribute that follows
+// MESSAGE-INTEGRITY is not looked at, as they do not look at it.
+inline std::optional<std::uint8_t> raw_address_family(ByteSpan msg, std::uint16_t type) {
+    auto h = decode_header(msg);
+    if (!h) return std::nullopt;
+    std::optional<std::uint8_t> family;
+    (void)for_each_attr(
+        msg.subspan(kStunHeaderLen, h.value().body_len), h.value().txn_id,
+        [&](std::uint16_t atype, ByteSpan val, const TxnId&) -> result<void, Error> {
+            if (!family && atype == type && val.size() >= 2) {
+                family = byoio::core::as_u8(val.data())[1];
+            }
+            return {};
+        });
+    return family;
+}
+
 // Whether a raw message's NONCE value is a nonce cookie announcing password
 // algorithms (RFC 8489 §9.2, §18.1).
 inline bool nonce_announces_algorithms(ByteSpan msg) {

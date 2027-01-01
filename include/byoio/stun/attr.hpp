@@ -145,6 +145,15 @@ inline bool is_understood_attr(std::uint16_t type) noexcept {
     }
 }
 
+// Whether a type is one the STUN decoder reads as an address: MAPPED-ADDRESS,
+// XOR-MAPPED-ADDRESS and ALTERNATE-SERVER (RFC 8489 §14.1-§14.3), each of the
+// wire form read_address_value() reads. The decoders leave one of a family no
+// reader reads out of a response (stun::decode()).
+[[nodiscard]] inline bool is_address_attr(std::uint16_t type) noexcept {
+    return type == kAttrMappedAddress || type == kAttrXorMappedAddress ||
+           type == kAttrAlternateServer;
+}
+
 // ---- Typed attribute payloads ----
 struct MappedAddr {
     TransportAddress addr;

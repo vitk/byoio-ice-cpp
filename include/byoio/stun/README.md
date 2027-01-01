@@ -13,8 +13,8 @@ Binding requests carrying a few extra attributes.
 | File | Contents |
 | --- | --- |
 | `message.hpp` | `StunMessage`, `MsgClass`, IANA method constants, the 14-bit message-type encode/decode (RFC 8489 §5 / App. A) |
-| `attr.hpp` | Attribute type constants, typed value structs, the `AttrValue` discriminated union, decode/encode for each attribute's value bytes; `is_known_stun_attr()` and `is_understood_attr()`, which say of a comprehension-required attribute that a server, or the library in any layer, understands it (RFC 8489 §6.3) |
-| `codec.hpp` | `decode()`/`encode()` for a whole message, RFC 7983 `classify()` demux, `decode_header()`/`for_each_attr()` (reused by `byoio::turn`) |
+| `attr.hpp` | Attribute type constants, typed value structs, the `AttrValue` discriminated union, decode/encode for each attribute's value bytes; `is_known_stun_attr()` and `is_understood_attr()`, which say of a comprehension-required attribute that a server, or the library in any layer, understands it (RFC 8489 §6.3); `is_address_attr()`, the three types the decoder reads as an address |
+| `codec.hpp` | `decode()`/`encode()` for a whole message, RFC 7983 `classify()` demux, `decode_header()`/`for_each_attr()` (reused by `byoio::turn`); `decode()` leaves an address attribute of a family no reader reads out of a response (RFC 8489 §6.3.3) |
 | `auth.hpp` | Short-term key (the password itself) and long-term key derivation (`ha1 = H(user:realm:pass)`, MD5 or SHA-256), plus USERHASH. Strings are hashed as given: nothing here applies OpaqueString (RFC 8265). The password-algorithm negotiation of RFC 8489 §9.2 is written here once: the nonce cookie, the reading of PASSWORD-ALGORITHMS and PASSWORD-ALGORITHM, a server's `authenticate_long_term_request()` and a client's `read_challenge_algorithms()` |
 | `integrity.hpp` | `add_message_integrity[_sha256]()`/`add_fingerprint()` (append + sign) and the matching `verify_*()` functions |
 | `retx.hpp` | `RetxPolicy`/`RetxState`: parameterizable exponential-backoff retransmission, shared by `StunClientTransaction`, `TurnClient`, and ICE's `CheckClientTransaction` |
@@ -62,12 +62,16 @@ transaction with an `Error` event, `Binding success without XOR-MAPPED-ADDRESS`,
 not a `Success` with an empty address.
 
 A success whose XOR-MAPPED-ADDRESS names an address family the decoders do
-not know -- neither IPv4 nor IPv6 -- does not decode, so it is dropped like
-any datagram that does not: the request is sent again, and a transaction
-answered with nothing else fails at give-up by a `Timeout`, not by that
-`Error` at once. RFC 8489 §6.3.3 has the client ignore such an attribute;
-the outcome is a failure either way, and this one is late
-(`docs/conformance.md`).
+not know -- neither IPv4 nor IPv6 -- has that attribute ignored, as RFC
+8489 §6.3.3 has the client do: `decode()` leaves it out of a response, so
+the transaction is one whose success carries no mapped address, and ends at
+once with an `Error` that says the cause, `Binding success whose
+XOR-MAPPED-ADDRESS names an unsupported address family`. `turn::decode()`
+goes by the same rule for every address attribute, XOR-PEER-ADDRESS and
+XOR-RELAYED-ADDRESS included. A request or an indication carrying such an
+address does not decode, as any message with an attribute that cannot be
+read; and an address of an unexpected but supported family, IPv6 in an
+answer to a request sent over IPv4, is decoded and used.
 
 ### Long-term authentication
 

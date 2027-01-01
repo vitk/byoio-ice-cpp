@@ -95,6 +95,10 @@ a `port`) shared by every layer above. `write_address_value`/
 XOR mask (port XOR the magic cookie's high 16 bits; address XOR the cookie,
 or cookie||transaction-id for IPv6) used by XOR-MAPPED-ADDRESS and every
 TURN attribute built the same way (XOR-PEER-ADDRESS, XOR-RELAYED-ADDRESS).
+`is_supported_family_byte()` and `names_unsupported_address_family()` say of
+an address attribute's value whether it names a family these readers cannot
+read (RFC 8489 §14.1 defines two): the decoders go by it to ignore one in a
+response (§6.3.3).
 `operator<=>` gives `TransportAddress` a total order, which is what lets
 `TurnServerAgent` key its permission/channel maps by peer address directly.
 

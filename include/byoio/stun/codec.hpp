@@ -144,6 +144,17 @@ inline result<void, Error> for_each_attr(ByteSpan body, const TxnId& txn, F&& on
     return {};
 }
 
+// Deserialize a STUN message, as for_each_attr() walks it. An address
+// attribute naming a family no reader of this library reads (a family byte
+// other than 0x01 and 0x02) is left out of a response, and the client that
+// reads the response finds no address where it looked: StunClientTransaction
+// ends the transaction with an Error at once, TurnClient does not apply an
+// Allocate, and ice::CheckClientTransaction succeeds with no mapped address.
+// RFC 8489 §6.3.3, of the mapped address: "If it is an unsupported address
+// family, the attribute SHOULD be ignored." Until it was, the message did not
+// decode, and a transaction answered so went on retransmitting to a timeout. A
+// request or an indication carrying such an attribute does not decode, as any
+// message with an attribute that cannot be read.
 inline result<StunMessage, Error> decode(ByteSpan buf) {
     auto h = decode_header(buf);
     if (!h) return h.error();
@@ -151,9 +162,14 @@ inline result<StunMessage, Error> decode(ByteSpan buf) {
     msg.method = h.value().method;
     msg.cls = h.value().cls;
     msg.txn_id = h.value().txn_id;
+    const bool is_response = h.value().cls == MsgClass::Success || h.value().cls == MsgClass::Error;
     auto r = for_each_attr(
         buf.subspan(kStunHeaderLen, h.value().body_len), msg.txn_id,
         [&](std::uint16_t type, ByteSpan val, const TxnId& txn) -> result<void, Error> {
+            if (is_response && is_address_attr(type) &&
+                byoio::core::names_unsupported_address_family(val)) {
+                return {};
+            }
             auto av = decode_attr_value(type, val, txn);
             if (!av) return av.error();
             msg.attrs.push_back(Attr{type, std::move(av.value())});

@@ -189,4 +189,54 @@ inline std::optional<std::string> text_of_attr(const byoio::turn::TurnMessage& m
     return std::nullopt;
 }
 
+// Where the first attribute of `type` starts in an encoded message (its type
+// field), or none when the message has no such attribute inside its body.
+inline std::optional<std::size_t> attr_offset(const byoio::core::Bytes& bytes, std::uint16_t type) {
+    const auto* raw = byoio::core::as_u8(bytes.data());
+    const std::size_t body_end = byoio::core::kStunHeaderLen + byoio::core::load_be16(raw + 2);
+    std::size_t at = byoio::core::kStunHeaderLen;
+    while (at + 4 <= body_end) {
+        const std::size_t len = byoio::core::load_be16(raw + at + 2);
+        if (byoio::core::load_be16(raw + at) == type) return at;
+        at += 4 + ((len + 3u) & ~std::size_t{3u});
+    }
+    return std::nullopt;
+}
+
+// The message again, with the family byte of its first address attribute of
+// `type` set to `family`. The value of one is a reserved byte, then the family
+// byte, the port and the address (RFC 8489 §14.1): the encoders write 0x01
+// there for an IPv4 address, and no family byte other than 0x02 is defined.
+// The case fails when there is no such attribute of eight bytes.
+inline byoio::core::Bytes with_address_family(byoio::core::Bytes bytes, std::uint16_t type,
+                                              std::uint8_t family) {
+    const auto at = attr_offset(bytes, type);
+    REQUIRE(at.has_value());
+    REQUIRE(byoio::core::load_be16(byoio::core::as_u8(bytes.data()) + *at + 2) == 8);
+    REQUIRE(bytes[*at + 5] == std::byte{0x01});
+    bytes[*at + 5] = static_cast<std::byte>(family);
+    return bytes;
+}
+
+// The message again, with its first attribute of `type` cut to `len` bytes of
+// value, its padding kept and the header's length to match. The attribute is
+// to be the last in the message, of eight bytes as the encoders write an
+// address; the case fails otherwise.
+inline byoio::core::Bytes with_value_cut(byoio::core::Bytes bytes, std::uint16_t type,
+                                         std::size_t len) {
+    const auto at = attr_offset(bytes, type);
+    REQUIRE(at.has_value());
+    auto* raw = byoio::core::as_u8(bytes.data());
+    const std::size_t body_end = byoio::core::kStunHeaderLen + byoio::core::load_be16(raw + 2);
+    REQUIRE(byoio::core::load_be16(raw + *at + 2) == 8);
+    REQUIRE(*at + 4 + 8 == body_end);
+    REQUIRE(len < 8);
+    byoio::core::store_be16(raw + *at + 2, static_cast<std::uint16_t>(len));
+    const std::size_t padded = (len + 3u) & ~std::size_t{3u};
+    byoio::core::store_be16(
+        raw + 2, static_cast<std::uint16_t>(*at + 4 + padded - byoio::core::kStunHeaderLen));
+    bytes.resize(*at + 4 + padded);
+    return bytes;
+}
+
 }  // namespace byoio::test

@@ -162,7 +162,7 @@ public:
         retx_.cancel();
         done_ = true;
         if (msg.cls == MsgClass::Success) {
-            return handle_success(msg);
+            return handle_success(msg, to_span(dg.data));
         }
         return handle_error(msg);
     }
@@ -359,7 +359,7 @@ private:
         return {};
     }
 
-    result<void, Error> handle_success(const StunMessage& msg) {
+    result<void, Error> handle_success(const StunMessage& msg, ByteSpan raw) {
         // RFC 8489 §6.3.3: "For the Binding method, the client checks that
         // the XOR-MAPPED-ADDRESS attribute is present in the response."
         // Without one there is no mapped address to report, so the
@@ -373,6 +373,23 @@ private:
                     return {};
                 }
             }
+        }
+        // RFC 8489 §6.3.3: of the mapped address, "If it is an unsupported
+        // address family, the attribute SHOULD be ignored." decode() leaves one
+        // of a family no reader reads out of the response, so it is a success
+        // without a mapped address; said here by its cause, where the attribute
+        // was there and could not be read.
+        if (const auto family = detail::raw_address_family(raw, kAttrXorMappedAddress);
+            family && !byoio::core::is_supported_family_byte(*family)) {
+            emit(StunClientEvent{
+                StunClientEvent::Kind::Error,
+                {},
+                {},
+                0,
+                Error{ErrorCategory::Parse, 0,
+                      "Binding success whose XOR-MAPPED-ADDRESS names an unsupported address "
+                      "family"}});
+            return {};
         }
         emit(StunClientEvent{
             StunClientEvent::Kind::Error,

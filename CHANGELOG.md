@@ -62,15 +62,21 @@ people reading the history -- not a compatibility promise.
   was verified with, and nothing else done with the check -- no role conflict acted on, no candidate
   learned. It answered Success. The same to a check that authenticates as the session before a
   restart.
+- **A response whose address names a family no decoder reads ends the transaction at once** (RFC
+  8489 §6.3.3). `decode()` and `turn::decode()` leave an address attribute of a family other than
+  IPv4 and IPv6 out of a response, as §6.3.3 has the client ignore it, and each client then does
+  what it does for a response without the attribute: `StunClientTransaction` fails with `Binding
+  success whose XOR-MAPPED-ADDRESS names an unsupported address family`, `TurnClient` fails an
+  Allocate whose XOR-RELAYED-ADDRESS or XOR-MAPPED-ADDRESS is one, and `ice::CheckClientTransaction`
+  succeeds with no mapped address. The message did not decode, so the response was dropped and the
+  request went on retransmitting to a timeout. A request or an indication carrying such an address
+  does not decode, as before.
 
 ### Changed
 
 - **Documentation only.** `docs/conformance.md` says of two more rules of RFC 8489. SOFTWARE is
-  sent by nothing here (§6.3.1.1, §6.1: a SHOULD). A success response whose mapped address names
-  an address family no decoder knows, neither IPv4 nor IPv6, does not decode, so it is dropped and
-  the transaction fails at give-up by a timeout, where §6.3.3 has the client ignore the attribute;
-  a documented limitation, left as it is. No behaviour changes; two cases of
-  `tests/stun_client_tests.cpp` hold the second to what it says, and the STUN README says of it.
+  sent by nothing here (§6.3.1.1, §6.1: a SHOULD). And an address attribute of a family no decoder
+  reads is ignored in a response (§6.3.3): a row says what each client then does, as under Fixed.
 
 ### Changed (breaking while 0.x)
 
@@ -82,6 +88,10 @@ people reading the history -- not a compatibility promise.
   Send indication carrying one.
 - **A behaviour change.** A peer whose connectivity check carries an unknown comprehension-required
   attribute gets a 420 from `IceAgent` now, where it got Success.
+- **A behaviour change.** A success response whose address names a family other than IPv4 and IPv6
+  was dropped as unreadable, and the request went on retransmitting to a `Timeout`. Now
+  `StunClientTransaction` ends with an `Error` at once, so does an Allocate of `TurnClient`, and an
+  ICE check succeeds with no mapped address.
 
 ## [0.26.0] — 2026-12-31
 

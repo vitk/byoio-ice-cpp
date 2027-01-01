@@ -427,4 +427,43 @@ TEST_SUITE("TurnClient sans-IO: what a success must carry (RFC 8656 §7.2, §8.3
         CHECK(ev.relayed == kRelayed);
         CHECK(h.tc.allocated());
     }
+    // RFC 8489 §6.3.3 has a client ignore a mapped address of a family it
+    // does not support; the decoders leave such an address out of a response.
+    // So the success is one without the attribute, and the Allocate fails as
+    // one, at once. Until it was so, the response did not decode, and the
+    // Allocate went on retransmitting to a timeout.
+    TEST_CASE(
+        "An Allocate success whose XOR-RELAYED-ADDRESS names a family no reader reads fails the "
+        "Allocate") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const auto txn = challenged(h, make_cmd(TurnClientCmd::Kind::Allocate));
+        // 0x04 is defined by no RFC.
+        const auto odd = with_address_family(success(txn, kMethodAllocate, kRelayed, kSrflx, 600),
+                                             kAttrXorRelayedAddress, 0x04);
+        // What the message is: a success with no relayed address, its mapped
+        // address as it was.
+        const auto decoded = byoio::turn::decode(to_span(odd));
+        REQUIRE(decoded);
+        CHECK(count_attr(decoded.value(), kAttrXorRelayedAddress) == 0);
+        CHECK(count_attr(decoded.value(), kAttrXorMappedAddress) == 1);
+        h.deliver(sign(odd));
+        check_allocate_failed(h, "XOR-RELAYED-ADDRESS");
+    }
+
+    TEST_CASE(
+        "An Allocate success whose XOR-MAPPED-ADDRESS names a family no reader reads fails the "
+        "Allocate") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h;
+        const auto txn = challenged(h, make_cmd(TurnClientCmd::Kind::Allocate));
+        const auto odd = with_address_family(success(txn, kMethodAllocate, kRelayed, kSrflx, 600),
+                                             kAttrXorMappedAddress, 0x04);
+        const auto decoded = byoio::turn::decode(to_span(odd));
+        REQUIRE(decoded);
+        CHECK(count_attr(decoded.value(), kAttrXorRelayedAddress) == 1);
+        CHECK(count_attr(decoded.value(), kAttrXorMappedAddress) == 0);
+        h.deliver(sign(odd));
+        check_allocate_failed(h, "XOR-MAPPED-ADDRESS");
+    }
 }

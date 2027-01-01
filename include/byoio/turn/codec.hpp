@@ -47,6 +47,10 @@ struct TurnMessage {
     std::uint16_t type() const noexcept { return encode_type(method, cls); }
 };
 
+// As stun::decode() walks a STUN message, with the TURN attribute values; and
+// as there, an address attribute of a family no reader reads -- XOR-PEER-ADDRESS
+// and XOR-RELAYED-ADDRESS here too -- is left out of a response (RFC 8489
+// §6.3.3), and fails a request or an indication as unreadable.
 inline result<TurnMessage, Error> decode(ByteSpan buf) {
     auto h = decode_header(buf);
     if (!h) return h.error();
@@ -54,9 +58,15 @@ inline result<TurnMessage, Error> decode(ByteSpan buf) {
     msg.method = h.value().method;
     msg.cls = h.value().cls;
     msg.txn_id = h.value().txn_id;
+    const bool is_response = h.value().cls == MsgClass::Success || h.value().cls == MsgClass::Error;
     auto r = for_each_attr(
         buf.subspan(kStunHeaderLen, h.value().body_len), msg.txn_id,
         [&](std::uint16_t type, ByteSpan val, const TxnId& txn) -> result<void, Error> {
+            const bool address = byoio::stun::is_address_attr(type) ||
+                                 type == kAttrXorPeerAddress || type == kAttrXorRelayedAddress;
+            if (is_response && address && byoio::core::names_unsupported_address_family(val)) {
+                return {};
+            }
             auto av = decode_turn_attr_value(type, val, txn);
             if (!av) return av.error();
             msg.attrs.push_back(TurnAttr{type, std::move(av.value())});

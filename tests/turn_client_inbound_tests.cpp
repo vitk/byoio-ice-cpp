@@ -555,4 +555,26 @@ TEST_SUITE("TurnClient sans-IO: what is let in from the server") {
         // Nor is it an ICMP from the peer that is let in instead.
         CHECK(let_in(h, with_attr(about(kPeer, nullptr, &kIcmp), 0x7FFE)).empty());
     }
+    // An address of a family no reader reads is left out of a response, which
+    // a client reads (RFC 8489 §6.3.3), and fails an indication as unreadable,
+    // as it did before: a Data indication naming the peer by one is not let
+    // in, and nothing is.
+    TEST_CASE(
+        "a Data indication whose XOR-PEER-ADDRESS names a family no reader reads is not let in") {
+        TurnClientTestAccess::set_now(TimePoint{});
+        Harness h = with_channel();
+
+        // The indication by itself is data from the peer.
+        REQUIRE(let_in(h, indication(kPeer, kPayload)).size() == 1);
+
+        // With the family byte of its XOR-PEER-ADDRESS -- 0x04, defined by no
+        // RFC --: the indication does not decode, and nothing is let in.
+        const auto odd =
+            with_address_family(indication(kPeer, kPayload), kAttrXorPeerAddress, 0x04);
+        CHECK(!byoio::turn::decode(to_span(odd)).has_value());
+        CHECK(let_in(h, odd).empty());
+
+        // Nothing was latched: the indication by itself is let in again.
+        REQUIRE(let_in(h, indication(kPeer, kPayload)).size() == 1);
+    }
 }

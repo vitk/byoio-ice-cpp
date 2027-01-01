@@ -452,7 +452,9 @@ across agents.
 A successful connectivity response supplies the local address of the valid pair.
 The agent reuses a known same-component candidate at that address or learns a
 local peer-reflexive candidate with the request's PRIORITY and original send base.
-A success response without XOR-MAPPED-ADDRESS supplies no address: the pair is
+A success response without XOR-MAPPED-ADDRESS supplies no address -- and one
+whose XOR-MAPPED-ADDRESS names a family no decoder reads is left without it
+(RFC 8489 §6.3.3 has the client ignore such an attribute): the pair is
 then valid from the candidate the check was sent from, and nothing is learned
 (RFC 8445 §7.2.5.3.1 has the agent check the mapped address the response
 carries). `CheckEvent::has_mapped` says whether there was one.
